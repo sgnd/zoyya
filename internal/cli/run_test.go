@@ -497,3 +497,37 @@ func TestEveryHandlerIsReadTier(t *testing.T) {
 		}
 	}
 }
+
+// A leading "--" names no command: zoyya alone would run status, but this is
+// not zoyya alone. The words after it must not be dropped for a status run.
+func TestALeadingDoubleDashDoesNotRunStatus(t *testing.T) {
+	for _, args := range [][]string{{"--", "request", "allow", "1"}, {"--", "status"}, {"--"}} {
+		r := run(t, false, args...)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.Command == "status" || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("%v: %+v %+v, want a usage error and no status run", args, r, e)
+		}
+	}
+}
+
+// A person's yes is the flag alone: a value would turn "--yes=false" into a yes
+// for a check that only looks whether the flag is there.
+func TestApprovalFlagsTakeNoValue(t *testing.T) {
+	for _, flag := range []string{"--yes=false", "--yes=true", "-y=false", "--allow-dangerous=false", "--reveal=0"} {
+		r := run(t, false, "rule", "remove", "3", "4", "5", "6", flag)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.Error == nil || e.Error.Code != "USAGE" || !strings.Contains(e.Error.Message, "takes no value") {
+			t.Errorf("%s: %+v %+v", flag, r, e)
+		}
+	}
+	// The flag alone is accepted, and --off=false still switches a rule on.
+	for _, args := range [][]string{
+		{"rule", "remove", "3", "4", "5", "6", "--yes"},
+		{"rule", "remove", "3", "-y"},
+		{"rule", "edit", "12", "--off=false"},
+	} {
+		if e := decode(t, run(t, false, args...).stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
+			t.Errorf("%v: %+v, want the command to run (NOT_BUILT)", args, e)
+		}
+	}
+}

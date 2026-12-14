@@ -13,6 +13,10 @@ type Flag struct {
 // a person's yes; no other flag may do what they do.
 var globalFlags = []string{"output", "help", "yes", "allow-dangerous", "reveal"}
 
+// approvalFlags carry a person's yes. They take no value: --yes=false is a
+// usage error, never a "no" that a presence check would read as a yes.
+var approvalFlags = []string{"yes", "allow-dangerous", "reveal"}
+
 // flagDefs is the dictionary. A command lists the flag names it has in the
 // table; a test fails for a name that is not here. A short letter keeps one
 // meaning: -o, -y, -h, -f, -n.

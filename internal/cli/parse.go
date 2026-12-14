@@ -42,6 +42,9 @@ func (n *node) scan(args []string) scanned {
 		a := args[i]
 		switch {
 		case a == "--":
+			// Words after "--" belong to a program command, and no command
+			// has been named yet: this is not zoyya alone.
+			s.bare = false
 			stopped = true
 		case isGlobalFlag(a):
 			used, err := s.global(args, i)
@@ -164,6 +167,11 @@ func (s *scanned) leafFlag(args []string, i int) (int, *out.Error) {
 		return 1, s.unknownFlag(name)
 	}
 	flag := "--" + def.Name
+	if slices.Contains(approvalFlags, def.Name) && hasVal {
+		// A person's yes is the flag alone. A value would make a later check
+		// of "is it there" read --yes=false as a yes.
+		return 1, out.Usage("%s takes no value: a person's yes is the flag alone", flag)
+	}
 	if def.Type == "bool" {
 		if hasVal && val != "true" && val != "false" {
 			return 1, out.Usage("%s takes true or false", flag)
