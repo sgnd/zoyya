@@ -18,5 +18,5 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - name: Gate (gofmt, vet, test, build)
+      - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
