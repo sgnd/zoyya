@@ -49,9 +49,13 @@ type Config struct {
 	Log *slog.Logger
 	// Store is the config store. nil: `config show` is not served.
 	Store config.Source
-	// Audit is the log. nil: `audit list` and `audit check` are not served.
-	Audit  *store.Store
-	Limits Limits
+	// Audit is the log. With Audit nil and LogProblem set, the log was meant
+	// to be there and did not open: `audit list` and `audit check` answer
+	// AUDIT_INVALID (the chain does not check) or LOG_FAILED, and `status`
+	// names the problem. With both nil they are not served.
+	Audit      *store.Store
+	LogProblem error
+	Limits     Limits
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
@@ -136,7 +140,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	if cfg.Audit != nil {
+	if cfg.Audit != nil || cfg.LogProblem != nil {
 		if err := s.Handle("audit list", s.auditList); err != nil {
 			return nil, err
 		}

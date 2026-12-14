@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -83,6 +84,38 @@ func TestAuditCheckNamesTheFirstBadRow(t *testing.T) {
 	}
 }
 
+// A log that did not open at start is not hidden: the audit commands answer
+// why, and `status` names it.
+func TestAuditAnswersWhyTheLogDidNotOpen(t *testing.T) {
+	for name, c := range map[string]struct {
+		problem error
+		code    out.Code
+		state   string
+	}{
+		"cut tail":    {&store.ChainError{Seq: 4, Why: "the head is row 5, the last row is 3"}, out.AuditInvalid, "invalid"},
+		"other fault": {errors.New("disk error"), out.LogFailed, "failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, Config{AgentOf: noAgent, LogProblem: c.problem}, nil)
+			wantCode(t, h.mustCall(request("audit check", false)), c.code)
+			wantCode(t, h.mustCall(request("audit list", false)), c.code)
+			st := statusOf(t, h.mustCall(request("status", false)))
+			if st.Log == nil || st.Log.State != c.state || st.Log.Problem != c.problem.Error() {
+				t.Fatalf("status log %+v; want state %s and the problem", st.Log, c.state)
+			}
+		})
+	}
+}
+
+func TestStatusSaysTheLogIsOpen(t *testing.T) {
+	st, _ := openLog(t)
+	h := start(t, Config{AgentOf: noAgent, Audit: st}, nil)
+	if s := statusOf(t, h.mustCall(request("status", false))); s.Log == nil || s.Log.State != "open" {
+		t.Fatalf("status log %+v; want open", s.Log)
+	}
+}
+
+// A daemon built without a log at all (no log meant) does not serve them.
 func TestAuditIsNotServedWithoutALog(t *testing.T) {
 	h := start(t, Config{AgentOf: noAgent}, nil)
 	wantCode(t, h.mustCall(request("audit list", false)), out.NotBuilt)

@@ -40,19 +40,18 @@ func main() {
 // run opens the log, loads the config store, listens on path and serves
 // until ctx ends. The store looks at its files on its own and reads them all
 // again on SIGHUP. A log that does not open is said on stderr and zoyyad
-// serves on without it: enforcement goes on, and `audit list` and `audit
-// check` are not served.
+// serves on without it: enforcement goes on, `status` names the problem, and
+// `audit list` and `audit check` answer AUDIT_INVALID or LOG_FAILED.
 func run(ctx context.Context, path string, opts config.Options) error {
 	// Asked before the log opens, because opening makes it.
 	opts.RanBefore = store.Exists(opts.Paths.State)
-	log, err := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", err)
-		log = nil
+	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	if logErr != nil {
+		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
 	} else {
 		defer func() { _ = log.Close() }()
 	}
-	ln, srv, cfg, err := listen(ctx, path, opts, log)
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr)
 	if err != nil {
 		return err
 	}
@@ -72,9 +71,10 @@ func run(ctx context.Context, path string, opts config.Options) error {
 }
 
 // listen loads the config store, makes the socket folder when it is missing,
-// then the socket and the server, which serves the log when log is not nil.
-// A folder that is there already is checked, never changed.
-func listen(ctx context.Context, path string, opts config.Options, log *store.Store) (*transport.Listener, *daemon.Server, *config.Store, error) {
+// then the socket and the server. The server serves the log, or answers with
+// logErr, why it did not open. A folder that is there already is checked,
+// never changed.
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
@@ -92,7 +92,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	}
 	// No look at the callers' process tree is wired yet, so every caller
 	// counts as an agent (Config.AgentOf).
-	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

@@ -4,16 +4,20 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/store"
 )
 
 func TestZoyyadAnswersStatus(t *testing.T) {
@@ -24,7 +28,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
-	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil)
+	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +97,7 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil); err == nil {
+	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil, nil); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
 	}
@@ -167,15 +171,78 @@ func TestZoyyadJudgesAMissingCopyAfterAnEarlierRunAsUnusable(t *testing.T) {
 		if err := json.Unmarshal(b, &data); err != nil {
 			t.Fatal(err)
 		}
+		var rulesSeen, modeSeen bool
 		for _, f := range data.Files {
-			if f.Name == config.RulesFile && len(f.Held) != 2 {
-				t.Fatalf("rules.toml %+v; want the strictest base with the loosening held", f)
+			if f.Name == config.RulesFile {
+				rulesSeen = true
+				if len(f.Held) != 2 {
+					t.Fatalf("rules.toml %+v; want the strictest base with the loosening held", f)
+				}
 			}
 		}
 		for _, s := range data.Settings {
-			if s.Key == "mode" && s.Value != "silent-deny" {
-				t.Fatalf("mode %v; want silent-deny, the strictest", s.Value)
+			if s.Key == "mode" {
+				modeSeen = true
+				if s.Value != "silent-deny" {
+					t.Fatalf("mode %v; want silent-deny, the strictest", s.Value)
+				}
 			}
+		}
+		if !rulesSeen || !modeSeen {
+			t.Fatalf("config show has rules.toml %v and mode %v; want both", rulesSeen, modeSeen)
+		}
+	})
+}
+
+// A log whose tail was cut is found at start and not hidden: zoyyad serves
+// on, `audit check` answers AUDIT_INVALID and `status` names it.
+func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	opts := storeOptions(dir)
+	log, err := store.Open(context.Background(), store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := log.Audit(context.Background(), store.Entry{Who: store.WhoPerson, Command: "rule create", Outcome: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(opts.Paths.State, store.FileName)}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("DELETE FROM audit WHERE seq = 3")
+	if cerr := db.Close(); err != nil || cerr != nil {
+		t.Fatal(err, cerr)
+	}
+
+	serveOnce(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, func(ctx context.Context, c net.Conn) {
+		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "audit check"})
+		if err != nil || resp.OK || resp.Error == nil || resp.Error.Code != "AUDIT_INVALID" {
+			t.Fatalf("audit check: %+v %v; want AUDIT_INVALID", resp, err)
+		}
+	})
+	serveOnce(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, func(ctx context.Context, c net.Conn) {
+		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "status"})
+		if err != nil || !resp.OK {
+			t.Fatalf("status: %+v %v", resp, err)
+		}
+		b, _ := json.Marshal(resp.Data)
+		var data daemon.StatusData
+		if err := json.Unmarshal(b, &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Log == nil || data.Log.State != "invalid" || data.Log.Problem == "" {
+			t.Fatalf("status log %+v; want invalid with the problem", data.Log)
 		}
 	})
 }
