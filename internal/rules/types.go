@@ -301,6 +301,10 @@ type Connection struct {
 	Protocol uint8
 	// DNS tells that the remote end is a DNS server the machine uses.
 	DNS bool
+	// Broadcast tells that the remote end is a broadcast address of the
+	// network the connection goes out on. Only the platform knows the subnet;
+	// the engine itself knows only 255.255.255.255.
+	Broadcast bool
 }
 
 // Query is what a match depends on besides the connection.

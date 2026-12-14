@@ -271,6 +271,32 @@ func TestMatchInactiveCallback(t *testing.T) {
 	}
 }
 
+// A subnet broadcast (192.168.1.255) depends on the network the machine is
+// on, so the platform says it; only the limited broadcast is known to the engine.
+func TestMatchBroadcastComesFromThePlatform(t *testing.T) {
+	m := matcherFor(t, ruleDoc("action = \"deny\"\nnet = \"broadcast\""))
+	c := baseConn()
+	c.IP = netip.MustParseAddr("192.168.1.255")
+	if d := m.Match(Query{}, c); d.Matched {
+		t.Fatalf("matched a subnet broadcast the platform did not mark: %+v", d)
+	}
+	c.Broadcast = true
+	if d := m.Match(Query{}, c); !d.Matched {
+		t.Fatal("did not match a subnet broadcast the platform marked")
+	}
+	c = baseConn()
+	c.IP = netip.MustParseAddr("255.255.255.255")
+	if d := m.Match(Query{}, c); !d.Matched {
+		t.Fatal("did not match the limited broadcast")
+	}
+	c = baseConn()
+	c.Broadcast = true
+	c.IP = netip.Addr{}
+	if d := m.Match(Query{}, c); !d.Matched {
+		t.Fatal("did not match a marked broadcast with no address")
+	}
+}
+
 func TestMatchHideAndNotifyDoNotDecide(t *testing.T) {
 	src := ruleDoc("action = \"hide\"\nhost = \"example.com\"") +
 		ruleDoc("action = \"notify\"\nhost = \"a.example.com\"\nmatch = \"exact\"") +

@@ -254,7 +254,7 @@ var (
 )
 
 func newFacts(c *Connection) facts {
-	var f facts
+	f := facts{broadcast: c.Broadcast}
 	host := strings.TrimSuffix(strings.ToLower(c.Host), ".")
 	if host != "" && len(host) <= maxHostBytes {
 		f.host, f.hostOK = host, true
@@ -262,7 +262,7 @@ func newFacts(c *Connection) facts {
 	if c.IP.IsValid() {
 		ip := c.IP.WithZone("").Unmap()
 		f.ip, f.ipOK = ip, true
-		f.broadcast = ip == limitedV4
+		f.broadcast = f.broadcast || ip == limitedV4
 		f.multicast = ip.IsMulticast()
 		f.bonjour = ip == bonjourV4 || ip == bonjourV6
 		f.local = ip.IsPrivate() || ip.IsLinkLocalUnicast()
