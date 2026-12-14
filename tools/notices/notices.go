@@ -48,15 +48,29 @@ func parseModules(r io.Reader) ([]Module, error) {
 	dec := json.NewDecoder(r)
 	var mods []Module
 	mains := 0
+	seen := map[string]bool{}
 	for {
-		var m Module
-		err := dec.Decode(&m)
+		var raw json.RawMessage
+		err := dec.Decode(&raw)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return nil, errors.New("the module list is not valid go list output")
 		}
+		m, err := moduleOf(raw)
+		if err != nil {
+			return nil, err
+		}
+		if m.Path == "" {
+			continue // a package of the standard library has no module
+		}
+		// A module comes once for each package of it that is linked.
+		key := m.Path + "@" + m.Version
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		if m.Main {
 			mains++
 			continue
@@ -67,6 +81,23 @@ func parseModules(r io.Reader) ([]Module, error) {
 		return nil, errors.New("more than one main module: a go.work workspace is not supported")
 	}
 	return mods, nil
+}
+
+// moduleOf reads one item of go list output: a module (go list -m -json), or
+// a package (go list -deps -json=Module) with the module it belongs to.
+func moduleOf(raw json.RawMessage) (Module, error) {
+	var pkg struct{ Module *Module }
+	if err := json.Unmarshal(raw, &pkg); err != nil {
+		return Module{}, errors.New("the module list is not valid go list output")
+	}
+	if pkg.Module != nil {
+		return *pkg.Module, nil
+	}
+	var m Module
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Module{}, errors.New("the module list is not valid go list output")
+	}
+	return m, nil
 }
 
 // checkEnv refuses go settings that switch off checksum checks or change
@@ -131,6 +162,8 @@ type entry struct {
 	copyrights    []string
 	licences      []licenceFile
 	notices       []licenceFile
+	files         []string      // every licence, notice and reviewed file read, by path
+	reviews       []licenceFile // reviewed files: name and the note about them
 }
 
 const (
@@ -269,6 +302,11 @@ func readModule(m Module) (entry, error) {
 			return fs.SkipAll
 		}
 		if d.IsDir() {
+			// Test data is not linked into a build, and the module's own
+			// licence files stand beside its code, never inside testdata.
+			if d.Name() == "testdata" && p != m.Dir {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(m.Dir, p)
@@ -311,6 +349,14 @@ func readModule(m Module) (entry, error) {
 		}
 		text := clean(raw)
 		f := licenceFile{name: rel, text: text}
+		e.files = append(e.files, rel)
+		if rev, ok := reviewedFor(m.Path, rel, []byte(raw)); ok && kind == kindLicence {
+			e.reviews = append(e.reviews, licenceFile{name: rel, text: rev.note})
+			if !rev.omitText {
+				e.licences = append(e.licences, f)
+			}
+			return nil
+		}
 		if kind == kindNotice {
 			e.notices = append(e.notices, f)
 			if id := deniedIn([]byte(raw)); id != "" {
@@ -335,7 +381,7 @@ func readModule(m Module) (entry, error) {
 	if problem != "" {
 		return entry{}, fail(problem)
 	}
-	if len(e.licences) == 0 {
+	if len(e.ids) == 0 {
 		e.ids = []string{idNone}
 	}
 	for _, id := range noticeIDs {
@@ -356,6 +402,15 @@ func readModule(m Module) (entry, error) {
 // directory of the go.mod, where go.sum must be when there are modules.
 // On any failure it returns no notices and every failure, in module order.
 func generate(mods []Module, root string) ([]byte, error) {
+	entries, err := collect(mods, root)
+	if err != nil {
+		return nil, err
+	}
+	return render(entries), nil
+}
+
+// collect checks every module and returns what it found, in module order.
+func collect(mods []Module, root string) ([]entry, error) {
 	mods = slices.Clone(mods)
 	slices.SortFunc(mods, func(a, b Module) int {
 		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Version, b.Version))
@@ -378,7 +433,18 @@ func generate(mods []Module, root string) ([]byte, error) {
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
-	return render(entries), nil
+	return entries, nil
+}
+
+// summary lists what the check judged: module, version, licences found and
+// the files they were read from, one line each.
+func summary(entries []entry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "judged %d linked modules:\n", len(entries))
+	for _, e := range entries {
+		fmt.Fprintf(&b, "  %s %s  %s  %s\n", e.path, e.version, strings.Join(e.ids, ", "), strings.Join(e.files, ", "))
+	}
+	return b.String()
 }
 
 const rule = "========================================================================\n"
@@ -411,6 +477,12 @@ Licence text: https://go.dev/LICENSE
 			b.WriteString("Copyright:\n")
 			for _, c := range e.copyrights {
 				b.WriteString("  " + c + "\n")
+			}
+		}
+		if len(e.reviews) > 0 {
+			b.WriteString("Reviewed by hand:\n")
+			for _, r := range e.reviews {
+				fmt.Fprintf(&b, "  %s: %s\n", r.name, r.text)
 			}
 		}
 		for _, f := range append(slices.Clone(e.licences), e.notices...) {

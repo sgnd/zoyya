@@ -4,6 +4,10 @@
 //	go run ./tools/notices          write the file
 //	go run ./tools/notices -check   fail when the file is stale or a licence is not allowed
 //
+// It judges the modules that are linked into the two commands, zoyya and
+// zoyyad, on Linux, macOS and Windows, with and without cgo, and prints the
+// list of them. A module that is only in the module graph is not judged.
+//
 // Run it from the repository root. It is a development tool, not part of zoyya.
 package main
 
@@ -21,10 +25,10 @@ import (
 const noticesFile = "THIRD_PARTY_NOTICES"
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("notices", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	checkOnly := fs.Bool("check", false, "fail when "+noticesFile+" is stale or a licence is not allowed; write nothing")
@@ -42,14 +46,16 @@ func run(args []string, stderr io.Writer) int {
 		if err := checkRoot("."); err != nil {
 			return err
 		}
-		mods, err := goList()
+		mods, err := goLinked()
 		if err != nil {
 			return err
 		}
-		data, err := generate(mods, ".")
+		entries, err := collect(mods, ".")
 		if err != nil {
 			return err
 		}
+		fmt.Fprint(stdout, summary(entries))
+		data := render(entries)
 		if *checkOnly {
 			return check(noticesFile, data)
 		}
@@ -65,8 +71,13 @@ func run(args []string, stderr io.Writer) int {
 // goCommand runs the go command with workspaces off and go.mod read only.
 // Its own error output is dropped: messages here are fixed text.
 func goCommand(args ...string) ([]byte, error) {
+	return goCommandEnv(nil, args...)
+}
+
+// goCommandEnv is goCommand with more settings for the go command.
+func goCommandEnv(env []string, args ...string) ([]byte, error) {
 	cmd := exec.Command("go", args...)
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly")
+	cmd.Env = append(append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=readonly"), env...)
 	return cmd.Output()
 }
 
@@ -88,12 +99,33 @@ func goEnv() (map[string]string, error) {
 	return env, nil
 }
 
-// goList returns every module of the dependency tree, direct and indirect.
-// A module that is not in the module cache has no Dir, which generate reports.
-func goList() ([]Module, error) {
-	out, err := goCommand("list", "-m", "-json", "all")
-	if err != nil {
-		return nil, errors.New("go list -m -json all failed")
+// linkedCommands are the commands the check judges the build of.
+var linkedCommands = []string{"./cmd/zoyya", "./cmd/zoyyad"}
+
+// linkedSettings are the builds the check covers: each system the commands
+// ship for, with and without cgo.
+var linkedSettings = func() [][]string {
+	var out [][]string
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		for _, cgo := range []string{"0", "1"} {
+			out = append(out, []string{"GOOS=" + goos, "CGO_ENABLED=" + cgo})
+		}
 	}
-	return parseModules(bytes.NewReader(out))
+	return out
+}()
+
+// goLinked returns every module that has a package linked into one of the
+// commands in one of the builds, once each. A module that is not in the
+// module cache has no Dir, which collect reports.
+func goLinked() ([]Module, error) {
+	var all []byte
+	for _, env := range linkedSettings {
+		args := append([]string{"list", "-deps", "-json=Module"}, linkedCommands...)
+		out, err := goCommandEnv(env, args...)
+		if err != nil {
+			return nil, errors.New("go list -deps failed")
+		}
+		all = append(all, out...)
+	}
+	return parseModules(bytes.NewReader(all))
 }

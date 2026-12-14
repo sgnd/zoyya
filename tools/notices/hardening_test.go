@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,13 +10,13 @@ import (
 	"testing"
 )
 
-// A licence file anywhere in a module counts, testdata and LICENSES/ too.
+// A licence file anywhere in a module counts, LICENSES/ too, but not a file
+// inside a testdata folder, which no build links.
 func TestGenerateWalksTheWholeModuleTree(t *testing.T) {
 	cases := []struct {
 		name, version, want string
 	}{
 		{"nestedgpl", "v1.0.0", `module "example.com/nestedgpl" v1.0.0: licence GPL is not on the allow list`},
-		{"testdatagpl", "v1.0.0", `module "example.com/testdatagpl" v1.0.0: licence GPL is not on the allow list`},
 		{"licensesdir", "v1.0.0", `module "example.com/licensesdir" v1.0.0: licence GPL is not on the allow list`},
 		{"lesser", "v1.0.0", `module "example.com/lesser" v1.0.0: licence LGPL is not on the allow list`},
 	}
@@ -295,7 +296,7 @@ func TestGoCommandOutputIsNotShown(t *testing.T) {
 	saved := os.Stderr
 	os.Stderr = w
 	var msg bytes.Buffer
-	code := run([]string{"-check"}, &msg)
+	code := run([]string{"-check"}, io.Discard, &msg)
 	os.Stderr = saved
 	w.Close()
 	var leaked bytes.Buffer
@@ -474,5 +475,102 @@ func TestNoticeFileNamingADeniedLicenceFails(t *testing.T) {
 	want := `module "example.com/noticegpl" v1.0.0: licence GPL is not on the allow list`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestGenerateSkipsLicenceFilesInTestdata(t *testing.T) {
+	if _, err := generate([]Module{fixtureModule("testdatagpl", "v1.0.0")}, "testdata/pass"); err != nil {
+		t.Errorf("a GPL text inside testdata failed the check: %v", err)
+	}
+}
+
+// hashicorp/golang-lru is MPL-2.0. It is in the module graph of the SQLite
+// driver but linked into nothing; if a build ever linked it, the check must fail.
+func TestAModuleUnderMPLFailsWhenLinked(t *testing.T) {
+	m := Module{
+		Path:    "github.com/hashicorp/golang-lru/v2",
+		Version: "v2.0.7",
+		Dir:     filepath.Join("testdata", "modcache", "github.com", "hashicorp", "golang-lru", "v2@v2.0.7"),
+	}
+	_, err := generate([]Module{m}, "testdata/pass")
+	// The text names the AGPL as a secondary licence before it is known as MPL,
+	// so the id in the message is the first denied name the text holds.
+	if err == nil || !strings.Contains(err.Error(), `module "github.com/hashicorp/golang-lru/v2" v2.0.7: licence `) ||
+		!strings.Contains(err.Error(), " is not on the allow list") {
+		t.Errorf("error = %v, want the module refused by the allow list", err)
+	}
+}
+
+// A module is listed once for every linked package of it, in every build; a
+// package of the standard library has no module.
+func TestParseModulesKeepsEachModuleOnce(t *testing.T) {
+	in := `{"Path":"example.com/app","Main":true}
+{"Path":"example.com/a","Version":"v1.0.0","Dir":"x"}
+{"Path":"example.com/app","Main":true}
+{"Path":"example.com/a","Version":"v1.0.0","Dir":"x"}
+{"Path":"example.com/b","Version":"v2.0.0","Dir":"y"}
+{"Module":{"Path":"example.com/c","Version":"v1.0.0","Dir":"z"}}
+{"Module":{"Path":"example.com/c","Version":"v1.0.0","Dir":"z"}}
+{}
+`
+	mods, err := parseModules(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mods) != 3 || mods[0].Path != "example.com/a" || mods[1].Path != "example.com/b" || mods[2].Path != "example.com/c" {
+		t.Errorf("modules = %+v", mods)
+	}
+}
+
+func TestSummaryNamesModuleVersionLicenceAndFile(t *testing.T) {
+	entries, err := collect([]Module{fixtureModule("mit", "v1.0.0"), fixtureModule("bsd3", "v0.3.0")}, "testdata/pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := summary(entries)
+	for _, want := range []string{
+		"judged 2 linked modules:",
+		"example.com/bsd3 v0.3.0  BSD-3-Clause  LICENSE",
+		"example.com/mit v1.0.0  MIT  LICENSE",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// A reviewed file is known by the hash of its bytes: the real inventory of
+// modernc.org/libc passes and stays out of the notices; the same file with
+// one added line does not.
+func TestReviewedFileIsKnownByItsHash(t *testing.T) {
+	libc := Module{Path: "modernc.org/libc", Version: "v1.80.1", Dir: filepath.Join("testdata", "modcache", "modernc.org", "libc@v1.80.1")}
+	out, err := generate([]Module{libc}, "testdata/pass")
+	if err != nil {
+		t.Fatalf("the real files failed: %v", err)
+	}
+	got := string(out)
+	if !strings.Contains(got, "Licence: BSD-3-Clause\n") || !strings.Contains(got, "Reviewed by hand:") {
+		t.Errorf("notices lack the licence or the review note:\n%s", got)
+	}
+	if strings.Contains(got, "--- LICENSE-3RD-PARTY.md ---") {
+		t.Error("the inventory file was copied into the notices")
+	}
+
+	dir := t.TempDir()
+	for _, name := range []string{"LICENSE", "LICENSE-3RD-PARTY.md"} {
+		b, err := os.ReadFile(filepath.Join(libc.Dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != "LICENSE" {
+			b = append(b, []byte("\nThis part is under the GNU General Public License.\n")...)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = generate([]Module{{Path: libc.Path, Version: libc.Version, Dir: dir}}, "testdata/pass")
+	if err == nil || !strings.Contains(err.Error(), "licence GPL is not on the allow list") {
+		t.Errorf("a changed inventory file passed: %v", err)
 	}
 }
