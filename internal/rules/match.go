@@ -29,7 +29,6 @@ const (
 	destMulticast
 	destBonjour
 	destLocal
-	destFilter
 	destAny
 )
 
@@ -138,8 +137,6 @@ func compile(num int, r Rule) (compiled, error) {
 		}
 	case r.Net != NetNone:
 		rk[rkDest] = map[NetClass]int{NetDNS: destDNS, NetBroadcast: destBroadcast, NetMulticast: destMulticast, NetBonjour: destBonjour, NetLocal: destLocal}[r.Net]
-	case r.Filter != "":
-		rk[rkDest] = destFilter
 	case r.Host != "" && r.Host != "*":
 		host := strings.ToLower(r.Host)
 		switch r.Match {
@@ -475,8 +472,6 @@ func (r *compiled) destMatches(c *Connection, f *facts) bool {
 		return f.bonjour
 	case destLocal:
 		return f.local
-	case destFilter:
-		return c.FilterEval != nil && c.FilterEval(r.ref.Rule.Filter)
 	}
 	return true
 }

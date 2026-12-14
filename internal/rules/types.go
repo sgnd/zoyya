@@ -25,7 +25,6 @@ const (
 	maxGlobStars    = 8
 	maxNoteBytes    = 1024
 	maxProfileBytes = 64
-	maxFilterBytes  = 512
 	maxIdentityLen  = 256
 	maxParents      = 64
 )
@@ -241,11 +240,13 @@ type Rule struct {
 	Owner     Owner
 	Direction Direction
 
-	// Host, IP, Net and Filter are the destination; at most one is set.
-	Host   string
-	Match  HostMatch
-	IP     string
-	Net    NetClass
+	// Host, IP and Net are the destination; at most one is set.
+	Host  string
+	Match HostMatch
+	IP    string
+	Net   NetClass
+	// Filter is a packet filter expression. It is not supported yet and a
+	// rule that has one is refused.
 	Filter string
 
 	Port     Port
@@ -300,10 +301,6 @@ type Connection struct {
 	Protocol uint8
 	// DNS tells that the remote end is a DNS server the machine uses.
 	DNS bool
-	// FilterEval tells whether the packets of the connection satisfy a packet
-	// filter expression. A rule with a filter matches only when it is set and
-	// says yes.
-	FilterEval func(expr string) bool
 }
 
 // Query is what a match depends on besides the connection.

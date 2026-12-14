@@ -57,7 +57,6 @@ func writeRule(b *bytes.Buffer, r *Rule) {
 	}
 	str("ip", r.IP)
 	str("net", r.Net.String())
-	str("filter", r.Filter)
 	switch {
 	case r.Port.IsAny():
 	case r.Port.Lo == r.Port.Hi:

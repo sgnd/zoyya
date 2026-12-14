@@ -101,7 +101,6 @@ func TestParseDestinationForms(t *testing.T) {
 		{"net multicast", "net = \"multicast\"\naction = \"allow\"", func(r Rule) bool { return r.Net == NetMulticast }},
 		{"net bonjour", "net = \"bonjour\"\naction = \"allow\"", func(r Rule) bool { return r.Net == NetBonjour }},
 		{"net dns", "net = \"dns\"\naction = \"allow\"", func(r Rule) bool { return r.Net == NetDNS }},
-		{"filter", "filter = \"tcp and dst port 80\"\naction = \"deny\"", func(r Rule) bool { return r.Filter == "tcp and dst port 80" }},
 		{"wildcard host", "host = \"*\"\naction = \"deny\"", func(r Rule) bool { return r.Host == "*" }},
 		{"wildcard program", "program = \"*\"\naction = \"deny\"", func(r Rule) bool { return r.Program == "*" }},
 		{"group system", "group = \"system\"\naction = \"allow\"", func(r Rule) bool { return r.Group == GroupSystem }},
@@ -241,9 +240,9 @@ func TestParseFaults(t *testing.T) {
 		{"identity short hash", ruleDoc("action = \"allow\"\nprogram = \"curl\"\nidentity = \"sha256:abc\""), 1, "identity", "64"},
 		{"identity non hex", ruleDoc("action = \"allow\"\nprogram = \"curl\"\nidentity = \"sha256:" + strings.Repeat("z", 64) + "\""), 1, "identity", "hex"},
 		{"identity empty signer", ruleDoc("action = \"allow\"\nprogram = \"curl\"\nidentity = \"signer:\""), 1, "identity", "signer:"},
-		{"host and ip", ruleDoc("action = \"deny\"\nhost = \"example.com\"\nip = \"192.0.2.1\""), 1, "ip", "one of host, ip, net and filter"},
-		{"host and net", ruleDoc("action = \"deny\"\nhost = \"example.com\"\nnet = \"local\""), 1, "net", "one of host, ip, net and filter"},
-		{"net and filter", ruleDoc("action = \"deny\"\nnet = \"local\"\nfilter = \"tcp\""), 1, "filter", "one of host, ip, net and filter"},
+		{"host and ip", ruleDoc("action = \"deny\"\nhost = \"example.com\"\nip = \"192.0.2.1\""), 1, "ip", "one of host, ip and net"},
+		{"host and net", ruleDoc("action = \"deny\"\nhost = \"example.com\"\nnet = \"local\""), 1, "net", "one of host, ip and net"},
+		{"filter is not supported yet", ruleDoc("action = \"deny\"\nfilter = \"tcp\""), 1, "filter", "not supported yet"},
 
 		// hosts
 		{"host with space", ruleDoc("action = \"deny\"\nhost = \"exa mple.com\""), 1, "host", "letters, digits"},
@@ -287,8 +286,6 @@ func TestParseFaults(t *testing.T) {
 		{"profile too long", ruleDoc("action = \"deny\"\nprofile = \"" + strings.Repeat("a", 65) + "\""), 1, "profile", "64"},
 		{"note newline", ruleDoc("action = \"deny\"\nnote = \"a\\nb\""), 1, "note", "control"},
 		{"note too long", ruleDoc("action = \"deny\"\nnote = \"" + strings.Repeat("a", 1025) + "\""), 1, "note", "1024"},
-		{"filter control", ruleDoc("action = \"deny\"\nfilter = \"a\\u0001\""), 1, "filter", "control"},
-		{"filter too long", ruleDoc("action = \"deny\"\nfilter = \"" + strings.Repeat("a", 513) + "\""), 1, "filter", "512"},
 
 		// the rule number is the position in the file
 		{"third rule", ruleDoc(`action = "deny"`) + ruleDoc(`action = "deny"`) + ruleDoc(`action = "nope"`), 3, "action", "allow, deny"},
@@ -570,6 +567,25 @@ func TestParseWindowsProgramPath(t *testing.T) {
 		src := ruleDoc("action = \"deny\"\nprogram = '" + p + "'")
 		if _, err := Parse([]byte(src)); err != nil {
 			t.Errorf("program %q refused: %v", p, err)
+		}
+	}
+}
+
+// A filter rule would never fire until the engine can read packets, so it is
+// refused everywhere a rule goes in, not accepted and ignored.
+func TestFilterIsRefused(t *testing.T) {
+	set := Set{Rules: []Rule{{Action: ActionDeny, Filter: "tcp and dst port 80"}}}
+	for name, err := range map[string]error{
+		"Validate": set.Validate(),
+		"Marshal":  func() error { _, err := Marshal(set); return err }(),
+		"NewMatcher": func() error {
+			_, err := NewMatcher(set)
+			return err
+		}(),
+	} {
+		var ve *ValidationError
+		if !errors.As(err, &ve) || len(ve.Faults) != 1 || ve.Faults[0].Field != "filter" || !contains(ve.Faults[0].Msg, "not supported yet") {
+			t.Errorf("%s: error = %v", name, err)
 		}
 	}
 }

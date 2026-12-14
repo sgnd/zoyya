@@ -20,7 +20,7 @@
 //	action = "allow"
 //
 // The keys of a rule are program, group, via, children, identity, signed,
-// owner, direction, host, match, ip, net, filter, port, protocol, action,
+// owner, direction, host, match, ip, net, port, protocol, action,
 // expires, enabled, priority, protected, profile and note. Every key has a
 // default, so a rule names only what it limits. Parse says every fault of a
 // file at once, each naming the rule and the key (see ValidationError).
@@ -35,7 +35,7 @@
 //  2. the most specific destination: one IP, a range or CIDR (the narrower
 //     first), an exact host, a domain (the deeper first), a glob, a regular
 //     expression, DNS servers, broadcast, multicast, Bonjour, the local
-//     network, a packet filter, any,
+//     network, any,
 //  3. the narrower port range,
 //  4. a named protocol over any,
 //  5. a named program, then a program group, then any signed program, then

@@ -58,11 +58,6 @@ func TestPrecedencePairs(t *testing.T) {
 		{"dns servers over broadcast", "net = \"broadcast\"\naction = \"allow\"", "net = \"dns\"\naction = \"allow\"", func(c *Connection) { c.DNS = true; c.IP = netip.MustParseAddr("255.255.255.255") }, true},
 		{"multicast over bonjour", "net = \"bonjour\"\naction = \"allow\"", "net = \"multicast\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("224.0.0.251") }, true},
 		{"local network over any destination", "action = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("10.0.0.5") }, true},
-		{"a filter over any destination", "action = \"allow\"", "filter = \"tcp\"\naction = \"allow\"", func(c *Connection) { c.FilterEval = func(string) bool { return true } }, true},
-		{"local network over a filter", "filter = \"tcp\"\naction = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) {
-			c.IP = netip.MustParseAddr("10.0.0.5")
-			c.FilterEval = func(string) bool { return true }
-		}, true},
 		{"single port over range", "port = \"400-500\"\naction = \"allow\"", "port = 443\naction = \"allow\"", nil, true},
 		{"smaller port range over larger", "port = \"1-1000\"\naction = \"allow\"", "port = \"400-500\"\naction = \"allow\"", nil, true},
 		{"port range over any port", "action = \"allow\"", "port = \"1-65535\"\naction = \"allow\"", nil, true},

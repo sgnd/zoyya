@@ -271,23 +271,6 @@ func TestMatchInactiveCallback(t *testing.T) {
 	}
 }
 
-func TestMatchFilterRules(t *testing.T) {
-	m := matcherFor(t, ruleDoc("action = \"deny\"\nfilter = \"tcp and dst port 80\""))
-	c := baseConn()
-	if d := m.Match(Query{}, c); d.Matched {
-		t.Fatalf("a filter rule matched with nothing to evaluate it: %+v", d)
-	}
-	var asked string
-	c.FilterEval = func(expr string) bool { asked = expr; return true }
-	if d := m.Match(Query{}, c); !d.Matched || asked != "tcp and dst port 80" {
-		t.Fatalf("decision = %+v, asked %q", d, asked)
-	}
-	c.FilterEval = func(string) bool { return false }
-	if d := m.Match(Query{}, c); d.Matched {
-		t.Fatalf("matched although the filter said no: %+v", d)
-	}
-}
-
 func TestMatchHideAndNotifyDoNotDecide(t *testing.T) {
 	src := ruleDoc("action = \"hide\"\nhost = \"example.com\"") +
 		ruleDoc("action = \"notify\"\nhost = \"a.example.com\"\nmatch = \"exact\"") +

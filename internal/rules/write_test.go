@@ -31,7 +31,6 @@ func TestMarshalGolden(t *testing.T) {
 			},
 			{Group: GroupSystem, IP: "192.0.2.0/24", Protocol: Protocol{Set: true, Number: 47}, Action: ActionHide},
 			{Signed: true, Net: NetLocal, Action: ActionNotify},
-			{Filter: "tcp and dst port 80", Action: ActionDeny},
 		},
 	}
 	want := `mode = "ask"
@@ -80,10 +79,6 @@ action = "hide"
 signed = true
 net = "local"
 action = "notify"
-
-[[rule]]
-filter = "tcp and dst port 80"
-action = "deny"
 `
 	got, err := Marshal(set)
 	if err != nil {
@@ -219,11 +214,7 @@ func randomRule(r *rand.Rand) Rule {
 	case 4:
 		rule.IP = pick("192.0.2.1", "192.0.2.0/24", "192.0.2.1-192.0.2.9", "2001:db8::/32", "::1", "2001:db8::1-2001:db8::ff", "0.0.0.0/0")
 	case 5:
-		if r.Intn(2) == 0 {
-			rule.Net = NetClass(1 + r.Intn(5))
-		} else {
-			rule.Filter = pick("tcp", "tcp and dst port 80", "udp or icmp")
-		}
+		rule.Net = NetClass(1 + r.Intn(5))
 	}
 
 	protocols := []Protocol{{}, {Set: true, Number: ProtocolTCP}, {Set: true, Number: ProtocolUDP}, {Set: true, Number: ProtocolICMP}, {Set: true, Number: 47}, {Set: true, Number: 0}, {Set: true, Number: 255}}

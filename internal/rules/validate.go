@@ -128,13 +128,13 @@ func validateRule(num int, r *Rule, f *faultList) {
 	for _, set := range []struct {
 		field string
 		used  bool
-	}{{"host", r.Host != ""}, {"ip", r.IP != ""}, {"net", r.Net != NetNone}, {"filter", r.Filter != ""}} {
+	}{{"host", r.Host != ""}, {"ip", r.IP != ""}, {"net", r.Net != NetNone}} {
 		if !set.used {
 			continue
 		}
 		dests++
 		if dests > 1 {
-			bad(set.field, "use only one of host, ip, net and filter")
+			bad(set.field, "use only one of host, ip and net")
 		}
 	}
 	if r.Host != "" {
@@ -150,12 +150,7 @@ func validateRule(num int, r *Rule, f *faultList) {
 		}
 	}
 	if r.Filter != "" {
-		switch {
-		case len(r.Filter) > maxFilterBytes:
-			bad("filter", "longer than %d bytes", maxFilterBytes)
-		case badText(r.Filter):
-			bad("filter", "contains control characters or is not valid UTF-8")
-		}
+		bad("filter", "not supported yet: a packet filter rule would never match, so it is refused")
 	}
 
 	// text
