@@ -1,0 +1,311 @@
+package rules
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+)
+
+// winner returns the number of the rule that decides, 0 when none does.
+func winner(t *testing.T, src string, c Connection) int {
+	t.Helper()
+	d := matcherFor(t, src).Match(Query{}, c)
+	if !d.Matched {
+		return 0
+	}
+	return d.Number
+}
+
+// rules builds a file from rule bodies; each body already holds its action.
+func rulesFile(bodies ...string) string {
+	var b strings.Builder
+	for _, body := range bodies {
+		b.WriteString(ruleDoc(body))
+	}
+	return b.String()
+}
+
+func localConn() Connection {
+	c := baseConn()
+	c.IP = netip.MustParseAddr("10.0.0.5")
+	return c
+}
+
+// Each row: the rule listed second is the more specific one and must win,
+// even though the rule listed first matches too and comes first in the file.
+func TestPrecedencePairs(t *testing.T) {
+	cases := []struct {
+		name         string
+		general      string // loses
+		specific     string // wins
+		change       func(*Connection)
+		generalFirst bool
+	}{
+		{"priority over a specific rule", "host = \"a.example.com\"\nmatch = \"exact\"\nport = 443\nprotocol = \"tcp\"\nprogram = \"curl\"\naction = \"allow\"", "priority = true\naction = \"ask\"", nil, true},
+		{"ip over exact host", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", "ip = \"203.0.113.7\"\naction = \"allow\"", nil, true},
+		{"cidr over exact host", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", "ip = \"203.0.113.0/24\"\naction = \"allow\"", nil, true},
+		{"ip over cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "ip = \"203.0.113.7\"\naction = \"allow\"", nil, true},
+		{"smaller cidr over larger", "ip = \"203.0.0.0/16\"\naction = \"allow\"", "ip = \"203.0.113.0/24\"\naction = \"allow\"", nil, true},
+		{"smaller range over larger", "ip = \"203.0.113.0-203.0.113.200\"\naction = \"allow\"", "ip = \"203.0.113.5-203.0.113.9\"\naction = \"allow\"", nil, true},
+		{"range as narrow as a cidr is a tie broken by order", "ip = \"203.0.113.0-203.0.113.127\"\naction = \"allow\"", "ip = \"203.0.113.0/25\"\naction = \"allow\"", nil, true},
+		{"exact host over domain", "host = \"example.com\"\naction = \"allow\"", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", nil, true},
+		{"deeper domain over shallower", "host = \"example.com\"\naction = \"allow\"", "host = \"a.example.com\"\naction = \"allow\"", nil, true},
+		{"strict subdomains over the apex form", "host = \"example.com\"\naction = \"allow\"", "host = \"*.example.com\"\naction = \"allow\"", nil, true},
+		{"domain over glob", "host = \"*.example.*\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"", nil, true},
+		{"more literal glob over less", "host = \"*.com\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"a.*.com\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
+		{"glob over regex", "host = \"a.*\"\nmatch = \"regex\"\naction = \"allow\"", "host = \"a.*\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
+		{"regex over dns servers", "net = \"dns\"\naction = \"allow\"", "host = \".*\"\nmatch = \"regex\"\naction = \"allow\"", func(c *Connection) { c.DNS = true }, true},
+		{"dns servers over broadcast", "net = \"broadcast\"\naction = \"allow\"", "net = \"dns\"\naction = \"allow\"", func(c *Connection) { c.DNS = true; c.IP = netip.MustParseAddr("255.255.255.255") }, true},
+		{"multicast over bonjour", "net = \"bonjour\"\naction = \"allow\"", "net = \"multicast\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("224.0.0.251") }, true},
+		{"local network over any destination", "action = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("10.0.0.5") }, true},
+		{"a filter over any destination", "action = \"allow\"", "filter = \"tcp\"\naction = \"allow\"", func(c *Connection) { c.FilterEval = func(string) bool { return true } }, true},
+		{"local network over a filter", "filter = \"tcp\"\naction = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) {
+			c.IP = netip.MustParseAddr("10.0.0.5")
+			c.FilterEval = func(string) bool { return true }
+		}, true},
+		{"single port over range", "port = \"400-500\"\naction = \"allow\"", "port = 443\naction = \"allow\"", nil, true},
+		{"smaller port range over larger", "port = \"1-1000\"\naction = \"allow\"", "port = \"400-500\"\naction = \"allow\"", nil, true},
+		{"port range over any port", "action = \"allow\"", "port = \"1-65535\"\naction = \"allow\"", nil, true},
+		{"named protocol over any", "action = \"allow\"", "protocol = \"tcp\"\naction = \"allow\"", nil, true},
+		{"named program over any program", "action = \"allow\"", "program = \"curl\"\naction = \"allow\"", nil, true},
+		{"named program over a group", "group = \"system\"\naction = \"allow\"", "program = \"curl\"\naction = \"allow\"", func(c *Connection) { c.Program.Groups = []string{GroupSystem} }, true},
+		{"group over signed any program", "signed = true\naction = \"allow\"", "group = \"system\"\naction = \"allow\"", func(c *Connection) { c.Program.Groups = []string{GroupSystem} }, true},
+		{"signed any program over any program", "action = \"allow\"", "signed = true\naction = \"allow\"", nil, true},
+		{"via pair over a single program", "program = \"zsh\"\nchildren = true\naction = \"allow\"", "program = \"zsh\"\nvia = \"curl\"\naction = \"allow\"", func(c *Connection) { c.Parents = []Program{{ID: "zsh"}} }, true},
+		{"named owner over anyone", "action = \"allow\"", "owner = \"me\"\naction = \"allow\"", nil, true},
+		{"named direction over any", "action = \"allow\"", "direction = \"out\"\naction = \"allow\"", nil, true},
+		{"deny over allow", "action = \"allow\"", "action = \"deny\"", nil, true},
+		{"allow over ask", "action = \"ask\"", "action = \"allow\"", nil, true},
+		{"deny over ask", "action = \"ask\"", "action = \"deny\"", nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseConn()
+			if tc.change != nil {
+				tc.change(&c)
+			}
+			if strings.HasPrefix(tc.name, "range as narrow") {
+				// Equal width: the order of the file decides.
+				if got := winner(t, rulesFile(tc.general, tc.specific), c); got != 1 {
+					t.Fatalf("winner = %d, want 1 (a tie goes to the earlier rule)", got)
+				}
+				return
+			}
+			if got := winner(t, rulesFile(tc.general, tc.specific), c); got != 2 {
+				t.Fatalf("general first: winner = %d, want 2", got)
+			}
+			if got := winner(t, rulesFile(tc.specific, tc.general), c); got != 1 {
+				t.Fatalf("specific first: winner = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// The criteria apply top to bottom: a rule that is better at one step beats a
+// rule that is better at every later step.
+func TestPrecedenceOrderOfCriteria(t *testing.T) {
+	type dim struct {
+		name          string
+		better, worse string
+	}
+	// From the first step to the last. Action is last: deny is better than ask.
+	dims := []dim{
+		{"priority", "priority = true", ""},
+		{"destination", "host = \"a.example.com\"\nmatch = \"exact\"", "net = \"local\""},
+		{"port", "port = 443", "port = \"400-500\""},
+		{"protocol", "protocol = \"tcp\"", ""},
+		{"program", "program = \"/usr/bin/curl\"", ""},
+		{"owner", "owner = \"me\"", ""},
+		{"direction", "direction = \"out\"", ""},
+		{"action", "action = \"deny\"", "action = \"ask\""},
+	}
+	build := func(upTo int, strong bool) string {
+		// A rule that is "better" at steps after upTo when strong is false,
+		// and at the step upTo itself when strong is true.
+		var parts []string
+		for i, d := range dims {
+			var pick string
+			switch {
+			case i < upTo:
+				pick = d.better // equal on earlier steps
+			case i == upTo:
+				if strong {
+					pick = d.better
+				} else {
+					pick = d.worse
+				}
+			default:
+				if strong {
+					pick = d.worse
+				} else {
+					pick = d.better
+				}
+			}
+			if pick != "" {
+				parts = append(parts, pick)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	for i, d := range dims {
+		t.Run(d.name, func(t *testing.T) {
+			strong := build(i, true)
+			weak := build(i, false)
+			c := localConn()
+			c.Host = "a.example.com"
+			// the weak rule is listed first so the file order cannot help the strong one
+			if got := winner(t, rulesFile(weak, strong), c); got != 2 {
+				t.Fatalf("winner = %d, want 2\nstrong:\n%s\nweak:\n%s", got, strong, weak)
+			}
+		})
+	}
+}
+
+func TestPrecedenceTieGoesToTheEarlierRule(t *testing.T) {
+	src := rulesFile("host = \"example.com\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"")
+	if got := winner(t, src, baseConn()); got != 1 {
+		t.Fatalf("winner = %d, want 1", got)
+	}
+}
+
+func TestPrecedenceDisabledRuleDoesNotCount(t *testing.T) {
+	src := rulesFile("action = \"deny\"\nhost = \"a.example.com\"\nmatch = \"exact\"\nenabled = false", "action = \"allow\"")
+	if got := winner(t, src, baseConn()); got != 2 {
+		t.Fatalf("winner = %d, want 2", got)
+	}
+}
+
+func TestPrecedenceDefaultsOfDesignExample(t *testing.T) {
+	// A narrow allow beats a broad deny, a broad deny beats a broad ask.
+	src := rulesFile(
+		"program = \"curl\"\naction = \"deny\"",
+		"program = \"curl\"\nhost = \"example.com\"\nport = 443\naction = \"allow\"",
+		"action = \"ask\"",
+	)
+	if got := winner(t, src, baseConn()); got != 2 {
+		t.Fatalf("winner = %d, want 2", got)
+	}
+	other := baseConn()
+	other.Host = "other.org"
+	if got := winner(t, src, other); got != 1 {
+		t.Fatalf("winner = %d, want 1", got)
+	}
+	unknown := baseConn()
+	unknown.Program = Program{Path: "/usr/bin/wget", ID: "wget"}
+	unknown.Host = "other.org"
+	if got := winner(t, src, unknown); got != 3 {
+		t.Fatalf("winner = %d, want 3", got)
+	}
+}
+
+func TestOrderedListsRulesByPrecedence(t *testing.T) {
+	m := matcherFor(t, rulesFile(
+		"action = \"ask\"",
+		"host = \"example.com\"\naction = \"allow\"",
+		"host = \"example.com\"\naction = \"deny\"",
+		"priority = true\naction = \"ask\"",
+		"ip = \"192.0.2.1\"\naction = \"allow\"",
+	))
+	got := m.Ordered()
+	var numbers []int
+	for _, r := range got {
+		numbers = append(numbers, r.Number)
+	}
+	want := []int{4, 5, 3, 2, 1}
+	if len(numbers) != len(want) {
+		t.Fatalf("Ordered = %v, want %v", numbers, want)
+	}
+	for i := range want {
+		if numbers[i] != want[i] {
+			t.Fatalf("Ordered = %v, want %v", numbers, want)
+		}
+	}
+	got[0].Rule.Action = ActionNone
+	if m.Ordered()[0].Rule.Action == ActionNone {
+		t.Fatal("Ordered hands out the matcher's own rules")
+	}
+}
+
+func TestTiers(t *testing.T) {
+	managed := func(body string) Set {
+		s, err := ParseAs([]byte(ruleDoc(body)), OriginManaged)
+		if err != nil {
+			t.Fatalf("ParseAs: %v", err)
+		}
+		return s
+	}
+	local := func(body string) Set {
+		s, err := Parse([]byte(ruleDoc(body)))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		return s
+	}
+	cases := []struct {
+		name        string
+		managed     Set
+		local       Set
+		wantMatched bool
+		wantVerdict Action
+		wantOrigin  Origin
+	}{
+		{"managed deny is final over a local allow", managed(`action = "deny"`), local("action = \"allow\"\nhost = \"a.example.com\"\nmatch = \"exact\"\nport = 443\npriority = true"), true, ActionDeny, OriginManaged},
+		{"managed deny is final over a local ask", managed(`action = "deny"`), local(`action = "ask"`), true, ActionDeny, OriginManaged},
+		{"managed allow does not stop a local deny", managed(`action = "allow"`), local(`action = "deny"`), true, ActionDeny, OriginLocal},
+		{"managed allow does not stop a local ask", managed(`action = "allow"`), local(`action = "ask"`), true, ActionAsk, OriginLocal},
+		{"a local allow cannot loosen a managed ask", managed(`action = "ask"`), local(`action = "allow"`), true, ActionAsk, OriginManaged},
+		{"a local deny tightens a managed ask", managed(`action = "ask"`), local(`action = "deny"`), true, ActionDeny, OriginLocal},
+		{"managed allow beats a local allow", managed(`action = "allow"`), local(`action = "allow"`), true, ActionAllow, OriginManaged},
+		{"local priority does not leave its tier", managed(`action = "deny"`), local("action = \"allow\"\npriority = true"), true, ActionDeny, OriginManaged},
+		{"a managed rule that does not match leaves the local one", managed("action = \"deny\"\nhost = \"other.org\""), local(`action = "allow"`), true, ActionAllow, OriginLocal},
+		{"only managed", managed(`action = "allow"`), Set{}, true, ActionAllow, OriginManaged},
+		{"nothing matches", managed("action = \"deny\"\nhost = \"other.org\""), local("action = \"deny\"\nhost = \"other.org\""), false, ActionNone, OriginLocal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// the order in which the sets are given must not matter
+			for _, sets := range [][]Set{{tc.managed, tc.local}, {tc.local, tc.managed}} {
+				m, err := NewMatcher(sets...)
+				if err != nil {
+					t.Fatalf("NewMatcher: %v", err)
+				}
+				d := m.Match(Query{}, baseConn())
+				if d.Matched != tc.wantMatched {
+					t.Fatalf("Matched = %v, want %v (%+v)", d.Matched, tc.wantMatched, d)
+				}
+				if !tc.wantMatched {
+					continue
+				}
+				if d.Verdict != tc.wantVerdict || d.Origin != tc.wantOrigin || d.Rule.Origin != tc.wantOrigin {
+					t.Fatalf("decision = %+v, want %v from %v", d, tc.wantVerdict, tc.wantOrigin)
+				}
+			}
+		})
+	}
+}
+
+func TestTiersOrderedListsManagedFirst(t *testing.T) {
+	managed, _ := ParseAs([]byte(rulesFile("action = \"ask\"", "host = \"example.com\"\naction = \"allow\"")), OriginManaged)
+	local, _ := Parse([]byte(rulesFile("ip = \"192.0.2.1\"\naction = \"deny\"")))
+	m, err := NewMatcher(local, managed)
+	if err != nil {
+		t.Fatalf("NewMatcher: %v", err)
+	}
+	got := m.Ordered()
+	if len(got) != 3 || got[0].Origin != OriginManaged || got[0].Number != 2 || got[1].Origin != OriginManaged || got[2].Origin != OriginLocal {
+		t.Fatalf("Ordered = %+v", got)
+	}
+}
+
+func TestMatchEffectsAcrossTiers(t *testing.T) {
+	managed, _ := ParseAs([]byte(ruleDoc("action = \"hide\"")), OriginManaged)
+	local, _ := Parse([]byte(ruleDoc("action = \"allow\"")))
+	m, err := NewMatcher(managed, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := m.Match(Query{}, baseConn())
+	if !d.Matched || d.Verdict != ActionAllow || !d.Hide {
+		t.Fatalf("decision = %+v", d)
+	}
+}
