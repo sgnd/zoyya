@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/rules"
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 func mustParse(t *testing.T, s string) rules.Set {
@@ -80,6 +81,95 @@ func TestSettingsRefuseBadValues(t *testing.T) {
 	}
 	if _, err := (Settings{}).With("allow-dns", Value{List: []string{"on"}}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a list for a switch: %v", err)
+	}
+}
+
+func TestSettingsRefuseAKeySetTwice(t *testing.T) {
+	_, err := ParseSettings([]byte("\"dns.resolver\" = \"a.example\"\n\n[dns]\nresolver = \"b.example\"\n"))
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("err %v; want dns.resolver refused as set twice", err)
+	}
+}
+
+// Every key has a stated direction, and the person row of config set names
+// it: a new key cannot loosen from a hand edit or a command by default.
+func TestEveryKeyHasAStatedDirection(t *testing.T) {
+	when := ""
+	for _, c := range tier.ConfirmsOf(tier.Key{Scope: "config", Verb: "set"}) {
+		if c.Tier == tier.TierPerson {
+			when += c.When
+		}
+	}
+	for _, k := range Keys() {
+		if _, ok := tightens[k.Name]; !ok {
+			t.Errorf("%s has no stated direction", k.Name)
+		}
+		family := k.Name
+		switch {
+		case strings.HasPrefix(k.Name, "allow-"):
+			family = "allow-*"
+		case strings.HasPrefix(k.Name, "dns."):
+			family = "dns.*"
+		}
+		if !strings.Contains(when, family) {
+			t.Errorf("the person row of config set does not name %s: %q", family, when)
+		}
+	}
+}
+
+func TestLoosensEveryKeyInEachDirection(t *testing.T) {
+	switches := []string{"allow-platform", "allow-installed", "allow-dns", "allow-localhost",
+		"allow-simulators", "agent-read", "show-other-users"}
+	type row struct {
+		key       string
+		from, to  Value
+		wantHeld  bool
+		direction string
+	}
+	text := func(s string) Value { return Value{Text: s} }
+	var rows []row
+	for _, k := range switches {
+		rows = append(rows,
+			row{k, text("off"), text("on"), true, "turned on"},
+			row{k, text("on"), text("off"), false, "turned off"})
+	}
+	rows = append(rows,
+		row{"make-rules", text("off"), text("on"), true, "turned on"},
+		row{"make-rules", text("on"), text("off"), true, "turned off"},
+		row{"profile", text("default"), text("work"), true, "to another"},
+		row{"profile", text("work"), text("default"), true, "back"},
+		row{"ask-scope", text("domain"), text("host"), true, "narrower"},
+		row{"ask-scope", text("host"), text("program"), true, "wider"},
+		row{"unknown-network", text("nothing"), text("ask"), true, "to ask"},
+		row{"unknown-network", text("ask"), text("nothing"), true, "to nothing"},
+		row{"retention", text("30d"), text("60d"), false, "longer"},
+		row{"retention", text("60d"), text("30d"), true, "shorter"},
+		row{"dns.resolver", text("off"), text("dns.example"), true, "set"},
+		row{"dns.resolver", text("dns.example"), text("off"), true, "off"},
+		row{"dns.fallback", text("off"), text("dns.example"), true, "set"},
+		row{"dns.fallback", text("dns.example"), text("off"), true, "off"},
+		row{"dns.except", Value{}, Value{List: []string{"corp.example"}}, true, "a name added"},
+		row{"dns.except", Value{List: []string{"corp.example"}}, Value{}, true, "a name removed"},
+	)
+	seen := map[string]bool{}
+	for _, r := range rows {
+		seen[r.key] = true
+		t.Run(r.key+" "+r.direction, func(t *testing.T) {
+			if got := loosens(r.key, r.from, r.to); got != r.wantHeld {
+				t.Fatalf("loosens = %v; want %v", got, r.wantHeld)
+			}
+			if loosens(r.key, r.from, r.from) {
+				t.Fatal("no change counted as loosening")
+			}
+		})
+	}
+	for _, k := range Keys() {
+		if !seen[k.Name] {
+			t.Errorf("%s has no row in this table", k.Name)
+		}
+	}
+	if !loosens("no-such-key", Value{Text: "a"}, Value{Text: "b"}) {
+		t.Error("a key without a direction is not held")
 	}
 }
 

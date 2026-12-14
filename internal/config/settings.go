@@ -259,9 +259,18 @@ func ParseSettings(data []byte) (Settings, error) {
 	bad := func(key, format string, a ...any) {
 		faults = append(faults, fmt.Errorf("%w: %s: %s", ErrInvalid, key, fmt.Sprintf(format, a...)))
 	}
+	// A key written as "dns.resolver" in quotes and as resolver in [dns] is
+	// one key set twice: refused, so map order never picks the value.
+	put := func(k string, v any) {
+		if _, dup := flat[k]; dup {
+			bad(k, "is set more than once")
+			return
+		}
+		flat[k] = v
+	}
 	for k, v := range raw {
 		if k != "dns" {
-			flat[k] = v
+			put(k, v)
 			continue
 		}
 		t, ok := v.(map[string]any)
@@ -270,7 +279,7 @@ func ParseSettings(data []byte) (Settings, error) {
 			continue
 		}
 		for sub, sv := range t {
-			flat["dns."+sub] = sv
+			put("dns."+sub, sv)
 		}
 	}
 	s := Settings{vals: map[string]Value{}}
@@ -353,18 +362,45 @@ func quote(s string) string {
 	return `"` + r.Replace(s) + `"`
 }
 
-// loosens reports whether a change of key from old to next widens what is
-// allowed or who sees it: the cases the person tier covers.
+// tightens states, for every key, the changes known to tighten. Every other
+// change loosens or has no known direction, and waits for the person: a
+// profile can hold anything, a resolver decides where names lead, a scope or
+// a network rule changes what an answer covers.
+var tightens = map[string]func(old, next Value) bool{
+	"profile":          never,
+	"ask-scope":        never,
+	"allow-platform":   turnedOff,
+	"allow-installed":  turnedOff,
+	"allow-dns":        turnedOff,
+	"allow-localhost":  turnedOff,
+	"allow-simulators": turnedOff,
+	"make-rules":       never,
+	"unknown-network":  never,
+	"show-other-users": turnedOff,
+	"agent-read":       turnedOff,
+	"retention":        longer,
+	"dns.resolver":     never,
+	"dns.fallback":     never,
+	"dns.except":       never,
+}
+
+func never(_, _ Value) bool { return false }
+
+func turnedOff(_, next Value) bool { return next.Text == "off" }
+
+// longer: a longer retention keeps more of the record.
+func longer(old, next Value) bool {
+	o, err1 := rules.ParseExpiry(old.Text)
+	n, err2 := rules.ParseExpiry(next.Text)
+	return err1 == nil && err2 == nil && n.Span > o.Span
+}
+
+// loosens reports whether a change of key from old to next needs the person:
+// every change that is not known to tighten.
 func loosens(key string, old, next Value) bool {
 	if old.equal(next) {
 		return false
 	}
-	switch key {
-	case "profile":
-		return true
-	case "allow-platform", "allow-installed", "allow-dns", "allow-localhost", "allow-simulators",
-		"agent-read", "show-other-users":
-		return next.Text == "on"
-	}
-	return false
+	f, ok := tightens[key]
+	return !ok || !f(old, next)
 }

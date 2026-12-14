@@ -120,7 +120,11 @@ var (
 var confirmRows = map[Key][]Confirm{
 	{Scope: "config", Verb: "set"}: {
 		{TierSafety, yes, "retention is set below the shown minimum"},
-		{TierPerson, "", "the key loosens (mode silent-allow, profile, an allow-* key, agent-read on) or mode is block-all"},
+		// The same directions as the config store's (internal/config, tightens):
+		// a test there fails for a key this row does not name.
+		{TierPerson, "", "the change is not one known to tighten (only these are: an allow-*, agent-read or show-other-users switch turned off, " +
+			"a longer retention, a stricter mode but block-all; so mode silent-allow or block-all, profile, ask-scope, make-rules, " +
+			"unknown-network, dns.*, a switch turned on and a shorter retention all need the person)"},
 	},
 	{Verb: "update"}: {
 		{TierSafety, yes, "the version is older than the one installed"},
