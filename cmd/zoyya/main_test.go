@@ -56,7 +56,20 @@ func TestRunRoutesThroughTheTable(t *testing.T) {
 	}
 }
 
-// Only a character device is a terminal: a buffer and a file are not.
+// The null device is a character device and no terminal: a program that
+// sends the output there is not a person watching.
+func TestTheNullDeviceIsNotATerminal(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Skip("no null device")
+	}
+	defer null.Close()
+	if isTerminal(null) {
+		t.Error("the null device is not a terminal")
+	}
+}
+
+// A buffer and a regular file are not terminals.
 func TestIsTerminal(t *testing.T) {
 	if isTerminal(&bytes.Buffer{}) {
 		t.Error("a buffer is not a terminal")

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/out"
 )
 
@@ -21,7 +22,7 @@ type result struct {
 func run(t *testing.T, terminal bool, args ...string) result {
 	t.Helper()
 	var o, e bytes.Buffer
-	code := Run(args, Env{Stdout: &o, Stderr: &e, Version: "9.9.9", Terminal: terminal})
+	code := Run(args, Env{Stdout: &o, Stderr: &e, Version: "9.9.9", StdoutIsTerminal: terminal})
 	return result{code, o.String(), e.String()}
 }
 
@@ -435,7 +436,7 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 	for _, terminal := range []bool{false, true} {
 		var stdout, stderr bytes.Buffer
 		rt.tierOf = func(Key) (Tier, bool) { return 0, false }
-		code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", Terminal: terminal})
+		code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
 		if code != out.ExitError || ran != 0 {
 			t.Fatalf("terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", terminal, code, ran, out.ExitError)
 		}
@@ -450,7 +451,7 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 		// The same leaf with a tier runs.
 		stdout.Reset()
 		rt.tierOf = func(Key) (Tier, bool) { return TierRead, true }
-		if code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Terminal: terminal}); code != 0 || ran != 1 {
+		if code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, StdoutIsTerminal: terminal}); code != 0 || ran != 1 {
 			t.Fatalf("terminal=%v: with a tier exit = %d, ran = %d; want 0 and 1", terminal, code, ran)
 		}
 		ran = 0
@@ -473,7 +474,7 @@ func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
 		}
 		for _, terminal := range []bool{false, true} {
 			var stdout, stderr bytes.Buffer
-			code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", Terminal: terminal})
+			code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
 			if code != out.ExitError || ran != 0 {
 				t.Fatalf("tier %v terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", tier, terminal, code, ran, out.ExitError)
 			}
@@ -528,6 +529,31 @@ func TestApprovalFlagsTakeNoValue(t *testing.T) {
 	} {
 		if e := decode(t, run(t, false, args...).stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
 			t.Errorf("%v: %+v, want the command to run (NOT_BUILT)", args, e)
+		}
+	}
+}
+
+// A terminal says how to print, not who is calling. A person is a caller that
+// was detected as one, so a terminal alone never lifts a person row.
+func TestATerminalAloneIsNeverAPerson(t *testing.T) {
+	as := func(k caller.Kind) func() caller.Caller {
+		return func() caller.Caller { return caller.Caller{Kind: k} }
+	}
+	tests := []struct {
+		name string
+		env  Env
+		want bool
+	}{
+		{"a terminal and nobody detected", Env{StdoutIsTerminal: true}, false},
+		{"a terminal and an agent", Env{StdoutIsTerminal: true, Caller: as(caller.Agent)}, false},
+		{"a terminal and a script", Env{StdoutIsTerminal: true, Caller: as(caller.Script)}, false},
+		{"no terminal and nobody detected", Env{}, false},
+		{"a person, output piped", Env{Caller: as(caller.Person)}, true},
+		{"a person at a terminal", Env{StdoutIsTerminal: true, Caller: as(caller.Person)}, true},
+	}
+	for _, tt := range tests {
+		if got := tt.env.IsPerson(); got != tt.want {
+			t.Errorf("%s: IsPerson = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

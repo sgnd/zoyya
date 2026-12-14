@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/out"
 )
 
@@ -13,10 +14,18 @@ import (
 type Env struct {
 	Stdout, Stderr io.Writer
 	Version        string
-	// Terminal: stdout is a person's terminal. Output is text for a person
-	// there, and one JSON envelope otherwise; -o decides either way.
-	Terminal bool
+	// StdoutIsTerminal: stdout is a terminal. It picks text or the JSON
+	// envelope for the output (-o decides either way) and nothing else. It
+	// does not say who is calling: an agent has a terminal too.
+	StdoutIsTerminal bool
+	// Caller says who runs the command; nil means nobody was detected. It is
+	// a function because the look at the processes above costs a few reads.
+	Caller func() caller.Caller
 }
+
+// IsPerson reports whether a person runs the command. Only Caller says so;
+// a terminal never does.
+func (e Env) IsPerson() bool { return e.Caller != nil && e.Caller().IsPerson() }
 
 // router is the command tree, the tier of each command and the code behind
 // it. Run uses the table's; a test can build its own.
@@ -50,7 +59,7 @@ func (r router) run(args []string, env Env) int {
 		// zoyya alone: a person at a terminal sees the help, a program or a
 		// pipe gets the state of zoyya.
 		st := r.tree.kids["status"]
-		if (env.Terminal && s.format == "") || st == nil || st.leaf == nil {
+		if (env.StdoutIsTerminal && s.format == "") || st == nil || st.leaf == nil {
 			return o.emit("", s.helpResult(), nil)
 		}
 		s.leaf = st.leaf
@@ -107,7 +116,7 @@ func (o output) json() bool {
 	case "text":
 		return false
 	}
-	return !o.env.Terminal
+	return !o.env.StdoutIsTerminal
 }
 
 func (o output) emit(command string, res Result, err *out.Error) int {
