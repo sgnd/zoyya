@@ -262,3 +262,75 @@ func TestListenReplacesAStaleSocket(t *testing.T) {
 	}
 	_ = c.Close()
 }
+
+// A socket that does not take a connection for another reason than "nobody
+// listens" (here: no permission to connect) may belong to a live daemon.
+// Listen keeps it.
+func TestAStaleSocketIsRemovedOnlyWhenNobodyListens(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root connects to a socket of any mode")
+	}
+	path := filepath.Join(sockDir(t), "d.sock")
+	old, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetUnlinkOnClose(false)
+	_ = old.Close()
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := Listen(path, ListenConfig{}); err == nil {
+		_ = ln.Close()
+		t.Fatal("Listen replaced a socket it could not connect to")
+	}
+	if fi, err := os.Lstat(path); err != nil || fi.Mode().Type() != os.ModeSocket {
+		t.Fatalf("the socket was removed: %v %v", fi, err)
+	}
+}
+
+// A parent folder another account can write lets that account rename the
+// socket folder away and put its own in place.
+func TestAParentFolderWritableByOthersIsRefused(t *testing.T) {
+	parent := filepath.Join(sockDir(t), "a")
+	dir := filepath.Join(parent, "run")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "d.sock")
+	listen(t, path)
+	if c, err := dial(path, me()); err != nil {
+		t.Fatalf("a good layout was refused: %v", err)
+	} else {
+		_ = c.Close()
+	}
+	if err := os.Chmod(parent, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dial(path, me()); !errors.Is(err, ErrUntrusted) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("Dial err = %v; want %v", err, ErrUntrusted)
+	}
+	if ln, err := Listen(filepath.Join(dir, "e.sock"), ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("Listen err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
+// A sticky parent (such as /tmp) lets no other account rename what it does
+// not own, so it is accepted.
+func TestAStickyParentFolderIsAccepted(t *testing.T) {
+	parent := filepath.Join(sockDir(t), "a")
+	dir := filepath.Join(parent, "run")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	listen(t, filepath.Join(dir, "d.sock"))
+}

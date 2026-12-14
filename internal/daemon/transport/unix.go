@@ -119,8 +119,15 @@ func PeerOf(c net.Conn) (Peer, error) {
 }
 
 // checkFolder: dir is a real folder owned by uid and writable by no other
-// account.
+// account, and so is every folder above it (checkParents).
 func checkFolder(dir string, uid uint32) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("the socket folder: %w", err)
+	}
+	if err := checkParents(dir, uid); err != nil {
+		return err
+	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("the socket folder: %w", err)
@@ -133,6 +140,50 @@ func checkFolder(dir string, uid uint32) error {
 	}
 	if fi.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("the socket folder %s is writable by other accounts (mode %#o): %w", dir, fi.Mode().Perm(), ErrUntrusted)
+	}
+	return nil
+}
+
+// checkParents walks every folder above dir up to the root, both as written
+// and with links resolved (on macOS /var is a link to /private/var). Each
+// must belong to root or uid, and no other account may rename what is in it:
+// not writable by group or others, unless the sticky bit is set, as on /tmp.
+// A link on the way may belong to root or uid; its target is in the
+// resolved walk.
+func checkParents(dir string, uid uint32) error {
+	parent := filepath.Dir(dir)
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return fmt.Errorf("the folders above %s: %w", dir, err)
+	}
+	for _, start := range []string{parent, resolved} {
+		for p := start; ; p = filepath.Dir(p) {
+			if err := checkParent(p, uid); err != nil {
+				return err
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func checkParent(p string, uid uint32) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return fmt.Errorf("a folder above the socket: %w", err)
+	}
+	if owner, ok := ownerOf(fi); !ok || (owner != 0 && owner != uid) {
+		return fmt.Errorf("%s, above the socket, is owned by account %d: %w", p, owner, ErrUntrusted)
+	}
+	switch {
+	case fi.Mode().Type() == fs.ModeSymlink:
+		return nil
+	case !fi.IsDir():
+		return fmt.Errorf("%s, above the socket, is not a folder: %w", p, ErrUntrusted)
+	case fi.Mode().Perm()&0o022 != 0 && fi.Mode()&fs.ModeSticky == 0:
+		return fmt.Errorf("%s, above the socket, is writable by other accounts (mode %#o): %w", p, fi.Mode().Perm(), ErrUntrusted)
 	}
 	return nil
 }
@@ -187,6 +238,11 @@ func removeStale(path string) error {
 	if err == nil {
 		_ = c.Close()
 		return fmt.Errorf("another process answers at %s; is zoyyad already running?", path)
+	}
+	// Only "connection refused" says nobody listens. A full backlog or a
+	// timeout may be a live daemon that is busy: its socket stays.
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("the socket %s did not take a connection, and may belong to a live zoyyad, so it stays: %w", path, err)
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("removing the old socket %s: %w", path, err)
