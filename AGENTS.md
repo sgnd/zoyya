@@ -12,12 +12,16 @@ Rules for AI coding agents working in this repository.
 | Folder | Holds |
 |---|---|
 | `cmd/zoyya` | The command line entry point |
+| `cmd/zoyyad` | The daemon entry point: service wiring only |
 | `internal/cli` | The command table, flags, help, word resolution and the built-in `version` and `schema` |
 | `internal/tier` | The tier of each command and the cases that need more, keyed by noun, area and verb. It imports no `internal/cli` and no platform package, so the daemon can use it |
 | `internal/caller` | Who runs a command: a person, an AI agent or a script. A terminal alone never makes a person |
 | `internal/out` | The JSON envelope, the exit codes and the error code catalog |
 | `internal/` | Packages that are not public. A package with no platform code (the rule engine) never imports a platform package |
 | `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
+| `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. Identity comes from the kernel, never from a request; a handler above read tier cannot be registered until the person check exists |
+| `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
+| `internal/daemon/transport` | The local socket and the peer's identity from the kernel, per system (build tags). Other systems answer `PLATFORM_UNSUPPORTED` |
 
 ## Commands
 
