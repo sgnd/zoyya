@@ -540,7 +540,7 @@ func TestSummaryNamesModuleVersionLicenceAndFile(t *testing.T) {
 }
 
 // A reviewed file is known by the hash of its bytes: the real inventory of
-// modernc.org/libc passes and stays out of the notices; the same file with
+// modernc.org/libc passes and is copied into the notices in full; the same file with
 // one added line does not.
 func TestReviewedFileIsKnownByItsHash(t *testing.T) {
 	libc := Module{Path: "modernc.org/libc", Version: "v1.80.1", Dir: filepath.Join("testdata", "modcache", "modernc.org", "libc@v1.80.1")}
@@ -552,8 +552,26 @@ func TestReviewedFileIsKnownByItsHash(t *testing.T) {
 	if !strings.Contains(got, "Licence: BSD-3-Clause\n") || !strings.Contains(got, "Reviewed by hand:") {
 		t.Errorf("notices lack the licence or the review note:\n%s", got)
 	}
-	if strings.Contains(got, "--- LICENSE-3RD-PARTY.md ---") {
-		t.Error("the inventory file was copied into the notices")
+	if !strings.Contains(got, "--- LICENSE-3RD-PARTY.md ---") {
+		t.Error("the inventory file is not copied into the notices")
+	}
+	// The musl copyright line is read from the real file, not guessed.
+	inv, err := os.ReadFile(filepath.Join(libc.Dir, "LICENSE-3RD-PARTY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var musl string
+	for _, l := range strings.Split(string(inv), "\n") {
+		if strings.HasPrefix(l, "Copyright © 2005-2020 Rich Felker") {
+			musl = strings.TrimSpace(l)
+			break
+		}
+	}
+	if musl == "" {
+		t.Fatal("the musl copyright line is not in the fixture")
+	}
+	if !strings.Contains(got, "    "+musl) {
+		t.Errorf("the notices lack the musl copyright line %q", musl)
 	}
 
 	dir := t.TempDir()

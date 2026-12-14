@@ -352,9 +352,7 @@ func readModule(m Module) (entry, error) {
 		e.files = append(e.files, rel)
 		if rev, ok := reviewedFor(m.Path, rel, []byte(raw)); ok && kind == kindLicence {
 			e.reviews = append(e.reviews, licenceFile{name: rel, text: rev.note})
-			if !rev.omitText {
-				e.licences = append(e.licences, f)
-			}
+			e.licences = append(e.licences, f)
 			return nil
 		}
 		if kind == kindNotice {

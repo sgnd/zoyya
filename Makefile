@@ -15,7 +15,7 @@ test:
 build:
 	go build -mod=readonly -o bin/zoyya ./cmd/zoyya
 
-# THIRD_PARTY_NOTICES and the licence check, over every module of the tree.
+# THIRD_PARTY_NOTICES and the licence check, over the modules linked into zoyya and zoyyad.
 notices:
 	go run ./tools/notices
 
