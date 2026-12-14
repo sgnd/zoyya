@@ -1,0 +1,264 @@
+//go:build linux || darwin
+
+package transport
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// sockDir is a fresh folder for one socket. The system's temp folder is used
+// directly: a unix socket path has a short length limit.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "zt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func me() uint32 { return uint32(os.Geteuid()) }
+
+func listen(t *testing.T, path string) *Listener {
+	t.Helper()
+	ln, err := Listen(path, ListenConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+func dial(path string, uid uint32) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return Dial(ctx, path, DialConfig{ServerUID: uid})
+}
+
+func TestListenMakesASocketWithTheMode(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	listen(t, path)
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Type() != os.ModeSocket || fi.Mode().Perm() != 0o666 {
+		t.Fatalf("mode = %v; want a socket with 0666", fi.Mode())
+	}
+}
+
+func TestPeerOfReadsTheKernelCredentials(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	ln := listen(t, path)
+	got := make(chan Peer, 1)
+	errc := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			errc <- err
+			return
+		}
+		defer c.Close()
+		p, err := PeerOf(c)
+		if err != nil {
+			errc <- err
+			return
+		}
+		got <- p
+	}()
+	c, err := dial(path, me())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case p := <-got:
+		if p.UID != me() || p.PID != int32(os.Getpid()) || p.GID != uint32(os.Getegid()) {
+			t.Fatalf("peer = %+v; want uid %d, gid %d, pid %d", p, me(), os.Getegid(), os.Getpid())
+		}
+	case err := <-errc:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no connection accepted")
+	}
+}
+
+// The client refuses a daemon that is not run by the account it expects: a
+// process of another account bound the socket. Production expects root.
+func TestDialRefusesAServerOfAnotherAccount(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	listen(t, path)
+	c, err := dial(path, me()+1)
+	if !errors.Is(err, ErrUntrusted) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
+func TestCheckServerRefusesAPeerOfAnotherAccount(t *testing.T) {
+	if err := checkServer(Peer{UID: 501}, 0); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := checkServer(Peer{UID: 0}, 0); err != nil {
+		t.Fatalf("root server refused: %v", err)
+	}
+}
+
+func TestDialTrustsRootByDefault(t *testing.T) {
+	if (DialConfig{}).ServerUID != 0 {
+		t.Fatal("the zero DialConfig must expect root")
+	}
+}
+
+// A socket folder any account can write to lets another account put its own
+// socket or a link there. Neither side uses one.
+func TestAFolderWritableByOthersIsRefused(t *testing.T) {
+	for _, mode := range []os.FileMode{0o777, 0o770, 0o702} {
+		dir := sockDir(t)
+		path := filepath.Join(dir, "d.sock")
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		if ln, err := Listen(path, ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+			if ln != nil {
+				_ = ln.Close()
+			}
+			t.Fatalf("mode %#o: Listen err = %v; want %v", mode, err, ErrUntrusted)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("mode %#o: a socket was made anyway", mode)
+		}
+	}
+}
+
+func TestDialRefusesASocketInAFolderWritableByOthers(t *testing.T) {
+	dir := sockDir(t)
+	path := filepath.Join(dir, "d.sock")
+	listen(t, path)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dial(path, me()); !errors.Is(err, ErrUntrusted) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
+func TestListenRefusesAModeThatIsNotPermissionBits(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	for _, m := range []os.FileMode{0o1666, 0o066, os.ModeSetuid | 0o666} {
+		if ln, err := Listen(path, ListenConfig{Mode: m}); err == nil {
+			_ = ln.Close()
+			t.Fatalf("mode %v accepted", m)
+		}
+	}
+	ln, err := Listen(path, ListenConfig{Mode: 0o600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if fi, _ := os.Lstat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v; want 0600", fi.Mode())
+	}
+}
+
+// A link at the socket path could aim the daemon's chmod or a client's
+// request somewhere else. Listen does not follow it or remove it; Dial does
+// not connect through it.
+func TestASymlinkAtTheSocketPathIsRefused(t *testing.T) {
+	dir := sockDir(t)
+	real := filepath.Join(dir, "real.sock")
+	listen(t, real)
+	link := filepath.Join(dir, "d.sock")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := Listen(link, ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("Listen err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode().Type() != os.ModeSymlink {
+		t.Fatalf("the link was changed: %v %v", fi, err)
+	}
+	if c, err := dial(link, me()); !errors.Is(err, ErrUntrusted) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("Dial err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
+func TestASymlinkedFolderIsRefused(t *testing.T) {
+	dir := sockDir(t)
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "run")); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := Listen(filepath.Join(dir, "run", "d.sock"), ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
+func TestListenLeavesAFileAtThePathAlone(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := Listen(path, ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "keep" {
+		t.Fatalf("the file was changed: %q %v", b, err)
+	}
+}
+
+func TestListenRefusesWhileAnotherDaemonAnswers(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	listen(t, path)
+	if ln, err := Listen(path, ListenConfig{}); err == nil {
+		_ = ln.Close()
+		t.Fatal("a second Listen took over a live socket")
+	}
+	if c, err := dial(path, me()); err != nil {
+		t.Fatalf("the first socket stopped answering: %v", err)
+	} else {
+		_ = c.Close()
+	}
+}
+
+func TestListenReplacesAStaleSocket(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	old, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetUnlinkOnClose(false)
+	_ = old.Close()
+	listen(t, path)
+	c, err := dial(path, me())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+}

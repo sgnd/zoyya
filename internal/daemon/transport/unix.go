@@ -1,0 +1,195 @@
+//go:build linux || darwin
+
+package transport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// Listener is the daemon's socket.
+type Listener struct {
+	ln   *net.UnixListener
+	path string
+}
+
+// Listen makes the daemon's socket at path and listens on it.
+//
+// The folder must already exist as a real folder (not a link), owned by the
+// account the daemon runs as, and writable by no other account: then no one
+// else can put a socket, a link or a file in its place. An entry already at
+// path is removed only when it is a socket nobody answers on; a link, a file
+// or a live socket stops Listen and is left as it is.
+func Listen(path string, cfg ListenConfig) (*Listener, error) {
+	mode, err := cfg.mode()
+	if err != nil {
+		return nil, err
+	}
+	uid := uint32(os.Geteuid())
+	if err := checkFolder(filepath.Dir(path), uid); err != nil {
+		return nil, err
+	}
+	if err := removeStale(path); err != nil {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", path, err)
+	}
+	// The socket is made with the umask's mode, which only tightens it; the
+	// folder lets no other account swap the entry before the chmod.
+	if err := os.Chmod(path, mode); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("setting the mode of %s: %w", path, err)
+	}
+	if err := checkSocket(path, uid, mode); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return &Listener{ln: ln, path: path}, nil
+}
+
+// Accept waits for the next connection.
+func (l *Listener) Accept() (net.Conn, error) { return l.ln.Accept() }
+
+// Close stops listening and removes the socket.
+func (l *Listener) Close() error { return l.ln.Close() }
+
+// Addr is the socket's address.
+func (l *Listener) Addr() net.Addr { return l.ln.Addr() }
+
+// Dial connects to the daemon's socket at path. Before it connects, the
+// socket and its folder must belong to cfg.ServerUID, the folder must be
+// writable by no other account, and the path must be a socket, not a link.
+// After it connects, the server process must run as cfg.ServerUID.
+func Dial(ctx context.Context, path string, cfg DialConfig) (net.Conn, error) {
+	if err := checkFolder(filepath.Dir(path), cfg.ServerUID); err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("the socket %s: %w", path, err)
+	}
+	if err := isOwnedSocket(path, fi, cfg.ServerUID); err != nil {
+		return nil, err
+	}
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	p, err := PeerOf(c)
+	if err == nil {
+		err = checkServer(p, cfg.ServerUID)
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// PeerOf reads the identity of the process at the other end of c from the
+// kernel.
+func PeerOf(c net.Conn) (Peer, error) {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return Peer{}, fmt.Errorf("a %T is not a unix socket: %w", c, ErrUntrusted)
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return Peer{}, err
+	}
+	var p Peer
+	var perr error
+	if err := raw.Control(func(fd uintptr) { p, perr = peerOfFD(int(fd)) }); err != nil {
+		return Peer{}, err
+	}
+	if perr != nil {
+		return Peer{}, fmt.Errorf("reading the peer's identity: %w", perr)
+	}
+	return p, nil
+}
+
+// checkFolder: dir is a real folder owned by uid and writable by no other
+// account.
+func checkFolder(dir string, uid uint32) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("the socket folder: %w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("the socket folder %s is not a folder (a link or a file): %w", dir, ErrUntrusted)
+	}
+	if owner, ok := ownerOf(fi); !ok || owner != uid {
+		return fmt.Errorf("the socket folder %s is owned by account %d, not %d: %w", dir, owner, uid, ErrUntrusted)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("the socket folder %s is writable by other accounts (mode %#o): %w", dir, fi.Mode().Perm(), ErrUntrusted)
+	}
+	return nil
+}
+
+// checkSocket: path is a socket owned by uid with exactly mode.
+func checkSocket(path string, uid uint32, mode os.FileMode) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("the socket %s: %w", path, err)
+	}
+	if err := isOwnedSocket(path, fi, uid); err != nil {
+		return err
+	}
+	if fi.Mode().Perm() != mode {
+		return fmt.Errorf("the socket %s has mode %#o, not %#o: %w", path, fi.Mode().Perm(), mode, ErrUntrusted)
+	}
+	return nil
+}
+
+func isOwnedSocket(path string, fi fs.FileInfo, uid uint32) error {
+	if fi.Mode().Type() != fs.ModeSocket {
+		return fmt.Errorf("%s is not a socket (a link or a file): %w", path, ErrUntrusted)
+	}
+	if owner, ok := ownerOf(fi); !ok || owner != uid {
+		return fmt.Errorf("the socket %s is owned by account %d, not %d: %w", path, owner, uid, ErrUntrusted)
+	}
+	return nil
+}
+
+func ownerOf(fi fs.FileInfo) (uint32, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
+}
+
+// removeStale removes a socket left at path by a daemon that is gone. Anything
+// else at path stops the start, and is left as it is.
+func removeStale(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Type() != fs.ModeSocket {
+		return fmt.Errorf("%s exists and is not a socket (a link or a file); zoyyad does not remove it: %w", path, ErrUntrusted)
+	}
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = c.Close()
+		return fmt.Errorf("another process answers at %s; is zoyyad already running?", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("removing the old socket %s: %w", path, err)
+	}
+	return nil
+}
