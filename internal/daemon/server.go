@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
@@ -44,7 +45,9 @@ type Config struct {
 	PeerOf func(net.Conn) (transport.Peer, error)
 	// Log takes the daemon's own events (never request contents). nil means
 	// slog.Default().
-	Log    *slog.Logger
+	Log *slog.Logger
+	// Store is the config store. nil: `config show` is not served.
+	Store  config.Source
 	Limits Limits
 }
 
@@ -124,6 +127,11 @@ func New(cfg Config) (*Server, error) {
 		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{}}
 	if err := s.Handle("status", s.status); err != nil {
 		return nil, err
+	}
+	if cfg.Store != nil {
+		if err := s.Handle("config show", s.configShow); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }

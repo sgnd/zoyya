@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 )
@@ -21,7 +22,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
-	ln, srv, err := listen(path)
+	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +57,17 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 		t.Fatalf("caller %v; want an agent", data["caller"])
 	}
 
+	c, err = transport.Dial(dctx, path, transport.DialConfig{ServerUID: uint32(os.Geteuid())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = api.Request{API: api.Version, ID: api.NewID(), Command: "config show"}
+	resp, err = api.Exchange(dctx, c, req)
+	_ = c.Close()
+	if err != nil || !resp.OK {
+		t.Fatalf("config show: %+v %v", resp, err)
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -79,10 +91,36 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if ln, _, err := listen(filepath.Join(dir, "zoyyad.sock")); err == nil {
+	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir)); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
 	}
+}
+
+func TestZoyyadRunStopsTheStoreWithTheService(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir)) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after its context ended")
+	}
+}
+
+// storeOptions puts the config store in dir, owned by the test's account.
+func storeOptions(dir string) config.Options {
+	return config.Options{Owner: uint32(os.Getuid()),
+		Paths: config.Paths{Dir: filepath.Join(dir, "etc"), State: filepath.Join(dir, "state")}}
 }
 
 // umask reads the process's umask from a fresh file's mode.

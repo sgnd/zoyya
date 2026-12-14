@@ -70,6 +70,17 @@ type CallerData struct {
 	Agent   string `json:"agent,omitempty"`
 }
 
+// configShow answers `config show` from the snapshot in force: every
+// setting, and what the store made of each file.
+func (s *Server) configShow(ctx context.Context, _ Call) (any, *out.Error) {
+	snap, err := s.cfg.Store.Load(ctx)
+	if err != nil || snap == nil {
+		return nil, out.Errf(out.ConfigInvalid, "read the log with `zoyya service read`",
+			"zoyyad has no configuration loaded")
+	}
+	return snap.Show(), nil
+}
+
 func (s *Server) status(_ context.Context, c Call) (any, *out.Error) {
 	id := c.Identity
 	cd := CallerData{Account: "user", UID: id.UID, Kind: "person"}
