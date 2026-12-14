@@ -225,11 +225,18 @@ func Exchange(ctx context.Context, conn net.Conn, req Request) (Response, error)
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return Response{}, fmt.Errorf("sending the request: %w", err)
-	}
+	// The daemon may answer and close before it reads the request (a
+	// connection over its limits). The write then fails, but the answer is
+	// there to read, so a failed write is reported only when no answer is.
+	_, werr := conn.Write(append(b, '\n'))
 	line, err := readLine(conn, MaxResponseBytes)
+	if err == nil && len(line) == 0 && werr != nil {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
+		if werr != nil {
+			return Response{}, fmt.Errorf("sending the request: %w", werr)
+		}
 		return Response{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	var resp Response
