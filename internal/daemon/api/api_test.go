@@ -154,6 +154,42 @@ func TestAPIImportsNoPlatformPackage(t *testing.T) {
 	}
 }
 
+// encoding/json matches keys without case and lets the last duplicate win.
+// The socket takes each key once, in exactly the case it is written.
+func TestReadRequestRefusesKeysInAnotherCase(t *testing.T) {
+	for _, s := range []string{
+		`{"API":1,"id":"` + goodID + `","command":"status"}`,
+		`{"api":1,"Id":"` + goodID + `","command":"status"}`,
+		`{"api":1,"id":"` + goodID + `","command":"status","caller":{"Agent":true}}`,
+		`{"api":1,"id":"` + goodID + `","command":"status","approve":{"YES":true}}`,
+	} {
+		if _, err := ReadRequest(line(s)); codeOf(err) != string(out.CodeUsage) {
+			t.Errorf("%s: err = %v; want %s", s, err, out.CodeUsage)
+		}
+	}
+}
+
+func TestReadRequestRefusesDuplicateKeys(t *testing.T) {
+	for _, s := range []string{
+		`{"api":1,"id":"` + goodID + `","command":"status","command":"import"}`,
+		`{"api":1,"id":"` + goodID + `","command":"status","caller":{"agent":true,"agent":false}}`,
+		`{"api":1,"id":"` + goodID + `","command":"status","args":{"a":1,"a":2}}`,
+		`{"api":1,"id":"` + goodID + `","command":"status","args":{"a":[{"b":1,"b":1}]}}`,
+	} {
+		if _, err := ReadRequest(line(s)); codeOf(err) != string(out.CodeUsage) {
+			t.Errorf("%s: err = %v; want %s", s, err, out.CodeUsage)
+		}
+	}
+}
+
+// The keys inside args belong to the command, which reads them itself.
+func TestReadRequestTakesArgsKeysInAnyCase(t *testing.T) {
+	s := `{"api":1,"id":"` + goodID + `","command":"status","args":{"Name":1,"name":2,"x":{"Name":1}}}`
+	if _, err := ReadRequest(line(s)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func FuzzReadRequest(f *testing.F) {
 	f.Add(`{"api":1,"id":"` + goodID + `","command":"status"}`)
 	f.Add(`{"api":1,"id":"` + goodID + `","command":"rule create","args":{"a":[1,2,{"b":"\"]"}]}}`)

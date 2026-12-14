@@ -106,6 +106,9 @@ func parseRequest(b []byte) (Request, error) {
 	if !depthWithin(b, MaxDepth) {
 		return Request{}, out.Usage("the request is nested deeper than %d levels", MaxDepth)
 	}
+	if err := checkKeys(b); err != nil {
+		return Request{}, out.Usage("the request is not a request of socket API %d: %v", Version, err)
+	}
 	var req Request
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -132,6 +135,67 @@ func parseRequest(b []byte) (Request, error) {
 		}
 	}
 	return req, nil
+}
+
+// fields are the keys an object of the request may hold, each with the keys
+// of its own value. A nil fields takes any key: the keys of args belong to
+// the command.
+type fields map[string]fields
+
+var requestFields = fields{
+	"api": nil, "id": nil, "command": nil, "args": nil, "dry_run": nil,
+	"approve": {"yes": nil, "allow_dangerous": nil},
+	"caller":  {"agent": nil},
+}
+
+// checkKeys refuses what encoding/json lets through: a field name in another
+// case ("API", "Agent") and a key that comes twice in one object, where the
+// last one would win. Duplicates are refused at every depth, args included.
+func checkKeys(b []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return walkKeys(dec, requestFields)
+}
+
+// walkKeys reads one value. f is non-nil when the value, if an object, may
+// hold only the keys f names, written exactly so.
+func walkKeys(dec *json.Decoder, f fields) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('['):
+		for dec.More() {
+			if err := walkKeys(dec, nil); err != nil {
+				return err
+			}
+		}
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			k, _ := kt.(string)
+			if seen[k] {
+				return errors.New("a key comes twice in one object")
+			}
+			seen[k] = true
+			sub, known := f[k]
+			if f != nil && !known {
+				return errors.New("a key is not a field of the request (keys are case-sensitive)")
+			}
+			if err := walkKeys(dec, sub); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = dec.Token() // the closing bracket
+	return err
 }
 
 // WriteResponse writes resp as one JSON line. The contract number is set
