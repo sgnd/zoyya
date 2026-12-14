@@ -19,8 +19,8 @@ type Matcher struct {
 // the more specific.
 const (
 	destIP = iota
-	destRange
 	destExact
+	destRange
 	destDomain
 	destGlob
 	destRegex

@@ -32,8 +32,9 @@
 // being the most important:
 //
 //  1. a rule with priority,
-//  2. the most specific destination: one IP, a range or CIDR (the narrower
-//     first), an exact host, a domain (the deeper first), a glob, a regular
+//  2. the most specific destination: one IP (a range of one address is one
+//     IP), an exact host, a range or CIDR (the narrower first, so a wide
+//     range never beats a name), a domain (the deeper first), a glob, a regular
 //     expression, DNS servers, broadcast, multicast, Bonjour, the local
 //     network, any,
 //  3. the narrower port range,
