@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/tier"
@@ -14,15 +15,58 @@ import (
 type Call struct {
 	Identity Identity
 	Request  api.Request
+	// Plan is what the evaluator of a change command made: the handler
+	// applies that plan, never one worked out again from a state that may
+	// have moved. nil for a read command.
+	Plan any
 }
 
 // Handler answers one command. It must return when ctx ends.
 type Handler func(ctx context.Context, c Call) (any, *out.Error)
 
+// Reply is what a handler returns when it has more to say than its data: the
+// approvals a dry run lists, and warnings that go beside the result.
+type Reply struct {
+	Data      any
+	WouldNeed []string
+	Warnings  []string
+}
+
+// Need is what one call to a change command needs, once its arguments and
+// the state are known.
+type Need struct {
+	// Tier is the tier of this call. It is at least the tier of the command.
+	Tier tier.Tier
+	// Command is the whole command line a person runs, for the hint of a
+	// refusal. It holds only values that were validated, quoted for a shell.
+	Command string
+	// Text is the change in the daemon's words, for the person check.
+	Text string
+	// Preview is the answer of a dry run.
+	Preview any
+	// Plan is handed to the handler as Call.Plan.
+	Plan any
+}
+
+// Evaluator works out what a call to a change command needs. It runs under
+// the writer's lock, in the same critical section as the handler, so the tier
+// is judged against the state the handler writes to. It returns a usage
+// error for arguments that are not valid, before any tier check.
+type Evaluator func(ctx context.Context, c Call) (Need, *out.Error)
+
+type change struct {
+	eval   Evaluator
+	handle Handler
+}
+
 // ErrAboveRead is the refusal to register a handler for a command above read
 // tier, or one with a case that needs more: nothing in the daemon checks
-// those tiers yet, so such a handler must not be reachable.
+// those tiers for a plain handler, so such a handler must not be reachable.
 var ErrAboveRead = errors.New("only read-tier commands can have a handler until the person check exists")
+
+// ErrNotEnforced is the refusal to register a change handler for a command
+// whose tier the daemon cannot check yet.
+var ErrNotEnforced = errors.New("only change-tier commands can have an evaluator")
 
 // Handle registers h for the command written as its words. The command must
 // have a tier row, be read tier with no case that needs more, and have no
@@ -47,49 +91,91 @@ func (s *Server) Handle(command string, h Handler) error {
 	return nil
 }
 
+// HandleChange registers a handler for a command of change tier together
+// with the evaluator that says what each call needs. The daemon checks the
+// tier the evaluator names: a person-tier call is refused for an agent and
+// waits for the person check, and every call needs admin rights. The command
+// must have a tier row of change, an evaluator and a handler, and no handler
+// yet. A call whose tier is protected, dangerous or safety is refused until
+// those tiers are checked.
+func (s *Server) HandleChange(command string, ev Evaluator, h Handler) error {
+	k, ok := tier.KeyOf(command)
+	if !ok {
+		return fmt.Errorf("%q has no tier row", command)
+	}
+	if t, _ := tier.TierOf(k); t != tier.TierChange {
+		return fmt.Errorf("%s is %s tier: %w", command, t, ErrNotEnforced)
+	}
+	if ev == nil || h == nil {
+		return fmt.Errorf("%s: a change needs an evaluator and a handler", command)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, dup := s.changes[k]; dup {
+		return fmt.Errorf("%s has a handler already", command)
+	}
+	s.changes[k] = change{eval: ev, handle: h}
+	return nil
+}
+
 func (s *Server) handler(k tier.Key) Handler {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.handlers[k]
 }
 
-// StatusData is the answer of `status` in this first slice: the daemon runs,
-// and who it takes the caller for.
-type StatusData struct {
-	Service string     `json:"service"` // "running"
-	Version string     `json:"version"`
-	API     int        `json:"api"`
-	Caller  CallerData `json:"caller"`
-	Log     *LogData   `json:"log,omitempty"` // nil: no log is wired
+func (s *Server) change(k tier.Key) (change, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.changes[k]
+	return c, ok
 }
 
-// CallerData is who the daemon takes the caller for.
-type CallerData struct {
-	Account string `json:"account"` // "admin" or "user"
-	UID     uint32 `json:"uid"`
-	Kind    string `json:"kind"` // "agent" or "person"
-	Agent   string `json:"agent,omitempty"`
+// configSnapshot is the snapshot in force, or nil when no store is wired.
+func (s *Server) configSnapshot(ctx context.Context) *config.Snapshot {
+	if s.cfg.Store == nil {
+		return nil
+	}
+	snap, err := s.cfg.Store.Load(ctx)
+	if err != nil {
+		return nil
+	}
+	return snap
 }
 
 // configShow answers `config show` from the snapshot in force: every
 // setting, and what the store made of each file.
 func (s *Server) configShow(ctx context.Context, _ Call) (any, *out.Error) {
-	snap, err := s.cfg.Store.Load(ctx)
-	if err != nil || snap == nil {
-		return nil, out.Errf(out.ConfigInvalid, "read the log with `zoyya service read`",
-			"zoyyad has no configuration loaded")
+	snap := s.configSnapshot(ctx)
+	if snap == nil {
+		return nil, noConfig()
 	}
 	return snap.Show(), nil
 }
 
-func (s *Server) status(_ context.Context, c Call) (any, *out.Error) {
+func noConfig() *out.Error {
+	return out.Errf(out.ConfigInvalid, "read the log with `zoyya service read`", "zoyyad has no configuration loaded")
+}
+
+func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 	id := c.Identity
-	cd := CallerData{Account: "user", UID: id.UID, Kind: "person"}
+	cd := api.CallerData{Account: "user", UID: id.UID, Kind: "person"}
 	if id.Admin {
 		cd.Account = "admin"
 	}
 	if id.Agent {
 		cd.Kind, cd.Agent = "agent", id.AgentName
 	}
-	return StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData()}, nil
+	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx)}
+	if snap := s.configSnapshot(ctx); snap != nil {
+		mode := snap.Mode()
+		sd.Mode, sd.FailAction = string(mode), config.FailAction(mode)
+		if v, ok := snap.Settings().Get("profile"); ok {
+			sd.Profile = v.Text
+		}
+		sd.RuleCount = len(snap.Local().Rules) + len(snap.ManagedRules().Rules)
+		sd.Generation = snap.Generation()
+		sd.Files = snap.Files()
+	}
+	return sd, nil
 }

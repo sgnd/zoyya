@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 
+	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/store"
 )
@@ -15,23 +16,26 @@ type AuditListData struct {
 	Entries []store.Row `json:"entries"`
 }
 
-// LogData is what `status` says of the log.
-type LogData struct {
-	State   string `json:"state"`             // "open", "invalid" (the chain does not check) or "failed"
-	Problem string `json:"problem,omitempty"` // why it is not open
-}
-
-// logData is the log's line of `status`, or nil when no log is wired.
-func (s *Server) logData() *LogData {
+// logData is the log's line of `status`, or nil when no log is wired. An
+// open log also gives its last row.
+func (s *Server) logData(ctx context.Context) *api.LogData {
 	switch {
 	case s.cfg.Audit != nil:
-		return &LogData{State: "open"}
+		d := &api.LogData{State: "open"}
+		rows, err := s.cfg.Audit.List(ctx, store.ListOptions{Limit: 1})
+		if err != nil {
+			return &api.LogData{State: "failed", Problem: "the log cannot be read"}
+		}
+		if len(rows) == 1 {
+			d.LastRow = &api.Row{Seq: rows[0].Seq, At: rows[0].At, Outcome: rows[0].Outcome}
+		}
+		return d
 	case s.cfg.LogProblem == nil:
 		return nil
 	case errors.Is(s.cfg.LogProblem, store.ErrChainBroken):
-		return &LogData{State: "invalid", Problem: s.cfg.LogProblem.Error()}
+		return &api.LogData{State: "invalid", Problem: s.cfg.LogProblem.Error()}
 	}
-	return &LogData{State: "failed", Problem: s.cfg.LogProblem.Error()}
+	return &api.LogData{State: "failed", Problem: s.cfg.LogProblem.Error()}
 }
 
 // auditList answers `audit list` with the newest 100 rows. An admin sees

@@ -6,9 +6,13 @@
 // message. A caller may mark itself an agent; it can never say it is a
 // person or an admin.
 //
-// This first slice runs read-tier commands only. A handler above read tier
-// cannot be registered until the person check exists, the same rule the
-// command line follows.
+// A plain handler (Handle) is read tier. A change command (HandleChange) has
+// an evaluator that says what each call needs once its arguments and the
+// state are known; the daemon judges and applies it in one critical section,
+// writes the audit row before the change, and refuses a change it cannot
+// record. A call that loosens needs the person check, which nothing
+// provides yet, so it answers NEEDS_PERSON with the command a person runs.
+// Every other tier above read is refused until it is checked.
 package daemon
 
 import (
@@ -55,7 +59,12 @@ type Config struct {
 	// names the problem. With both nil they are not served.
 	Audit      *store.Store
 	LogProblem error
-	Limits     Limits
+	// Paths are the config and state folders `doctor` looks at, and Owner the
+	// account besides root that may own them (the account of the test; zoyyad
+	// leaves it 0).
+	Paths  config.Paths
+	Owner  uint32
+	Limits Limits
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
@@ -111,8 +120,14 @@ type Server struct {
 	lim     Limits
 	serving atomic.Bool
 
+	// writeMu makes the daemon the one writer: a change command is judged
+	// and applied in one critical section, so the state it was judged
+	// against is the state it writes to.
+	writeMu sync.Mutex
+
 	mu       sync.Mutex
 	handlers map[tier.Key]Handler
+	changes  map[tier.Key]change
 	conns    int
 	perUID   map[uint32]int
 	buckets  map[uint32]*bucket
@@ -130,14 +145,24 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{},
+	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{}, changes: map[tier.Key]change{},
 		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{}}
 	if err := s.Handle("status", s.status); err != nil {
 		return nil, err
 	}
 	if cfg.Store != nil {
-		if err := s.Handle("config show", s.configShow); err != nil {
-			return nil, err
+		for command, h := range map[string]Handler{
+			"config show": s.configShow, "config get": s.configGet, "doctor": s.doctor,
+		} {
+			if err := s.Handle(command, h); err != nil {
+				return nil, err
+			}
+		}
+		// Only a store that can write has `config set`.
+		if _, ok := cfg.Store.(ConfigWriter); ok {
+			if err := s.HandleChange("config set", s.configSetNeed, s.configSet); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if cfg.Audit != nil || cfg.LogProblem != nil {
@@ -277,18 +302,63 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 	}
 	t, _ := tier.TierOf(k)
 	id := s.identify(peer, req.Caller)
-	if oe := s.authorise(ctx, k, t, id, req); oe != nil {
+	call := Call{Identity: id, Request: req}
+	h := s.handler(k)
+	var need *Need
+	if ch, ok := s.change(k); ok {
+		// One writer at a time, from the judgement of the call to its write.
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		n, oe := s.evaluate(ctx, ch.eval, call)
+		if oe != nil {
+			return req.Command, nil, oe
+		}
+		need, t, call.Plan, h = &n, max(t, n.Tier), n.Plan, ch.handle
+		if req.DryRun {
+			// A dry run is never blocked and never reaches the handler: it
+			// says what the real run would do and what it would need.
+			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, id)}, nil
+		}
+	}
+	if oe := s.authorise(ctx, k, t, id, req, need); oe != nil {
 		return req.Command, nil, oe
 	}
-	h := s.handler(k)
 	if h == nil {
 		return req.Command, nil, out.Errf(out.NotBuilt, "",
 			"%s is not built into zoyyad yet", req.Command)
 	}
 	hctx, cancel := context.WithTimeout(ctx, s.lim.HandlerTimeout)
 	defer cancel()
-	data, oe = s.run(hctx, h, Call{Identity: id, Request: req})
+	data, oe = s.run(hctx, h, call)
 	return req.Command, data, oe
+}
+
+// evaluate runs the evaluator of a change command. A panic in it fails that
+// request with an answer, as one in a handler does.
+func (s *Server) evaluate(ctx context.Context, ev Evaluator, c Call) (n Need, oe *out.Error) {
+	ctx, cancel := context.WithTimeout(ctx, s.lim.HandlerTimeout)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			s.logPanic(r)
+			n, oe = Need{}, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`",
+				"zoyyad failed this request")
+		}
+	}()
+	return ev(ctx, c)
+}
+
+// wouldNeed lists the approvals the real run of a command at tier t needs
+// from this caller.
+func wouldNeed(k tier.Key, t tier.Tier, id Identity) []string {
+	var need []string
+	if tier.AdminOf(k) && !id.Admin {
+		need = append(need, "admin rights")
+	}
+	if t == tier.TierPerson {
+		need = append(need, "a person's yes at the person check")
+	}
+	return need
 }
 
 // recoverConn is deferred at the top of each connection: a panic anywhere
@@ -341,6 +411,9 @@ func (s *Server) reply(conn net.Conn, req api.Request, command string, data any,
 		Error:   oe,
 		Meta:    out.Meta{Version: s.cfg.Version, DurationMS: time.Since(start).Milliseconds()},
 	}}
+	if r, ok := data.(Reply); ok {
+		data, resp.Meta.WouldNeed, resp.Meta.Warnings = r.Data, r.WouldNeed, r.Warnings
+	}
 	if oe == nil {
 		resp.Data = data
 	}

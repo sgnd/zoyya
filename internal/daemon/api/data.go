@@ -20,12 +20,13 @@ type StatusData struct {
 	FailAction string `json:"fail_action,omitempty"`
 	Profile    string `json:"profile,omitempty"`
 	// RuleCount is the number of rules in force, local and managed.
-	RuleCount  int `json:"rule_count"`
-	Generation int `json:"generation"`
+	RuleCount  int    `json:"rule_count"`
+	Generation uint64 `json:"generation"`
 	// Files says what the store made of each config file. A file with held
 	// parts names the command that applies them in Import.
 	Files []config.FileState `json:"files,omitempty"`
-	Audit AuditStatus        `json:"audit"`
+	// Log is the record of changes; nil when no log is wired.
+	Log *LogData `json:"log,omitempty"`
 }
 
 // CallerData is who the daemon takes the caller for.
@@ -36,12 +37,13 @@ type CallerData struct {
 	Agent   string `json:"agent,omitempty"`
 }
 
-// AuditStatus says whether the record of changes is open and what its last
-// row was. The row names no command and no argument: `status` is visible to
-// every account.
-type AuditStatus struct {
-	Log     string `json:"log"` // "open" or "not_open"
-	LastRow *Row   `json:"last_row,omitempty"`
+// LogData is what `status` says of the log.
+type LogData struct {
+	State   string `json:"state"`             // "open", "invalid" (the chain does not check) or "failed"
+	Problem string `json:"problem,omitempty"` // why it is not open
+	// LastRow is the last row of the audit of an open log. It names no
+	// command and no argument: `status` is visible to every account.
+	LastRow *Row `json:"last_row,omitempty"`
 }
 
 // Row is the last row of the audit as `status` shows it.

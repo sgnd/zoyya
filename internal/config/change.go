@@ -75,7 +75,9 @@ func PlanChange(snap *Snapshot, key, text string) (SettingChange, error) {
 	}
 	k, ok := keyInfo(key)
 	if !ok {
-		return SettingChange{}, fmt.Errorf("%w: %s: unknown key", ErrInvalid, key)
+		// The key is what a caller typed: quoted and cut, so a message can
+		// be printed as it is.
+		return SettingChange{}, fmt.Errorf("%w: %.64q: unknown key", ErrInvalid, key)
 	}
 	v := Value{Text: text}
 	if k.Kind == KindList {

@@ -1,0 +1,819 @@
+//go:build linux || darwin
+
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
+)
+
+// fx is a config store and a log in fresh folders, as zoyyad would have them.
+type fx struct {
+	t     *testing.T
+	paths config.Paths
+	cfg   *config.Store
+	log   *store.Store
+}
+
+type fxOpts struct {
+	rules, settings string
+	anchor          store.Anchor
+	noLog           bool
+}
+
+func newFx(t *testing.T, o fxOpts) *fx {
+	t.Helper()
+	base := t.TempDir()
+	f := &fx{t: t, paths: config.Paths{Dir: filepath.Join(base, "etc"), State: filepath.Join(base, "state")}}
+	for name, content := range map[string]string{config.RulesFile: o.rules, config.SettingsFile: o.settings} {
+		if content != "" {
+			f.put(name, content)
+		}
+	}
+	var err error
+	f.cfg, err = config.New(context.Background(), config.Options{Paths: f.paths, Owner: me()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.noLog {
+		f.log, err = store.Open(context.Background(), store.Options{Dir: f.paths.State, Owner: me(), Anchor: o.anchor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.log.Close() })
+	}
+	return f
+}
+
+func (f *fx) put(name, content string) {
+	f.t.Helper()
+	if err := os.MkdirAll(f.paths.Dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	p := filepath.Join(f.paths.Dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// read returns a config file, or "" when it is not there.
+func (f *fx) read(name string) string {
+	b, err := os.ReadFile(filepath.Join(f.paths.Dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (f *fx) config(extra func(*Config)) Config {
+	c := Config{AgentOf: noAgent, PeerOf: asUID(0), Store: f.cfg, Audit: f.log, Paths: f.paths, Owner: me()}
+	if extra != nil {
+		extra(&c)
+	}
+	return c
+}
+
+func (f *fx) rows() []store.Row {
+	f.t.Helper()
+	rows, err := f.log.List(context.Background(), store.ListOptions{})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	slices.Reverse(rows) // oldest first
+	return rows
+}
+
+func sha(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func withArgs(command string, agent bool, args string) api.Request {
+	req := request(command, agent)
+	req.Args = json.RawMessage(args)
+	return req
+}
+
+func setReq(key, value string, agent bool) api.Request {
+	b, _ := json.Marshal(map[string]string{"key": key, "value": value})
+	return withArgs("config set", agent, string(b))
+}
+
+func decodeData[T any](t *testing.T, resp api.Response) T {
+	t.Helper()
+	wantCode(t, resp, "")
+	b, err := json.Marshal(resp.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+var snakeKey = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
+
+// checkSnakeKeys fails for any object key of a JSON value that is not
+// snake_case.
+func checkSnakeKeys(t *testing.T, v any) {
+	t.Helper()
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if !snakeKey.MatchString(k) {
+				t.Errorf("JSON key %q is not snake_case", k)
+			}
+			checkSnakeKeys(t, e)
+		}
+	case []any:
+		for _, e := range x {
+			checkSnakeKeys(t, e)
+		}
+	}
+}
+
+// ---- status
+
+func TestStatusSaysModeProfileRulesGenerationFilesAndTheLastAuditRow(t *testing.T) {
+	f := newFx(t, fxOpts{
+		rules:    "mode = \"ask\"\n\n[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n",
+		settings: "profile = \"office\"\n",
+	})
+	if _, err := f.log.Audit(context.Background(), store.Entry{Who: store.WhoAgent, Account: "7",
+		Command: "rule create", Outcome: "NEEDS_PERSON"}); err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(request("status", false))
+	sd := decodeData[api.StatusData](t, resp)
+	if sd.Mode != "ask" || sd.FailAction != "open" || sd.Profile != "office" {
+		t.Fatalf("mode %q, fail action %q, profile %q", sd.Mode, sd.FailAction, sd.Profile)
+	}
+	if sd.RuleCount != 1 || sd.Generation == 0 {
+		t.Fatalf("rule count %d, generation %d", sd.RuleCount, sd.Generation)
+	}
+	if len(sd.Files) != 2 || sd.Files[0].Name != config.RulesFile || sd.Files[1].Name != config.SettingsFile {
+		t.Fatalf("files %+v", sd.Files)
+	}
+	if sd.Log == nil || sd.Log.State != "open" || sd.Log.LastRow == nil ||
+		sd.Log.LastRow.Seq != 1 || sd.Log.LastRow.Outcome != "NEEDS_PERSON" {
+		t.Fatalf("log %+v", sd.Log)
+	}
+	// The row names no command and no argument.
+	raw, _ := json.Marshal(resp.Data)
+	if strings.Contains(string(raw), "rule create") {
+		t.Fatalf("status shows the command of an audit row: %s", raw)
+	}
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	checkSnakeKeys(t, generic)
+}
+
+func TestStatusOfEveryModeSaysTheFailAction(t *testing.T) {
+	for mode, want := range map[string]string{
+		"silent-allow": "open", "ask": "open", "silent-deny": "closed", "block-all": "closed",
+	} {
+		f := newFx(t, fxOpts{rules: "mode = \"" + mode + "\"\n"})
+		h := start(t, f.config(nil), nil)
+		sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
+		if sd.Mode != mode || sd.FailAction != want {
+			t.Errorf("%s: mode %q, fail action %q; want %q", mode, sd.Mode, sd.FailAction, want)
+		}
+	}
+}
+
+// A hand edit that loosens is held; status says which part and the command
+// that applies it.
+func TestStatusNamesTheImportCommandWhenPartsAreHeld(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n"})
+	f.put(config.RulesFile, "mode = \"silent-allow\"\n")
+	f.cfg.Reload(context.Background())
+	h := start(t, f.config(nil), nil)
+	sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
+	if sd.Mode != "silent-deny" {
+		t.Fatalf("mode %q; the loosening edit must not be in force", sd.Mode)
+	}
+	var rf config.FileState
+	for _, fs := range sd.Files {
+		if fs.Name == config.RulesFile {
+			rf = fs
+		}
+	}
+	if len(rf.Held) == 0 || !strings.Contains(rf.Import, "zoyya import ") || !strings.Contains(rf.Import, config.RulesFile) {
+		t.Fatalf("rules file state %+v; want held parts and the import command", rf)
+	}
+}
+
+func TestStatusWithoutAStoreOrALogStillAnswers(t *testing.T) {
+	h := start(t, Config{AgentOf: noAgent}, nil)
+	sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
+	if sd.Service != "running" || sd.Mode != "" || sd.RuleCount != 0 || sd.Log != nil || len(sd.Files) != 0 {
+		t.Fatalf("status %+v", sd)
+	}
+}
+
+// ---- config get and show
+
+func TestConfigShowListsExactlyTheTableOfKeys(t *testing.T) {
+	// The settings table of the spec, written out by hand.
+	want := []string{"mode", "profile", "ask-scope", "allow-platform", "allow-installed", "allow-dns",
+		"allow-localhost", "allow-simulators", "make-rules", "unknown-network", "show-other-users",
+		"agent-read", "retention", "dns.resolver", "dns.fallback", "dns.except"}
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	show := decodeData[config.ShowData](t, h.mustCall(request("config show", false)))
+	var got []string
+	for _, s := range show.Settings {
+		got = append(got, s.Key)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("config show keys\n%v\nwant\n%v", got, want)
+	}
+	// Every key of the table has help, and every key of the help is a key.
+	if !slices.Equal(config.HelpKeys(), want) {
+		t.Fatalf("help keys %v", config.HelpKeys())
+	}
+	raw, _ := json.Marshal(show)
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	checkSnakeKeys(t, generic)
+}
+
+func TestConfigGetAnswersOneSetting(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"ask\"\n", settings: "retention = \"90d\"\ndns.except = [\"lan\"]\n"})
+	h := start(t, f.config(nil), nil)
+	get := func(key string) api.ConfigGetData {
+		return decodeData[api.ConfigGetData](t, h.mustCall(withArgs("config get", false, `{"key":"`+key+`"}`)))
+	}
+	if d := get("mode"); d.Key != "mode" || d.Value != "ask" || !d.Set {
+		t.Errorf("mode %+v", d)
+	}
+	if d := get("retention"); d.Value != "90d" || !d.Set {
+		t.Errorf("retention %+v", d)
+	}
+	if d := get("allow-dns"); d.Value != "on" || d.Set {
+		t.Errorf("allow-dns %+v; want the default, not set", d)
+	}
+	if d := get("dns.except"); !slices.Equal(anyStrings(d.Value), []string{"lan"}) {
+		t.Errorf("dns.except %+v", d)
+	}
+}
+
+func anyStrings(v any) []string {
+	var out []string
+	for _, e := range v.([]any) {
+		out = append(out, e.(string))
+	}
+	return out
+}
+
+func TestConfigGetRefusesAnUnknownKeyAndBadArgs(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	for _, args := range []string{`{"key":"nope"}`, `{}`, `{"key":7}`, `{"key":"mode","extra":1}`, ``} {
+		wantCode(t, h.mustCall(withArgs("config get", false, args)), out.CodeUsage)
+	}
+}
+
+// ---- config set
+
+func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n", settings: "agent-read = \"off\"\n"})
+	h := start(t, f.config(nil), nil)
+	for _, c := range []struct{ key, value, file string }{
+		{"mode", "silent-allow", config.RulesFile},
+		{"mode", "ask", config.RulesFile},
+		{"mode", "block-all", config.RulesFile},
+		{"allow-platform", "on", config.SettingsFile},
+		{"agent-read", "on", config.SettingsFile},
+		{"profile", "work", config.SettingsFile},
+		{"retention", "7d", config.SettingsFile},
+	} {
+		beforeRules, beforeSettings := f.read(config.RulesFile), f.read(config.SettingsFile)
+		resp := h.mustCall(setReq(c.key, c.value, true))
+		wantCode(t, resp, out.NeedsPerson)
+		if !strings.Contains(resp.Error.Hint, "sudo zoyya config set "+c.key+" "+c.value) {
+			t.Errorf("%s %s: hint %q does not name the exact command", c.key, c.value, resp.Error.Hint)
+		}
+		if f.read(config.RulesFile) != beforeRules || f.read(config.SettingsFile) != beforeSettings {
+			t.Errorf("%s %s: a refused change wrote a file", c.key, c.value)
+		}
+	}
+	if n := len(f.rows()); n != 0 {
+		t.Fatalf("%d audit rows for refused changes; no change was made", n)
+	}
+}
+
+// The hint is pasted into a terminal: a value is quoted so that it cannot
+// run anything.
+func TestConfigSetHintQuotesTheValue(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(setReq("dns.resolver", "https://dns.example/q?a=1;touch$IFS/x", true))
+	wantCode(t, resp, out.NeedsPerson)
+	want := "sudo zoyya config set dns.resolver 'https://dns.example/q?a=1;touch$IFS/x'"
+	if !strings.Contains(resp.Error.Hint, want) {
+		t.Fatalf("hint %q; want it to hold %s", resp.Error.Hint, want)
+	}
+	// A value with a quote in it cannot break out either.
+	resp = h.mustCall(setReq("dns.resolver", "a'b", true))
+	if !strings.Contains(resp.Error.Hint, `'a'\''b'`) {
+		t.Fatalf("hint %q; want the quote escaped", resp.Error.Hint)
+	}
+}
+
+func TestConfigSetTighteningWritesTheAuditRowThenTheConfig(t *testing.T) {
+	var mu sync.Mutex
+	type seen struct {
+		seq    int64
+		config string
+	}
+	var anchors []seen
+	var f *fx
+	anchor := anchorFunc(func(h store.Head) {
+		mu.Lock()
+		defer mu.Unlock()
+		anchors = append(anchors, seen{h.Seq, f.read(config.SettingsFile)})
+	})
+	f = newFx(t, fxOpts{settings: "profile = \"work\"\n", anchor: anchor})
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(setReq("allow-dns", "off", true))
+	d := decodeData[api.ConfigSetData](t, resp)
+	if !d.Changed || d.Key != "allow-dns" || d.Value != "off" || d.OldValue != "on" {
+		t.Fatalf("answer %+v", d)
+	}
+	const before = "profile = \"work\"\n"
+	const after = "profile = \"work\"\nallow-dns = \"off\"\n"
+	if got := f.read(config.SettingsFile); got != after {
+		t.Fatalf("config.toml = %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(anchors) != 2 {
+		t.Fatalf("%d audit rows written; want the row before the write and the outcome row", len(anchors))
+	}
+	if anchors[0].config != before {
+		t.Fatalf("when the first audit row was written config.toml was %q; the row must come first", anchors[0].config)
+	}
+	if anchors[1].config != after {
+		t.Fatalf("when the outcome row was written config.toml was %q", anchors[1].config)
+	}
+	rows := f.rows()
+	if len(rows) != 2 || rows[0].Outcome != store.OutcomePending || rows[1].Outcome != store.OutcomeOK || rows[1].Ref != rows[0].Seq {
+		t.Fatalf("rows %+v", rows)
+	}
+	if rows[0].Command != "config set" || rows[0].Who != store.WhoAgent || string(rows[0].Args) != `{"key":"allow-dns","value":"off"}` {
+		t.Fatalf("row %+v", rows[0])
+	}
+	if rows[0].StateBefore != sha(before) || rows[1].StateAfter != sha(after) {
+		t.Fatalf("state before %q after %q", rows[0].StateBefore, rows[1].StateAfter)
+	}
+}
+
+type anchorFunc func(store.Head)
+
+func (a anchorFunc) Anchor(h store.Head) { a(h) }
+
+func TestConfigSetModeWritesRulesToml(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n"})
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || d.OldValue != "silent-allow" || d.Value != "silent-deny" {
+		t.Fatalf("answer %+v", d)
+	}
+	got := f.read(config.RulesFile)
+	if !strings.Contains(got, `mode = "silent-deny"`) || !strings.Contains(got, `/usr/bin/curl`) {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	if f.read(config.SettingsFile) != "" {
+		t.Fatal("config.toml was written for a change of mode")
+	}
+	rows := f.rows()
+	if len(rows) != 2 || rows[0].Who != store.WhoPerson || rows[0].Account != "0" {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+// A write that cannot be audited is refused, and nothing changes.
+func TestConfigSetIsRefusedWhenTheAuditCannotBeWritten(t *testing.T) {
+	cases := map[string]func(*fx) Config{
+		"the log is closed": func(f *fx) Config {
+			if err := f.log.Close(); err != nil {
+				f.t.Fatal(err)
+			}
+			return f.config(nil)
+		},
+		"no log is wired": func(f *fx) Config { return f.config(func(c *Config) { c.Audit = nil }) },
+		"the log did not open": func(f *fx) Config {
+			return f.config(func(c *Config) { c.Audit, c.LogProblem = nil, errors.New("disk is full") })
+		},
+	}
+	for name, mk := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFx(t, fxOpts{settings: "profile = \"work\"\n", rules: "mode = \"ask\"\n"})
+			cfg := mk(f)
+			h := start(t, cfg, nil)
+			gen := f.cfg.Current().Generation()
+			for _, key := range []string{"allow-dns", "mode"} {
+				value := map[string]string{"allow-dns": "off", "mode": "silent-deny"}[key]
+				wantCode(t, h.mustCall(setReq(key, value, false)), out.LogFailed)
+			}
+			if f.read(config.SettingsFile) != "profile = \"work\"\n" || f.read(config.RulesFile) != "mode = \"ask\"\n" {
+				t.Fatal("a change that could not be audited was written")
+			}
+			if f.cfg.Current().Generation() != gen {
+				t.Fatal("a change that could not be audited is in force")
+			}
+		})
+	}
+}
+
+func TestConfigSetByAUserNeedsAdminAndChangesNothing(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(func(c *Config) { c.PeerOf = asUID(me() + 1000) }), nil)
+	for _, agent := range []bool{false, true} {
+		wantCode(t, h.mustCall(setReq("allow-dns", "off", agent)), out.AdminRequired)
+	}
+	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
+		t.Fatal("a refused change left a trace")
+	}
+}
+
+func TestConfigSetRefusesABadKeyOrValueBeforeTheTier(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	for _, c := range []struct{ key, value string }{
+		{"nope", "on"}, {"mode", "loud"}, {"allow-dns", "maybe"}, {"retention", "forever"},
+	} {
+		for _, agent := range []bool{false, true} {
+			resp := h.mustCall(setReq(c.key, c.value, agent))
+			wantCode(t, resp, out.CodeUsage)
+			if strings.Contains(resp.Error.Hint, "sudo") {
+				t.Errorf("%s %s: a hint with a command for a value that was refused: %q", c.key, c.value, resp.Error.Hint)
+			}
+		}
+	}
+	for _, args := range []string{`{"key":"mode"}`, `{"value":"ask"}`, `{"key":"mode","value":3}`, ``, `{"key":"mode","value":"ask","x":1}`} {
+		wantCode(t, h.mustCall(withArgs("config set", false, args)), out.CodeUsage)
+	}
+	if f.read(config.SettingsFile) != "" || f.read(config.RulesFile) != "" || len(f.rows()) != 0 {
+		t.Fatal("a refused change left a trace")
+	}
+}
+
+func TestConfigSetOfTheValueInForceWritesAndRecordsNothing(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("allow-dns", "on", false)))
+	if d.Changed {
+		t.Fatalf("answer %+v; the value was in force", d)
+	}
+	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
+		t.Fatal("a change to the value in force left a trace")
+	}
+}
+
+type fakePerson struct {
+	yes   bool
+	calls []Challenge
+}
+
+func (p *fakePerson) Confirm(_ context.Context, c Challenge) error {
+	p.calls = append(p.calls, c)
+	if p.yes {
+		return nil
+	}
+	return errors.New("no")
+}
+
+// With no person check a person's loosening waits too: the seam is typed and
+// nothing is built behind it.
+func TestConfigSetLooseningByAPersonWithoutACheckIsNeedsPerson(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(setReq("allow-platform", "on", false))
+	wantCode(t, resp, out.NeedsPerson)
+	if !strings.Contains(resp.Error.Hint, "zoyya config set allow-platform on") {
+		t.Fatalf("hint %q", resp.Error.Hint)
+	}
+	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
+		t.Fatal("a refused change left a trace")
+	}
+}
+
+func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
+	no, yes := &fakePerson{}, &fakePerson{yes: true}
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(func(c *Config) { c.Person = no }), nil)
+	wantCode(t, h.mustCall(setReq("allow-platform", "on", false)), out.NeedsPerson)
+	if len(no.calls) != 1 || !strings.Contains(no.calls[0].Text, "allow-platform") {
+		t.Fatalf("challenges %+v; want one that says the change", no.calls)
+	}
+	if f.read(config.SettingsFile) != "" {
+		t.Fatal("a change the person refused was written")
+	}
+
+	f2 := newFx(t, fxOpts{})
+	h2 := start(t, f2.config(func(c *Config) { c.Person = yes }), nil)
+	d := decodeData[api.ConfigSetData](t, h2.mustCall(setReq("allow-platform", "on", false)))
+	if !d.Changed || f2.read(config.SettingsFile) != "allow-platform = \"on\"\n" {
+		t.Fatalf("answer %+v, config.toml %q", d, f2.read(config.SettingsFile))
+	}
+	if rows := f2.rows(); len(rows) != 2 || rows[0].Who != store.WhoPerson {
+		t.Fatalf("rows %+v", rows)
+	}
+	// An agent never reaches the person check.
+	yes.calls = nil
+	wantCode(t, h2.mustCall(setReq("allow-installed", "on", true)), out.NeedsPerson)
+	if len(yes.calls) != 0 {
+		t.Fatal("the person check was asked for an agent's change")
+	}
+}
+
+// block-all goes back after 60 seconds unless confirmed; that is not built,
+// so no person check lets it be written.
+func TestConfigSetBlockAllIsNotBuiltEvenForAPerson(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n"})
+	yes := &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
+	wantCode(t, h.mustCall(setReq("mode", "block-all", false)), out.NotBuilt)
+	if f.read(config.RulesFile) != "mode = \"silent-deny\"\n" || len(f.rows()) != 0 {
+		t.Fatal("block-all was written or recorded")
+	}
+}
+
+func TestConfigSetDryRunChangesNothingAndListsTheApprovals(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	for _, c := range []struct {
+		name  string
+		uid   uint32
+		agent bool
+		key   string
+		value string
+		need  []string
+	}{
+		{"a tightening by an admin", 0, false, "allow-dns", "off", nil},
+		{"a tightening by a user", me() + 1000, false, "allow-dns", "off", []string{"admin rights"}},
+		{"a loosening by an admin", 0, false, "allow-platform", "on", []string{"a person's yes at the person check"}},
+		{"a loosening by a user", me() + 1000, false, "allow-platform", "on", []string{"admin rights", "a person's yes at the person check"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := start(t, f.config(func(cfg *Config) { cfg.PeerOf = asUID(c.uid) }), nil)
+			req := setReq(c.key, c.value, c.agent)
+			req.DryRun = true
+			resp := h.mustCall(req)
+			d := decodeData[api.ConfigSetData](t, resp)
+			if !d.DryRun || !d.Changed || d.Value != c.value {
+				t.Fatalf("answer %+v", d)
+			}
+			if !slices.Equal(resp.Meta.WouldNeed, c.need) {
+				t.Fatalf("would_need %v; want %v", resp.Meta.WouldNeed, c.need)
+			}
+			if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
+				t.Fatal("a dry run wrote a file or an audit row")
+			}
+		})
+	}
+	// A dry run of a value that is not valid is still refused.
+	h := start(t, f.config(nil), nil)
+	req := setReq("allow-dns", "maybe", false)
+	req.DryRun = true
+	wantCode(t, h.mustCall(req), out.CodeUsage)
+}
+
+// The outcome row failing after the change happened is not a refusal: the
+// change stands and the answer says the row is missing.
+func TestConfigSetSaysWhenTheOutcomeRowWasNotWritten(t *testing.T) {
+	var f *fx
+	var calls int
+	anchor := anchorFunc(func(store.Head) {
+		calls++
+		if calls == 1 { // the pending row is written: the outcome row will fail
+			dropAudit(t, f.paths.State)
+		}
+	})
+	f = newFx(t, fxOpts{anchor: anchor})
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(setReq("allow-dns", "off", false))
+	d := decodeData[api.ConfigSetData](t, resp)
+	if !d.Changed || f.read(config.SettingsFile) != "allow-dns = \"off\"\n" {
+		t.Fatalf("answer %+v, config %q", d, f.read(config.SettingsFile))
+	}
+	if len(resp.Meta.Warnings) == 0 || !strings.Contains(resp.Meta.Warnings[0], "outcome") {
+		t.Fatalf("warnings %v; want one about the missing outcome row", resp.Meta.Warnings)
+	}
+}
+
+func TestHandleChangeRefusesWhatItCannotEnforce(t *testing.T) {
+	s, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := func(context.Context, Call) (Need, *out.Error) { return Need{}, nil }
+	nop := func(context.Context, Call) (any, *out.Error) { return nil, nil }
+	for _, command := range []string{"doctor", "import", "request allow", "frobnicate"} {
+		if err := s.HandleChange(command, ev, nop); err == nil {
+			t.Errorf("%s: a handler that nothing enforces was taken", command)
+		}
+	}
+	if err := s.HandleChange("rule create", nil, nop); err == nil {
+		t.Error("a change handler with no evaluator was taken")
+	}
+	if err := s.HandleChange("rule create", ev, nil); err == nil {
+		t.Error("a change handler with no handler was taken")
+	}
+	if err := s.HandleChange("rule create", ev, nop); err != nil {
+		t.Errorf("a change-tier command with an evaluator: %v", err)
+	}
+	if err := s.HandleChange("rule create", ev, nop); err == nil {
+		t.Error("a second handler was taken")
+	}
+}
+
+// Two changes at once are done one after the other: the second is judged
+// against the state the first left.
+func TestConfigSetRunsOneAfterTheOther(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	var wg sync.WaitGroup
+	changes := map[string]string{"allow-dns": "off", "allow-localhost": "off", "agent-read": "off", "retention": "60d"}
+	for k, v := range changes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := h.call(setReq(k, v, false))
+			if err != nil || !resp.OK {
+				t.Errorf("%s: %+v %v", k, resp.Error, err)
+			}
+		}()
+	}
+	wg.Wait()
+	got := f.read(config.SettingsFile)
+	for k, v := range changes {
+		if !strings.Contains(got, k+" = \""+v+"\"") {
+			t.Errorf("config.toml lost %s: %q", k, got)
+		}
+	}
+	if n := len(f.rows()); n != 2*len(changes) {
+		t.Fatalf("%d audit rows; want %d", n, 2*len(changes))
+	}
+}
+
+// ---- doctor
+
+func checkOf(t *testing.T, d api.DoctorData, name string) api.Check {
+	t.Helper()
+	for _, c := range d.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no check %q in %+v", name, d.Checks)
+	return api.Check{}
+}
+
+func TestDoctorPassesOnAHealthyInstallAndSaysTheSensorIsNotInstalled(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"ask\"\n", settings: "profile = \"work\"\n"})
+	h := start(t, f.config(nil), nil)
+	resp := h.mustCall(request("doctor", false))
+	d := decodeData[api.DoctorData](t, resp)
+	for _, name := range []string{"state folder", "rules file", "settings file", "audit chain", "last good copy"} {
+		if c := checkOf(t, d, name); c.Status != api.CheckOK || c.Fix != "" {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	sensor := checkOf(t, d, "sensor")
+	if sensor.Status != api.CheckNotInstalled || !strings.Contains(sensor.Message, "not installed yet") {
+		t.Errorf("sensor %+v; want a plain line that it is not installed yet", sensor)
+	}
+	if !d.Healthy {
+		t.Errorf("a sensor that is not installed yet is not a fault: %+v", d)
+	}
+	raw, _ := json.Marshal(resp.Data)
+	var generic any
+	_ = json.Unmarshal(raw, &generic)
+	checkSnakeKeys(t, generic)
+}
+
+func TestDoctorSaysHowToFixEachFault(t *testing.T) {
+	type fault struct {
+		name  string
+		check string
+		cause func(*fx)
+		fix   string // what the fix says
+		cfg   func(*Config)
+	}
+	faults := []fault{
+		{"the state folder is open to others", "state folder", func(f *fx) {
+			if err := os.Chmod(f.paths.State, 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "chmod 700", nil},
+		{"the rules file can be written by others", "rules file", func(f *fx) {
+			if err := os.Chmod(filepath.Join(f.paths.Dir, config.RulesFile), 0o666); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "chmod 644", nil},
+		{"the settings file can be written by others", "settings file", func(f *fx) {
+			if err := os.Chmod(filepath.Join(f.paths.Dir, config.SettingsFile), 0o666); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "chmod 644", nil},
+		{"the rules file does not parse", "rules file", func(f *fx) {
+			f.put(config.RulesFile, "mode = \"nonsense\"\n")
+			f.cfg.Reload(context.Background())
+		}, "fix the file", nil},
+		{"the last good copy is gone", "last good copy", func(f *fx) {
+			if err := os.Remove(filepath.Join(f.paths.State, config.LastGoodDir, config.RulesFile)); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "restart zoyyad", nil},
+		{"no log is wired", "audit chain", func(*fx) {}, "zoyyad cannot record changes", func(c *Config) { c.Audit = nil; c.LogProblem = errors.New("disk is full") }},
+	}
+	for _, c := range faults {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFx(t, fxOpts{rules: "mode = \"ask\"\n", settings: "profile = \"work\"\n"})
+			c.cause(f)
+			h := start(t, f.config(c.cfg), nil)
+			d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
+			got := checkOf(t, d, c.check)
+			if got.Status != api.CheckFail || !strings.Contains(got.Fix, c.fix) {
+				t.Fatalf("%+v; want a failed check whose fix says %q", got, c.fix)
+			}
+			if d.Healthy {
+				t.Fatal("healthy with a failed check")
+			}
+		})
+	}
+}
+
+func TestDoctorNamesTheRowWhereTheAuditChainBreaks(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	for range 3 {
+		if _, err := f.log.Audit(context.Background(), store.Entry{Who: store.WhoAgent, Account: "1",
+			Command: "rule create", Outcome: "NEEDS_PERSON"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	breakChain(t, f.paths.State)
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
+	c := checkOf(t, d, "audit chain")
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "row 1") || !strings.Contains(c.Fix, "zoyya audit check") {
+		t.Fatalf("audit chain %+v", c)
+	}
+}
+
+// breakChain deletes the first audit row behind the log's back.
+func breakChain(t *testing.T, stateDir string) {
+	logExec(t, stateDir, "DELETE FROM audit WHERE seq = 1")
+}
+
+// dropAudit removes the audit table behind the log's back, so the next row
+// cannot be written.
+func dropAudit(t *testing.T, stateDir string) { logExec(t, stateDir, "DROP TABLE audit") }
+
+func logExec(t *testing.T, stateDir, stmt string) {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: filepath.Join(stateDir, store.FileName), RawQuery: "_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDoctorIsNotServedWithoutAStore(t *testing.T) {
+	h := start(t, Config{AgentOf: noAgent}, nil)
+	wantCode(t, h.mustCall(request("doctor", false)), out.NotBuilt)
+	wantCode(t, h.mustCall(request("config get", false)), out.NotBuilt)
+}

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
-	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/store"
@@ -237,7 +236,7 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 			t.Fatalf("status: %+v %v", resp, err)
 		}
 		b, _ := json.Marshal(resp.Data)
-		var data daemon.StatusData
+		var data api.StatusData
 		if err := json.Unmarshal(b, &data); err != nil {
 			t.Fatal(err)
 		}

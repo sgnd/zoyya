@@ -92,7 +92,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	}
 	// No look at the callers' process tree is wired yet, so every caller
 	// counts as an agent (Config.AgentOf).
-	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr, Paths: opts.Paths, Owner: opts.Owner})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err
