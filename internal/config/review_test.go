@@ -56,6 +56,53 @@ func TestUnusableLastGoodCopyJudgesTheFileAgainstTheDefaults(t *testing.T) {
 	}
 }
 
+// With the copy unusable the earlier state is unknown: the base is the
+// strictest one, so a spoiled copy and a hand edit cannot loosen the mode of
+// a silent-deny machine.
+func TestSpoiledCopyOnASilentDenyMachineDoesNotLoosenTheMode(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, "mode = \"silent-deny\"\n")
+	f.open()
+	if err := os.WriteFile(filepath.Join(f.paths.State, LastGoodDir, RulesFile), []byte("mode = [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.put(RulesFile, "mode = \"silent-allow\"\n\n[[rule]]\nprogram = \"/usr/bin/nc\"\naction = \"deny\"\n")
+
+	snap := f.open().Current()
+	if snap.Mode() == rules.ModeSilentAllow {
+		t.Fatal("the mode loosened to silent-allow without a person")
+	}
+	if got := snap.Local().Rules; len(got) != 1 || got[0].Action != rules.ActionDeny {
+		t.Fatalf("rules in force %+v; the deny tightens and applies", got)
+	}
+	st := state(t, snap, RulesFile)
+	if len(st.Held) == 0 || !strings.Contains(st.Import, "zoyya import") || !problemsHave(st, "strictest") {
+		t.Fatalf("state %+v; want the mode held, the command to run and the reason", st)
+	}
+}
+
+func TestSpoiledSettingsCopyStartsFromTheStrictestSettings(t *testing.T) {
+	f := newFixture(t)
+	f.put(SettingsFile, "retention = \"60d\"\n")
+	f.open()
+	if err := os.Chmod(filepath.Join(f.paths.State, LastGoodDir, SettingsFile), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	snap := f.open().Current()
+	for _, k := range []string{"allow-platform", "allow-installed", "allow-dns", "allow-localhost",
+		"allow-simulators", "agent-read", "show-other-users"} {
+		if v, _ := snap.Settings().Get(k); v.Text != "off" {
+			t.Errorf("%s is %q; want off while the earlier state is unknown", k, v.Text)
+		}
+	}
+	if v, _ := snap.Settings().Get("retention"); v.Text != "60d" {
+		t.Errorf("retention %q; a longer one tightens and applies", v.Text)
+	}
+	if st := state(t, snap, SettingsFile); len(st.Held) == 0 || st.Import == "" {
+		t.Fatalf("state %+v", st)
+	}
+}
+
 // clock is a time source the test moves.
 type clock struct {
 	mu sync.Mutex
@@ -140,6 +187,47 @@ func TestRestartDuringTheRollbackWindowWaitsAgain(t *testing.T) {
 	snap := f.open(func(o *Options) { o.now = c.now }).Current()
 	if to, _, pending := snap.Rollback(); snap.Mode() != rules.ModeBlockAll || !pending || to != rules.ModeSilentDeny {
 		t.Fatalf("after a restart: mode %s, rollback to %q pending %v", snap.Mode(), to, pending)
+	}
+}
+
+// A rule write in the window that keeps block-all does not confirm it: only
+// ConfirmMode, or a write that itself sets another mode, ends the wait.
+func TestARuleWriteInTheRollbackWindowDoesNotEndIt(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+	s := f.open(func(o *Options) { o.now = c.now })
+	f.put(RulesFile, blockAllCurl)
+	s.Reload(context.Background())
+
+	more := mustParse(t, blockAllCurl+"\n[[rule]]\nprogram = \"/usr/bin/nc\"\naction = \"deny\"\n")
+	snap, err := s.WriteRules(context.Background(), more, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pending := snap.Rollback(); !pending {
+		t.Fatal("a rule write ended the wait for the confirmation")
+	}
+	c.add(RollbackAfter + time.Second)
+	if snap := s.Reload(context.Background()); snap.Mode() != rules.ModeSilentDeny {
+		t.Fatalf("mode %s after the deadline; want silent-deny back", snap.Mode())
+	}
+}
+
+func TestAWriteThatSetsTheModeEndsTheWait(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+	s := f.open(func(o *Options) { o.now = c.now })
+	f.put(RulesFile, blockAllCurl)
+	s.Reload(context.Background())
+
+	snap, err := s.WriteRules(context.Background(), mustParse(t, "mode = \"ask\"\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pending := snap.Rollback(); pending || snap.Mode() != rules.ModeAsk {
+		t.Fatalf("mode %s pending %v; the write set the mode", snap.Mode(), pending)
 	}
 }
 

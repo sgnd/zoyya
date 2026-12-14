@@ -32,6 +32,7 @@ const (
 	FromKept     = "kept"      // the file failed: the content in force stays
 	FromLastGood = "last-good" // the file failed at start: the last good copy
 	FromDefault  = "default"   // no file, or it failed with no copy: the install defaults
+	FromStrict   = "strictest" // the file failed and the last good copy could not be used: the strictest content
 )
 
 // ErrManagedLocked is the refusal of a local write to what the managed tier
@@ -109,6 +110,7 @@ func (s *Store) expireRollback() bool {
 	s.rules.applied.Mode = to
 	st := s.rules.state.clone()
 	st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
+	st.Import = s.importHint(RulesFile, st.Held)
 	st.Problems = append(st.Problems, string(out.RollbackTimeout)+": block-all was not confirmed within 60 seconds; the mode before it is back")
 	st.Problems = append(st.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 	s.rules.state = st
@@ -153,6 +155,7 @@ type FileState struct {
 	Hash     string   `json:"hash,omitempty"` // sha256 of the file read; empty when there is none or it was not read
 	From     string   `json:"from"`
 	Held     []string `json:"held,omitempty"`     // parts of a hand edit that wait for `zoyya import`
+	Import   string   `json:"import,omitempty"`   // when parts are held: the command a person runs to apply them
 	Problems []string `json:"problems,omitempty"` // why the file, or its last good copy, was not used
 }
 
@@ -162,7 +165,7 @@ func (f FileState) clone() FileState {
 }
 
 func (f FileState) equal(g FileState) bool {
-	return f.Name == g.Name && f.Hash == g.Hash && f.From == g.From &&
+	return f.Name == g.Name && f.Hash == g.Hash && f.From == g.From && f.Import == g.Import &&
 		slices.Equal(f.Held, g.Held) && slices.Equal(f.Problems, g.Problems)
 }
 
@@ -237,6 +240,9 @@ type format[T any] struct {
 	// split judges a hand edit: the content to apply and the parts held.
 	split func(cur, next T) (T, []string)
 	def   T
+	// strict is the base when the earlier state is unknown: the last good
+	// copy is there and cannot be used.
+	strict T
 	// kept turns the content in force into the last good copy; nil keeps it
 	// as it is.
 	kept func(s *Store, v T) T
@@ -245,6 +251,8 @@ type format[T any] struct {
 var rulesFormat = format[rules.Set]{
 	name: RulesFile, max: rules.MaxFileBytes,
 	parse: rules.Parse, marshal: rules.Marshal, split: splitEdit,
+	// silent-deny and no allow rule: nothing passes that no rule allows.
+	strict: rules.Set{Mode: rules.ModeSilentDeny},
 	kept: func(s *Store, v rules.Set) rules.Set {
 		if s.rollback != nil {
 			v.Mode = s.rollback.to
@@ -258,6 +266,19 @@ var settingsFormat = format[Settings]{
 	parse:   ParseSettings,
 	marshal: func(s Settings) ([]byte, error) { return MarshalSettings(s), nil },
 	split:   splitSettings,
+	strict:  strictSettings(),
+}
+
+// strictSettings are the settings when the earlier state is unknown: every
+// switch that widens what passes or who sees it is off.
+func strictSettings() Settings {
+	s := Settings{vals: map[string]Value{}}
+	for _, k := range keys {
+		if k.Kind == KindSwitch && k.Name != "make-rules" {
+			s.vals[k.Name] = Value{Text: "off"}
+		}
+	}
+	return s
 }
 
 // tracked is what the store knows of one file.
@@ -425,8 +446,9 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	// The base a hand edit is judged against: the content in force, or at
 	// start the last good copy. Only a first start, with no copy at all, has
 	// no base, and its file applies whole: the installer writes the copy. A
-	// copy that is there and cannot be used gives the install defaults as the
-	// base, so spoiling it never lets a hand edit loosen.
+	// copy that is there and cannot be used leaves the earlier state unknown,
+	// so the base is the strictest content: spoiling the copy never lets a
+	// hand edit loosen.
 	base, haveBase = t.applied, !start
 	baseFrom := FromKept
 	var problems []string
@@ -438,8 +460,8 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 		}
 		switch {
 		case err != nil:
-			problems = append(problems, "last good copy not used, the install defaults are the base: "+err.Error())
-			base, haveBase, baseFrom = f.def, true, FromDefault
+			problems = append(problems, "last good copy not used, so the earlier state is unknown and the strictest one is the base: "+err.Error())
+			base, haveBase, baseFrom = f.strict, true, FromStrict
 		case !lg.absent:
 			base, haveBase, baseFrom, t.lastGood = v, true, FromLastGood, lg.hash
 		}
@@ -471,10 +493,20 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	if r.absent && err == nil && len(st.Held) == 0 {
 		st.From = FromDefault
 	}
+	st.Import = s.importHint(f.name, st.Held)
 	st.Problems = append(st.Problems, keepLastGood(s, t, f)...)
 	t.state = st
 	changed = start || !st.equal(old) || contentHash(f, t.applied) != oldApplied
 	return changed, base, haveBase
+}
+
+// importHint is the command a person runs to apply the held parts of a file,
+// or "" when nothing is held. `status` and `doctor` print it.
+func (s *Store) importHint(name string, held []string) string {
+	if len(held) == 0 {
+		return ""
+	}
+	return "sudo zoyya import " + filepath.Join(s.dir, name)
 }
 
 // contentHash names content by the bytes it writes.
@@ -627,10 +659,13 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// A set the daemon writes ends a block-all that waits for its
-	// confirmation: the command that wrote it went through the tier check.
+	// Only a write that sets another mode ends a block-all that waits for its
+	// confirmation. A rule write that keeps block-all does not confirm it:
+	// otherwise any change-tier write in the window would lock the network.
 	rb := s.rollback
-	s.rollback = nil
+	if set.Mode != rules.ModeBlockAll {
+		s.rollback = nil
+	}
 	snap, err := commit(s, &s.rules, rulesFormat, data, base)
 	if err != nil {
 		s.rollback = rb

@@ -33,12 +33,16 @@
 // tighten apply at once, every other part is held until a person runs
 // `zoyya import`, so a program that can write the file cannot loosen the rules
 // past the person check. At start the file is judged against the last good
-// copy; a copy that is there and cannot be used gives the install defaults as
-// the base. Only a first start, with no copy at all, applies the file whole.
+// copy. A copy that is there and cannot be used leaves the earlier state
+// unknown, so the base is the strictest one: silent-deny, no allow rule, every
+// allow-*, agent-read and show-other-users switch off. Only a first start,
+// with no copy at all, applies the file whole. A file state with held parts
+// names the command that applies them.
 //
 // A hand edit to block-all waits RollbackAfter for ConfirmMode; without it
-// the mode before comes back. While it waits, the last good copy holds the
-// mode before, so a crash starts the wait again.
+// the mode before comes back. A write that keeps block-all does not end the
+// wait; only one that sets another mode does. While it waits, the last good
+// copy holds the mode before, so a crash starts the wait again.
 //
 // # Managed tier
 //

@@ -222,7 +222,8 @@ func TestUntrustedLastGoodCopyIsNotUsed(t *testing.T) {
 	f.put(RulesFile, "mode = 7\n")
 	snap := f.open().Current()
 	st := state(t, snap, RulesFile)
-	if st.From != FromDefault || !problemsHave(st, "last good copy not used") {
+	// The earlier state is unknown and the file is invalid: the strictest set.
+	if st.From != FromStrict || !problemsHave(st, "last good copy not used") {
 		t.Fatalf("state %+v", st)
 	}
 }
