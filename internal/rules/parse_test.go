@@ -440,6 +440,36 @@ func TestParseRefusesDeepNesting(t *testing.T) {
 	}
 }
 
+// TOML lets a multi-line string close with up to two more quotes. The guard
+// must close it the same way, or the brackets after it go uncounted.
+func TestParseRefusesNestingBehindExtraQuotes(t *testing.T) {
+	deep := strings.Repeat("[", 1<<20)
+	for name, src := range map[string]string{
+		"basic, one extra quote":    "x = [\"\"\"a\"\"\"\", " + deep,
+		"basic, two extra quotes":   "x = [\"\"\"a\"\"\"\"\", " + deep,
+		"literal, one extra quote":  "x = ['''a'''', " + deep,
+		"literal, two extra quotes": "x = ['''a''''', " + deep,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(src)); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("error = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestParseKeepsStringsThatCloseWithExtraQuotes(t *testing.T) {
+	src := ruleDoc("action = \"deny\"\nnote = \"\"\"a\"\"\"\"") + ruleDoc("action = \"deny\"\nnote = \"\"\"a\"\"\"\"\"") +
+		ruleDoc("action = \"deny\"\nnote = '''a''''")
+	set, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if got := []string{set.Rules[0].Note, set.Rules[1].Note, set.Rules[2].Note}; got[0] != `a"` || got[1] != `a""` || got[2] != `a'` {
+		t.Fatalf("notes = %q", got)
+	}
+}
+
 // Brackets inside strings and comments are not nesting.
 func TestParseAllowsBracketsInStringsAndComments(t *testing.T) {
 	br := strings.Repeat("[", 200)

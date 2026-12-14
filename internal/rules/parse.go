@@ -410,14 +410,24 @@ func checkNesting(data []byte) error {
 				i++
 			case c == '"' && i+2 < len(data) && data[i+1] == '"' && data[i+2] == '"':
 				state = code
-				i += 2
+				i = skipExtraQuotes(data, i+2, '"')
 			}
 		case mlLiteral:
 			if c == '\'' && i+2 < len(data) && data[i+1] == '\'' && data[i+2] == '\'' {
 				state = code
-				i += 2
+				i = skipExtraQuotes(data, i+2, '\'')
 			}
 		}
 	}
 	return nil
+}
+
+// skipExtraQuotes returns the position of the last quote of a multi-line
+// string that closes at data[end]. TOML lets such a string end with up to two
+// quotes of its own before the closing three, so the guard takes them in too.
+func skipExtraQuotes(data []byte, end int, quote byte) int {
+	for k := 0; k < 2 && end+1 < len(data) && data[end+1] == quote; k++ {
+		end++
+	}
+	return end
 }
