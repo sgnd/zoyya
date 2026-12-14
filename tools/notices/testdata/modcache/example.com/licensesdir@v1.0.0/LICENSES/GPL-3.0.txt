@@ -1,0 +1,4 @@
+                    GNU GENERAL PUBLIC LICENSE
+                       Version 3, 29 June 2007
+
+This fixture stands in for the full licence text in a test.
