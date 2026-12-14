@@ -292,7 +292,7 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 	for i := range m.rules {
 		r := &m.rules[i]
 		rule := &r.ref.Rule
-		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) {
+		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) || r.ended(&q) {
 			continue
 		}
 		if !r.matches(&c, &f) {
@@ -331,6 +331,21 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 		d.Rule = win.ref.Rule
 	}
 	return d
+}
+
+// ended reports whether the rule's life is over, or cannot be shown to be
+// still going. A rule with an end time needs the clock; a rule that ends with
+// an event needs the caller's word that it has not.
+func (r *compiled) ended(q *Query) bool {
+	switch e := r.ref.Rule.Expires; e.Kind {
+	case ExpiresAt:
+		return q.Now.IsZero() || !q.Now.Before(e.End)
+	case ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
+		return q.Inactive == nil
+	case ExpiresAfter:
+		return true // a span has no start; NewMatcher refuses it, this is a second lock
+	}
+	return false
 }
 
 func (r *compiled) matches(c *Connection, f *facts) bool {

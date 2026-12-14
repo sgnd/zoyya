@@ -3,6 +3,7 @@ package rules
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math/rand"
 	"net/netip"
 	"reflect"
@@ -15,7 +16,7 @@ func TestMarshalGolden(t *testing.T) {
 	set := Set{
 		Mode: ModeAsk,
 		Rules: []Rule{
-			{Program: "/usr/bin/curl", Host: "*.github.com", Port: Port{443, 443}, Action: ActionAllow},
+			{ID: "web-1", Program: "/usr/bin/curl", Host: "*.github.com", Port: Port{443, 443}, Action: ActionAllow},
 			{
 				Program: "com.example.app", Via: "/usr/bin/ssh", Direction: DirectionOut, Owner: OwnerMe,
 				Action: ActionDeny, Expires: Expiry{Kind: ExpiresOnRestart}, Profile: "public-wifi",
@@ -26,7 +27,7 @@ func TestMarshalGolden(t *testing.T) {
 				Identity: "signer:Example Corp (ABCDE12345)", Owner: OwnerSystem, Direction: DirectionIn,
 				Host: "cdn?.example.com", Match: MatchGlob, Port: Port{8000, 8100},
 				Protocol: Protocol{Set: true, Number: ProtocolUDP}, Action: ActionAsk,
-				Expires: Expiry{Kind: ExpiresAfter, Span: 90 * time.Minute}, Off: true, Priority: true,
+				Expires: Expiry{Kind: ExpiresAt, End: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)}, Off: true, Priority: true,
 				Protected: true, Profile: "office", Note: "all attributes",
 			},
 			{Group: GroupSystem, IP: "192.0.2.0/24", Protocol: Protocol{Set: true, Number: 47}, Action: ActionHide},
@@ -36,6 +37,7 @@ func TestMarshalGolden(t *testing.T) {
 	want := `mode = "ask"
 
 [[rule]]
+id = "web-1"
 program = "/usr/bin/curl"
 host = "*.github.com"
 port = 443
@@ -62,7 +64,7 @@ match = "glob"
 port = "8000-8100"
 protocol = "udp"
 action = "ask"
-expires = "1h30m"
+expires = "2026-12-14T10:05:00Z"
 enabled = false
 priority = true
 protected = true
@@ -233,7 +235,7 @@ func randomRule(r *rand.Rand) Rule {
 
 	switch r.Intn(6) {
 	case 1:
-		rule.Expires = Expiry{Kind: ExpiresAfter, Span: time.Duration(1+r.Intn(366*24*3600)) * time.Second}
+		rule.Expires = Expiry{Kind: ExpiresAt, End: time.Unix(int64(1e9+r.Intn(3e9)), 0).UTC()}
 	case 2:
 		rule.Expires = Expiry{Kind: ExpiresOnQuit}
 	case 3:
@@ -256,7 +258,11 @@ func randomRule(r *rand.Rand) Rule {
 func randomSet(r *rand.Rand) Set {
 	set := Set{Mode: []Mode{"", ModeSilentAllow, ModeSilentDeny, ModeAsk, ModeBlockAll}[r.Intn(5)]}
 	for i, n := 0, r.Intn(8); i < n; i++ {
-		set.Rules = append(set.Rules, randomRule(r))
+		rule := randomRule(r)
+		if r.Intn(2) == 0 {
+			rule.ID = fmt.Sprintf("id-%d.%d", i, r.Intn(100))
+		}
+		set.Rules = append(set.Rules, rule)
 	}
 	return set
 }

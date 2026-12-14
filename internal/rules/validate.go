@@ -29,12 +29,20 @@ func validateSet(s Set, f *faultList, skip func(i int) bool) {
 		return
 	}
 	regexRules := 0
+	ids := map[string]int{}
 	for i := range s.Rules {
 		if skip != nil && skip(i) {
 			continue
 		}
 		r := &s.Rules[i]
 		validateRule(i+1, r, f)
+		if r.ID != "" {
+			if first, dup := ids[r.ID]; dup {
+				f.add(i+1, "id", "%q is already the id of rule %d", r.ID, first)
+			} else {
+				ids[r.ID] = i + 1
+			}
+		}
 		if r.Host != "" && r.Host != "*" && r.Match == MatchRegex {
 			regexRules++
 			if regexRules == MaxRegexRules+1 {
@@ -154,8 +162,13 @@ func validateRule(num int, r *Rule, f *faultList) {
 	}
 
 	// text
+	if r.ID != "" {
+		if msg := checkName(r.ID); msg != "" {
+			bad("id", "%s", msg)
+		}
+	}
 	if r.Profile != "" {
-		if msg := checkProfile(r.Profile); msg != "" {
+		if msg := checkName(r.Profile); msg != "" {
 			bad("profile", "%s", msg)
 		}
 	}
@@ -262,9 +275,10 @@ func checkIdentity(s string) string {
 	return usage
 }
 
-func checkProfile(s string) string {
-	if len(s) > maxProfileBytes {
-		return fmt.Sprintf("longer than %d bytes", maxProfileBytes)
+// checkName checks an id or a profile name.
+func checkName(s string) string {
+	if len(s) > maxNameBytes {
+		return fmt.Sprintf("longer than %d bytes", maxNameBytes)
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]

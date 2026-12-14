@@ -19,7 +19,7 @@
 //	port = 443
 //	action = "allow"
 //
-// The keys of a rule are program, group, via, children, identity, signed,
+// The keys of a rule are id, program, group, via, children, identity, signed,
 // owner, direction, host, match, ip, net, port, protocol, action,
 // expires, enabled, priority, protected, profile and note. Every key has a
 // default, so a rule names only what it limits. Parse says every fault of a
@@ -67,8 +67,14 @@
 //
 // # Expiry
 //
-// A rule may end after a span, when its program quits, at logout or at
-// restart. The engine holds the data (Expiry) and the check
-// (Expiry.Expired); the daemon keeps what it needs to answer (ExpiryContext)
-// and tells Match which rules to skip through Query.Inactive.
+// A temporary rule ends at an absolute time (expires = "2026-12-14T10:05:00Z",
+// UTC), so no state has to survive for it to end. A person types a span (5m);
+// ParseExpiry reads it and Expiry.Resolve fixes its end at the moment of
+// writing. A rule file refuses a span, because a span with no start would
+// never end. Match needs Query.Now for a rule with an end time and skips it
+// without. A rule that ends with an event (quit, logout, restart) is skipped
+// unless the daemon passes Query.Inactive and says it is still live. Each rule
+// may have an id (letters, digits, hyphen, underscore, dot; unique in its
+// file) that the daemon keeps its state under, since a position changes when a
+// rule is removed.
 package rules

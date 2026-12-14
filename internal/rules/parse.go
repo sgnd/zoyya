@@ -194,6 +194,7 @@ func readRule(num int, t map[string]any, f *faultList) (Rule, bool) {
 	rr := &ruleReader{t: t, num: num, f: f}
 	var r Rule
 
+	r.ID = rr.text("id", false)
 	r.Program = rr.text("program", false)
 	r.Group = rr.text("group", false)
 	r.Via = rr.text("via", false)
@@ -241,7 +242,7 @@ func readRule(num int, t map[string]any, f *faultList) (Rule, bool) {
 	r.Note = rr.text("note", true)
 
 	known := map[string]bool{
-		"program": true, "group": true, "via": true, "children": true, "identity": true, "signed": true,
+		"id": true, "program": true, "group": true, "via": true, "children": true, "identity": true, "signed": true,
 		"owner": true, "direction": true, "host": true, "match": true, "ip": true, "net": true,
 		"filter": true, "port": true, "protocol": true, "action": true, "expires": true, "enabled": true,
 		"priority": true, "protected": true, "profile": true, "note": true,

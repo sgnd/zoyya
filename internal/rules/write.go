@@ -39,6 +39,7 @@ func writeRule(b *bytes.Buffer, r *Rule) {
 			b.WriteString(key + " = true\n")
 		}
 	}
+	str("id", r.ID)
 	str("program", r.Program)
 	str("group", r.Group)
 	str("via", r.Via)

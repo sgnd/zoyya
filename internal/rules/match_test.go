@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 // matcherFor parses one local rules file and builds a matcher.
@@ -337,6 +338,55 @@ func TestMatchLongParentChainFailsClosed(t *testing.T) {
 				t.Fatalf("Matched = %v, want %v (%+v)", d.Matched, tc.want, d)
 			}
 		})
+	}
+}
+
+// A temporary rule must end without help from the caller. A rule with an end
+// time ends by itself; a rule that ends with an event is skipped when the
+// caller cannot say whether it has happened.
+func TestMatchExpiry(t *testing.T) {
+	end := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
+	m := matcherFor(t, ruleDoc("action = \"allow\"\nexpires = \"2026-12-14T10:05:00Z\""))
+	cases := []struct {
+		name string
+		now  time.Time
+		want bool
+	}{
+		{"before the end", end.Add(-time.Second), true},
+		{"at the end", end, false},
+		{"after the end", end.Add(time.Hour), false},
+		{"no clock given", time.Time{}, false},
+	}
+	for _, tc := range cases {
+		if d := m.Match(Query{Now: tc.now}, baseConn()); d.Matched != tc.want {
+			t.Errorf("%s: Matched = %v, want %v", tc.name, d.Matched, tc.want)
+		}
+	}
+}
+
+func TestMatchEventExpiryNeedsTheCallback(t *testing.T) {
+	for _, kind := range []string{"quit", "logout", "restart"} {
+		m := matcherFor(t, ruleDoc("action = \"allow\"\nexpires = \""+kind+"\""))
+		if d := m.Match(Query{}, baseConn()); d.Matched {
+			t.Errorf("%s: a rule that ends with an event lived on with nobody to say it had not ended: %+v", kind, d)
+		}
+		live := Query{Inactive: func(RuleRef) bool { return false }}
+		if d := m.Match(live, baseConn()); !d.Matched {
+			t.Errorf("%s: the callback said the rule is live and it did not match", kind)
+		}
+		gone := Query{Inactive: func(RuleRef) bool { return true }}
+		if d := m.Match(gone, baseConn()); d.Matched {
+			t.Errorf("%s: the callback said the rule ended and it matched", kind)
+		}
+	}
+}
+
+func TestMatchCarriesTheRuleID(t *testing.T) {
+	m := matcherFor(t, ruleDoc("action = \"deny\"\nid = \"web-1\""))
+	var seen string
+	d := m.Match(Query{Inactive: func(r RuleRef) bool { seen = r.Rule.ID; return false }}, baseConn())
+	if d.Rule.ID != "web-1" || seen != "web-1" || m.Ordered()[0].Rule.ID != "web-1" {
+		t.Fatalf("id lost: decision %q, callback %q", d.Rule.ID, seen)
 	}
 }
 

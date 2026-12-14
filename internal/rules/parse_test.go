@@ -61,7 +61,8 @@ match = "glob"
 port = "8000-8100"
 protocol = "udp"
 action = "ask"
-expires = "1h30m"
+expires = "2026-12-14T10:05:00Z"
+id = "tool-1"
 enabled = false
 priority = true
 protected = true
@@ -76,7 +77,7 @@ note = "all attributes"`)
 		Identity: "signer:Example Corp (ABCDE12345)", Owner: OwnerSystem, Direction: DirectionIn,
 		Host: "cdn?.example.com", Match: MatchGlob, Port: Port{8000, 8100},
 		Protocol: Protocol{Set: true, Number: ProtocolUDP}, Action: ActionAsk,
-		Expires: Expiry{Kind: ExpiresAfter, Span: 90 * time.Minute}, Off: true, Priority: true,
+		Expires: Expiry{Kind: ExpiresAt, End: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)}, ID: "tool-1", Off: true, Priority: true,
 		Protected: true, Profile: "office", Note: "all attributes",
 	}
 	if len(got.Rules) != 1 || !reflect.DeepEqual(got.Rules[0], want) {
@@ -223,6 +224,11 @@ func TestParseFaults(t *testing.T) {
 		{"protocol bool", ruleDoc("action = \"deny\"\nprotocol = true"), 1, "protocol", "name or a number"},
 
 		// expiry
+		{"span in a file", ruleDoc("action = \"deny\"\nexpires = \"5m\""), 1, "expires", "no start"},
+		{"id with a space in a file", ruleDoc("action = \"deny\"\nid = \"a b\""), 1, "id", "letters, digits"},
+		{"id too long", ruleDoc("action = \"deny\"\nid = \"" + strings.Repeat("a", 65) + "\""), 1, "id", "64"},
+		{"id empty", ruleDoc("action = \"deny\"\nid = \"\""), 1, "id", "empty"},
+		{"id twice", ruleDoc("action = \"deny\"\nid = \"x\"") + ruleDoc("action = \"deny\"\nid = \"x\""), 2, "id", "rule 1"},
 		{"bad expires", ruleDoc("action = \"deny\"\nexpires = \"soon\""), 1, "expires", "never, quit, logout, restart"},
 		{"expires bare number", ruleDoc("action = \"deny\"\nexpires = 5"), 1, "expires", "text"},
 
@@ -516,7 +522,13 @@ func TestValidateStructFaults(t *testing.T) {
 		{"unknown match value", Set{Rules: []Rule{{Action: ActionDeny, Host: "a.com", Match: HostMatch(9)}}}, "match", "unknown"},
 		{"unknown origin value", Set{Rules: []Rule{{Action: ActionDeny, Origin: Origin(9)}}}, "origin", "unknown"},
 		{"unknown expiry kind", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiryKind(9)}}}}, "expires", "unknown"},
-		{"zero span", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresAfter}}}}, "expires", "longer than zero"},
+		{"a span has no start", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresAfter, Span: time.Minute}}}}, "expires", "no start"},
+		{"end time not set", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresAt}}}}, "expires", "end time"},
+		{"end time not in UTC", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresAt, End: time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("x", 3600))}}}}, "expires", "UTC"},
+		{"end time with a fraction", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresAt, End: time.Date(2026, 1, 1, 0, 0, 0, 5, time.UTC)}}}}, "expires", "whole seconds"},
+		{"end time on a rule that ends otherwise", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresOnQuit, End: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}}}}, "expires", "end time"},
+		{"id with a space", Set{Rules: []Rule{{Action: ActionDeny, ID: "a b"}}}, "id", "letters, digits"},
+		{"duplicate id", Set{Rules: []Rule{{Action: ActionDeny, ID: "a"}, {Action: ActionAllow, ID: "a"}}}, "id", "rule 1"},
 		{"span with a kind that has none", Set{Rules: []Rule{{Action: ActionDeny, Expires: Expiry{Kind: ExpiresOnQuit, Span: time.Minute}}}}, "expires", "span"},
 		{"port start above end", Set{Rules: []Rule{{Action: ActionDeny, Port: Port{Lo: 9, Hi: 3}}}}, "port", "start"},
 		{"port only end", Set{Rules: []Rule{{Action: ActionDeny, Port: Port{Hi: 3}}}}, "port", "1 to 65535"},

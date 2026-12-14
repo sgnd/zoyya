@@ -24,7 +24,7 @@ const (
 	maxRegexSteps   = 500
 	maxGlobStars    = 8
 	maxNoteBytes    = 1024
-	maxProfileBytes = 64
+	maxNameBytes    = 64
 	maxIdentityLen  = 256
 	maxParents      = 64
 )
@@ -223,6 +223,11 @@ func (p Protocol) matches(n uint8) bool {
 // default, so Rule{Action: ActionDeny} is a rule that denies everything.
 // Every field is a value: a Rule can be copied freely.
 type Rule struct {
+	// ID names the rule for good. A position changes when a rule is removed;
+	// the id does not, so the daemon can keep what it knows about a rule under
+	// it. It is optional in a file, and unique when present.
+	ID string
+
 	// Program is a path, a program identifier, or "*" for any program.
 	Program string
 	// Group is a program group (GroupSystem, GroupSimulators), instead of Program.
@@ -311,8 +316,14 @@ type Connection struct {
 type Query struct {
 	// Profile is the active profile. Rules of another profile do not apply.
 	Profile string
-	// Inactive, when set, is asked for every rule that would apply; a rule it
-	// reports is skipped. The daemon uses it for expiry.
+	// Now is the time of the decision. A rule with an end time that has passed
+	// does not apply; without Now such a rule does not apply either, because a
+	// temporary rule must not outlive a caller that forgot the clock.
+	Now time.Time
+	// Inactive is asked for every rule that would apply; a rule it reports is
+	// skipped. The daemon uses it for the rules that end with an event (quit,
+	// logout, restart), which only it can know. Without it those rules do not
+	// apply.
 	Inactive func(RuleRef) bool
 }
 

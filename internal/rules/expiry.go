@@ -13,7 +13,8 @@ type ExpiryKind uint8
 // The kinds of expiry, as the --expires flag spells them.
 const (
 	ExpiresNever ExpiryKind = iota
-	// ExpiresAfter ends the rule a span after it was created.
+	// ExpiresAfter is a span, the form a person types (--expires 5m). It has no
+	// start, so a rule file refuses it: Resolve turns it into ExpiresAt.
 	ExpiresAfter
 	// ExpiresOnQuit ends it when the program that was running quits.
 	ExpiresOnQuit
@@ -21,19 +22,24 @@ const (
 	ExpiresOnLogout
 	// ExpiresOnRestart ends it when the machine restarts.
 	ExpiresOnRestart
+	// ExpiresAt ends the rule at an absolute time. This is the form a rules
+	// file holds for a temporary rule: nothing has to be remembered to end it.
+	ExpiresAt
 )
 
 // Expiry is the life of a rule. The zero value is never. Span is used only by
-// ExpiresAfter.
+// ExpiresAfter and End only by ExpiresAt. End is in UTC, in whole seconds.
 type Expiry struct {
 	Kind ExpiryKind
 	Span time.Duration
+	End  time.Time
 }
 
 // ExpiryContext is what the daemon knows about one rule. The engine keeps no
 // state: the platform layer says what has happened since the rule was made.
 type ExpiryContext struct {
-	// Created is when the rule was made. Without it a span never ends.
+	// Created is when the rule was made. A span without it has no start and
+	// counts as ended.
 	Created time.Time
 	// ProgramQuit tells that the run of the program the rule was made for has ended.
 	ProgramQuit bool
@@ -43,14 +49,18 @@ type ExpiryContext struct {
 	Restarted bool
 }
 
-// Expired reports whether the rule has ended at now. An unknown kind never ends.
+// Expired reports whether the rule has ended at now. A span with no known
+// start counts as ended: a rule that cannot say when it ends must not live for
+// ever. An unknown kind never ends.
 func (e Expiry) Expired(now time.Time, ctx ExpiryContext) bool {
 	switch e.Kind {
 	case ExpiresAfter:
 		if ctx.Created.IsZero() {
-			return false
+			return true
 		}
 		return !now.Before(ctx.Created.Add(e.Span))
+	case ExpiresAt:
+		return !now.Before(e.End)
 	case ExpiresOnQuit:
 		return ctx.ProgramQuit
 	case ExpiresOnLogout:
@@ -61,10 +71,32 @@ func (e Expiry) Expired(now time.Time, ctx ExpiryContext) bool {
 	return false
 }
 
+// Resolve gives a span its start: it returns the expiry that ends at now plus
+// the span. Any other expiry comes back as it is. The command line resolves
+// what the person typed before it writes the rule.
+func (e Expiry) Resolve(now time.Time) Expiry {
+	if e.Kind != ExpiresAfter {
+		return e
+	}
+	return Expiry{Kind: ExpiresAt, End: now.UTC().Truncate(time.Second).Add(e.Span)}
+}
+
 const expiryWords = "never, quit, logout, restart"
 
-// ParseExpiry reads the value of --expires: a span (5m, 2h, 1d12h, units d, h,
-// m and s), or one of never, quit, logout and restart.
+func parseEndTime(s string) (Expiry, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return Expiry{}, fmt.Errorf("%q is not a span such as 5m, an end time such as 2026-12-14T10:05:00Z, or one of %s", s, expiryWords)
+	}
+	if t.Nanosecond() != 0 {
+		return Expiry{}, fmt.Errorf("%q: an end time is in whole seconds", s)
+	}
+	return Expiry{Kind: ExpiresAt, End: t.UTC()}, nil
+}
+
+// ParseExpiry reads the value of --expires and of the expires key: a span (5m,
+// 2h, 1d12h, units d, h, m and s), an end time (2026-12-14T10:05:00Z, whole
+// seconds, any offset), or one of never, quit, logout and restart.
 func ParseExpiry(s string) (Expiry, error) {
 	switch s {
 	case "":
@@ -80,6 +112,9 @@ func ParseExpiry(s string) (Expiry, error) {
 	}
 	if s[0] < '0' || s[0] > '9' {
 		return Expiry{}, fmt.Errorf("%q is not a span such as 5m, 2h or 1d, or one of %s", s, expiryWords)
+	}
+	if strings.ContainsAny(s, "-:T") {
+		return parseEndTime(s)
 	}
 	var total int64 // seconds
 	seen := map[byte]bool{}
@@ -145,6 +180,8 @@ func (e Expiry) String() string {
 			}
 		}
 		return b.String()
+	case ExpiresAt:
+		return e.End.UTC().Format(time.RFC3339)
 	case ExpiresOnQuit:
 		return "quit"
 	case ExpiresOnLogout:
@@ -155,21 +192,31 @@ func (e Expiry) String() string {
 	return "never"
 }
 
-// validate reports what is wrong with the expiry, "" when nothing is.
+// validate reports what is wrong with the expiry, "" when nothing is. A span
+// is not valid in a rule: it has no start.
 func (e Expiry) validate() string {
+	if e.Kind != ExpiresAt && !e.End.IsZero() {
+		return "an end time is only for a rule that ends at a time"
+	}
 	switch e.Kind {
 	case ExpiresNever, ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
 		if e.Span != 0 {
 			return "a span is only for a rule that ends after a time"
 		}
 	case ExpiresAfter:
+		return "a span has no start: give the rule an end time (Expiry.Resolve)"
+	case ExpiresAt:
 		switch {
-		case e.Span <= 0:
-			return "a span must be longer than zero"
-		case e.Span > MaxExpirySpan:
-			return "a span must not be longer than 366d"
-		case e.Span%time.Second != 0:
-			return "a span is whole seconds"
+		case e.Span != 0:
+			return "a span is only for a rule that ends after a time"
+		case e.End.IsZero():
+			return "an end time is required"
+		case e.End.Location() != time.UTC:
+			return "the end time must be in UTC"
+		case e.End.Nanosecond() != 0:
+			return "the end time is in whole seconds"
+		case e.End.Year() < 2000 || e.End.Year() > 9999:
+			return "the end time must be in the years 2000 to 9999"
 		}
 	default:
 		return "unknown kind of expiry"

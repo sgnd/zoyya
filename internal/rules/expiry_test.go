@@ -96,6 +96,8 @@ func TestExpiryStringIsCanonical(t *testing.T) {
 func TestExpired(t *testing.T) {
 	created := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	span := Expiry{Kind: ExpiresAfter, Span: 5 * time.Minute}
+	end := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
+	at := Expiry{Kind: ExpiresAt, End: end}
 	cases := []struct {
 		name string
 		e    Expiry
@@ -108,8 +110,12 @@ func TestExpired(t *testing.T) {
 		{"span at the end", span, created.Add(5 * time.Minute), ExpiryContext{Created: created}, true},
 		{"span after the end", span, created.Add(time.Hour), ExpiryContext{Created: created}, true},
 		{"span with a clock that went back", span, created.Add(-time.Hour), ExpiryContext{Created: created}, false},
-		{"span without a creation time stays", span, created.Add(time.Hour), ExpiryContext{}, false},
+		{"span without a start is expired", span, created.Add(-time.Hour), ExpiryContext{}, true},
 		{"span ignores the events", span, created, ExpiryContext{Created: created, ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
+		{"end time not yet", at, end.Add(-time.Nanosecond), ExpiryContext{}, false},
+		{"end time reached", at, end, ExpiryContext{}, true},
+		{"end time passed", at, end.Add(time.Hour), ExpiryContext{}, true},
+		{"end time ignores the events", at, end.Add(-time.Hour), ExpiryContext{Created: created, ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
 		{"quit not yet", Expiry{Kind: ExpiresOnQuit}, created, ExpiryContext{LoggedOut: true, Restarted: true}, false},
 		{"quit", Expiry{Kind: ExpiresOnQuit}, created, ExpiryContext{ProgramQuit: true}, true},
 		{"logout not yet", Expiry{Kind: ExpiresOnLogout}, created, ExpiryContext{ProgramQuit: true, Restarted: true}, false},
@@ -124,5 +130,57 @@ func TestExpired(t *testing.T) {
 				t.Fatalf("Expired = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseExpiryEndTime(t *testing.T) {
+	end := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
+	valid := map[string]time.Time{
+		"2026-12-14T10:05:00Z":      end,
+		"2026-12-14T17:05:00+07:00": end,
+		"2026-12-14T05:05:00-05:00": end,
+	}
+	for in, want := range valid {
+		got, err := ParseExpiry(in)
+		if err != nil {
+			t.Errorf("ParseExpiry(%q): %v", in, err)
+			continue
+		}
+		if got.Kind != ExpiresAt || !got.End.Equal(want) || got.End.Location() != time.UTC {
+			t.Errorf("ParseExpiry(%q) = %+v, want an end time %v in UTC", in, got, want)
+		}
+	}
+	for _, in := range []string{"2026-12-14", "2026-12-14T10:05:00", "2026-13-14T10:05:00Z", "2026-12-14T10:05:00.5Z", "2026-12-14 10:05:00Z", "10:05", "1d-2h"} {
+		if _, err := ParseExpiry(in); err == nil {
+			t.Errorf("ParseExpiry(%q) accepted", in)
+		}
+	}
+}
+
+func TestExpiryEndTimeStringRoundTrips(t *testing.T) {
+	e := Expiry{Kind: ExpiresAt, End: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)}
+	if got := e.String(); got != "2026-12-14T10:05:00Z" {
+		t.Fatalf("String = %q", got)
+	}
+	back, err := ParseExpiry(e.String())
+	if err != nil || back != e {
+		t.Fatalf("ParseExpiry(String) = %+v, %v", back, err)
+	}
+}
+
+// A span has no start until someone says when it began. Resolve fixes the end
+// at that moment, so the file can hold it and a lost state cannot stretch it.
+func TestExpiryResolve(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 999, time.FixedZone("x", 7*3600))
+	span, _ := ParseExpiry("5m")
+	got := span.Resolve(now)
+	want := Expiry{Kind: ExpiresAt, End: time.Date(2026, 12, 14, 3, 5, 0, 0, time.UTC)}
+	if got != want {
+		t.Fatalf("Resolve = %+v, want %+v", got, want)
+	}
+	for _, e := range []Expiry{{}, {Kind: ExpiresOnQuit}, {Kind: ExpiresOnLogout}, {Kind: ExpiresOnRestart}, want} {
+		if got := e.Resolve(now); got != e {
+			t.Errorf("Resolve changed %+v into %+v", e, got)
+		}
 	}
 }
