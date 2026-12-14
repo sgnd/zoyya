@@ -72,6 +72,12 @@ func TestLooseningCommandsArePersonOnlyForAnAgent(t *testing.T) {
 		"service stop",      // always
 		"service uninstall", // always
 		"import",            // it may add allow rules
+		"rule group add",    // the outside rules may allow, as an import does
+		"rule group remove", // it takes out deny rules
+		"profile edit",      // --add-group and --rm-group change the rules of a profile
+		"profile remove",    // the machine may fall back to a looser profile
+		"profile network edit",
+		"profile network remove",
 	}
 	for _, path := range loosening {
 		l, ok := leafByCommand(path)
@@ -99,7 +105,10 @@ func hasPersonOnly(k Key) bool {
 
 // Always person-only, whatever the flags: no flag opens them for an agent.
 func TestAlwaysPersonOnly(t *testing.T) {
-	for _, path := range []string{"request allow", "request deny", "request shell", "service stop", "service uninstall", "import"} {
+	for _, path := range []string{
+		"request allow", "request deny", "request shell", "service stop", "service uninstall", "import",
+		"rule group add", "rule group remove", "profile remove", "profile network remove",
+	} {
 		l, _ := leafByCommand(path)
 		if got := tierOf(t, l); got != TierPerson {
 			t.Errorf("%q tier = %v, want person", path, got)
@@ -175,7 +184,7 @@ func TestConfirmRowsAreComplete(t *testing.T) {
 // Protected targets: a change to a rule or profile marked --protected needs
 // the person (--yes, PROTECTED_TARGET).
 func TestProtectedRows(t *testing.T) {
-	for _, path := range []string{"rule edit", "rule remove", "profile edit", "profile rename", "profile remove"} {
+	for _, path := range []string{"rule edit", "rule remove", "profile edit", "profile rename"} {
 		l, _ := leafByCommand(path)
 		if !slices.ContainsFunc(ConfirmsOf(l.Key), func(c Confirm) bool { return c.Tier == TierProtected && c.Flag == "--yes" }) {
 			t.Errorf("%q has no protected row with --yes", path)
@@ -191,10 +200,9 @@ func TestDangerousAndSafetyRows(t *testing.T) {
 			t.Errorf("%q has no %v row with %q", path, tier, flag)
 		}
 	}
-	has("profile remove", TierDangerous, "--allow-dangerous") // a profile that holds rules
-	has("rule remove", TierDangerous, "--yes")                // more than 3 rules in one command
-	has("update", TierSafety, "--yes")                        // to an older version
-	has("config set", TierSafety, "--yes")                    // retention below the minimum
+	has("rule remove", TierDangerous, "--yes") // more than 3 rules in one command
+	has("update", TierSafety, "--yes")         // to an older version
+	has("config set", TierSafety, "--yes")     // retention below the minimum
 }
 
 // The agent never switches off the audit: there is no setting and no command for it.
@@ -262,5 +270,59 @@ func TestSafetyLineIsGeneratedFromTheTable(t *testing.T) {
 	l, _ = leafByCommand("request allow")
 	if got := safetyLine(l.Key); !strings.Contains(got, "person") {
 		t.Errorf("request allow safety line = %q", got)
+	}
+}
+
+func personWhen(path string) string {
+	l, _ := leafByCommand(path)
+	var when []string
+	for _, c := range ConfirmsOf(l.Key) {
+		if c.Tier == TierPerson {
+			when = append(when, c.When)
+		}
+	}
+	return strings.Join(when, " ")
+}
+
+// A person row that covers one flag names that flag, so the table says which
+// use of the command a person has to run.
+func TestPersonRowsNameTheFlagTheyCover(t *testing.T) {
+	cover := map[string][]string{
+		"rule group edit":      {"--rm-profile"},
+		"profile edit":         {"--add-group", "--rm-group"},
+		"profile network edit": {"--profile"},
+	}
+	for path, flags := range cover {
+		l, _ := leafByCommand(path)
+		all := personWhen(path)
+		for _, f := range flags {
+			if !strings.Contains(all, f) {
+				t.Errorf("%q has no person row that covers %s: %q", path, f, all)
+			}
+			if !l.HasFlag(strings.TrimPrefix(f, "--")) {
+				t.Errorf("%q: the person row names %s, which the command does not have", path, f)
+			}
+		}
+	}
+}
+
+// The person row of config set covers every key that loosens, and the one of
+// rule edit every edit that narrows a deny rule.
+func TestPersonRowsCoverTheKeysAndEditsThatLoosen(t *testing.T) {
+	for _, w := range []string{"silent-allow", "profile", "allow-*", "agent-read", "block-all"} {
+		if got := personWhen("config set"); !strings.Contains(got, w) {
+			t.Errorf("the config set person row lacks %q: %q", w, got)
+		}
+	}
+	for _, w := range []string{"--host", "--program", "--expires", "--priority", "switched off", "becomes an allow"} {
+		if got := personWhen("rule edit"); !strings.Contains(got, w) {
+			t.Errorf("the rule edit person row lacks %q: %q", w, got)
+		}
+	}
+	l, _ := leafByCommand("rule edit")
+	for _, f := range []string{"host", "program", "expires", "priority", "off"} {
+		if !l.HasFlag(f) {
+			t.Errorf("rule edit has no --%s", f)
+		}
 	}
 }

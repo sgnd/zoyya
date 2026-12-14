@@ -144,7 +144,7 @@ var rows = []row{
 
 	{"rule group create", v050, "NAME", "Create a group of rules", nil,
 		[]string{"zoyya rule group create streaming", "zoyya rule group create streaming --dry-run"}},
-	{"rule group add", v050, "URL", "Subscribe to a group of rules at a URL", nil,
+	{"rule group add", v050, "URL", "Subscribe to a group of rules at a URL (person only)", nil,
 		[]string{"zoyya rule group add https://example.com/streaming.toml", "zoyya rule group add https://example.com/streaming.toml --dry-run"}},
 	{"rule group edit", v050, "NAME", "Change a group, or switch it off or on", []string{"off", "add-profile", "rm-profile"},
 		[]string{"zoyya rule group edit streaming --off", "zoyya rule group edit streaming --add-profile office --dry-run"}},
@@ -154,7 +154,7 @@ var rows = []row{
 		[]string{"zoyya rule group show streaming", "zoyya rule group show streaming -o json"}},
 	{"rule group rename", v050, "NAME NEW_NAME", "Rename a group of rules", nil,
 		[]string{"zoyya rule group rename streaming video", "zoyya rule group rename streaming video --dry-run"}},
-	{"rule group remove", v050, "NAME", "Remove a group of rules", nil,
+	{"rule group remove", v050, "NAME", "Remove a group of rules (person only)", nil,
 		[]string{"zoyya rule group remove streaming", "zoyya rule group remove streaming --dry-run"}},
 	{"rule group update", v050, "[NAME]", "Fetch the newest version of a subscribed group", nil,
 		[]string{"zoyya rule group update streaming", "zoyya rule group update --dry-run"}},
@@ -169,7 +169,7 @@ var rows = []row{
 		[]string{"zoyya profile show office", "zoyya profile show office -o json"}},
 	{"profile rename", v050, "NAME NEW_NAME", "Rename a profile", nil,
 		[]string{"zoyya profile rename office work", "zoyya profile rename office work --dry-run"}},
-	{"profile remove", v050, "NAME", "Remove a profile", nil,
+	{"profile remove", v050, "NAME", "Remove a profile (person only)", nil,
 		[]string{"zoyya profile remove office", "zoyya profile remove office --dry-run"}},
 
 	{"profile network list", v050, "", "List the networks the computer joined and their profiles", nil,
@@ -178,7 +178,7 @@ var rows = []row{
 		[]string{"zoyya profile network show cafe-wifi", "zoyya profile network show cafe-wifi -o json"}},
 	{"profile network edit", v050, "NAME", "Choose the profile that a network uses", []string{"profile"},
 		[]string{"zoyya profile network edit cafe-wifi --profile public-wifi", "zoyya profile network edit cafe-wifi --profile public-wifi --dry-run"}},
-	{"profile network remove", v050, "NAME", "Forget a network", nil,
+	{"profile network remove", v050, "NAME", "Forget a network (person only)", nil,
 		[]string{"zoyya profile network remove cafe-wifi", "zoyya profile network remove cafe-wifi --dry-run"}},
 
 	{"hostlist add", v050, "FILE|URL", "Add a list of hosts to block or to allow", []string{"kind"},

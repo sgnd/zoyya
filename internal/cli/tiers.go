@@ -128,12 +128,12 @@ var tierTable = map[Key]Tier{
 	{Scope: "rule", Verb: "check"}:  TierRead,
 
 	{Scope: "rule", Area: "group", Verb: "create"}: TierChange,
-	{Scope: "rule", Area: "group", Verb: "add"}:    TierChange,
+	{Scope: "rule", Area: "group", Verb: "add"}:    TierPerson, // the outside rules may allow
 	{Scope: "rule", Area: "group", Verb: "edit"}:   TierChange,
 	{Scope: "rule", Area: "group", Verb: "list"}:   TierRead,
 	{Scope: "rule", Area: "group", Verb: "show"}:   TierRead,
 	{Scope: "rule", Area: "group", Verb: "rename"}: TierChange,
-	{Scope: "rule", Area: "group", Verb: "remove"}: TierChange,
+	{Scope: "rule", Area: "group", Verb: "remove"}: TierPerson, // it takes out deny rules
 	{Scope: "rule", Area: "group", Verb: "update"}: TierChange,
 
 	// Profiles.
@@ -142,12 +142,12 @@ var tierTable = map[Key]Tier{
 	{Scope: "profile", Verb: "list"}:   TierRead,
 	{Scope: "profile", Verb: "show"}:   TierRead,
 	{Scope: "profile", Verb: "rename"}: TierChange,
-	{Scope: "profile", Verb: "remove"}: TierChange,
+	{Scope: "profile", Verb: "remove"}: TierPerson, // the machine may fall back to a looser profile
 
 	{Scope: "profile", Area: "network", Verb: "list"}:   TierRead,
 	{Scope: "profile", Area: "network", Verb: "show"}:   TierRead,
 	{Scope: "profile", Area: "network", Verb: "edit"}:   TierChange,
-	{Scope: "profile", Area: "network", Verb: "remove"}: TierChange,
+	{Scope: "profile", Area: "network", Verb: "remove"}: TierPerson, // the network may fall back to a looser profile
 
 	// Host lists.
 	{Scope: "hostlist", Verb: "add"}:    TierChange,
@@ -176,10 +176,7 @@ var tierTable = map[Key]Tier{
 
 func tierRows() map[Key]Tier { return tierTable }
 
-const (
-	yes       = "--yes"
-	dangerous = "--allow-dangerous"
-)
+const yes = "--yes"
 
 var (
 	ruleProtected    = Confirm{TierProtected, yes, "the rule is protected"}
@@ -192,7 +189,7 @@ var (
 var confirmRows = map[Key][]Confirm{
 	{Scope: "config", Verb: "set"}: {
 		{TierSafety, yes, "retention is set below the shown minimum"},
-		{TierPerson, "", "the key loosens (mode silent-allow, an allow-* key) or mode is block-all"},
+		{TierPerson, "", "the key loosens (mode silent-allow, profile, an allow-* key, agent-read on) or mode is block-all"},
 	},
 	{Verb: "update"}: {
 		{TierSafety, yes, "the version is older than the one installed"},
@@ -202,7 +199,7 @@ var confirmRows = map[Key][]Confirm{
 	},
 	{Scope: "rule", Verb: "edit"}: {
 		ruleProtected,
-		{TierPerson, "", "a deny becomes an allow, or a deny rule is switched off"},
+		{TierPerson, "", "a deny becomes an allow, a deny rule is switched off, or a deny rule is narrowed (--host, --program, --expires, --priority=false)"},
 	},
 	{Scope: "rule", Verb: "remove"}: {
 		ruleProtected,
@@ -211,13 +208,16 @@ var confirmRows = map[Key][]Confirm{
 	},
 	{Scope: "rule", Area: "group", Verb: "edit"}: {
 		{TierPerson, "", "a group that holds deny rules is switched off"},
+		{TierPerson, "", "a profile is taken off the group (--rm-profile)"},
 	},
-	{Scope: "profile", Verb: "edit"}:   {profileProtected},
-	{Scope: "profile", Verb: "rename"}: {profileProtected},
-	{Scope: "profile", Verb: "remove"}: {
+	{Scope: "profile", Verb: "edit"}: {
 		profileProtected,
-		{TierDangerous, dangerous, "the profile holds rules"},
+		{TierPerson, "", "groups are put in or taken out of the profile (--add-group, --rm-group)"},
 	},
+	{Scope: "profile", Area: "network", Verb: "edit"}: {
+		{TierPerson, "", "a profile is chosen for the network (--profile)"},
+	},
+	{Scope: "profile", Verb: "rename"}: {profileProtected},
 	{Scope: "hostlist", Verb: "add"}: {
 		{TierPerson, "", "the kind is allow"},
 	},
