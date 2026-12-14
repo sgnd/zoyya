@@ -128,9 +128,6 @@ var actionNames = [...]string{"", "allow", "deny", "ask", "hide", "notify"}
 
 func (a Action) String() string { return enumName(actionNames[:], uint8(a)) }
 
-// decides reports whether the action gives a verdict.
-func (a Action) decides() bool { return a == ActionAllow || a == ActionDeny || a == ActionAsk }
-
 // strictness orders the verdicts by how much they hold back: deny, then ask,
 // then allow.
 func (a Action) strictness() int {
