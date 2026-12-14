@@ -243,6 +243,8 @@ type facts struct {
 	ip      netip.Addr
 	ipOK    bool
 	parents []Program
+	// cut tells that the chain of parents is longer than the engine reads.
+	cut bool
 
 	broadcast, multicast, bonjour, local bool
 }
@@ -269,7 +271,7 @@ func newFacts(c *Connection) facts {
 	}
 	f.parents = c.Parents
 	if len(f.parents) > maxParents {
-		f.parents = f.parents[:maxParents]
+		f.parents, f.cut = f.parents[:maxParents], true
 	}
 	return f
 }
@@ -367,7 +369,7 @@ func (r *compiled) programMatches(c *Connection, f *facts) bool {
 				return true
 			}
 		}
-		return false
+		return f.cut && holdsBack(rule.Action)
 	case !r.anyProgram:
 		if r.namedAndPinned(&c.Program) {
 			return true
@@ -378,6 +380,7 @@ func (r *compiled) programMatches(c *Connection, f *facts) bool {
 					return true
 				}
 			}
+			return f.cut && holdsBack(rule.Action)
 		}
 		return false
 	case rule.Group != "":
@@ -387,6 +390,13 @@ func (r *compiled) programMatches(c *Connection, f *facts) bool {
 	}
 	return true
 }
+
+// holdsBack reports whether the action stops or asks about a connection. When
+// the chain of parents is too long to read, a rule that holds back matches
+// whatever the unread parents are: a program must not escape a deny by
+// starting itself through a long chain of shells. A rule that lets a
+// connection pass does not match what it cannot see.
+func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
 
 // namedOrGrouped is the program side of a via rule: the program or the group
 // of the rule, read against one program of the parent chain.

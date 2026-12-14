@@ -297,6 +297,49 @@ func TestMatchBroadcastComesFromThePlatform(t *testing.T) {
 	}
 }
 
+// Only the first 64 parents are read. A program that hides behind a longer
+// chain must not escape a children or via rule that holds something back.
+func TestMatchLongParentChainFailsClosed(t *testing.T) {
+	chain := func(n int, last Program) []Program {
+		parents := make([]Program, n)
+		for i := range parents {
+			parents[i] = Program{Path: "/bin/sh"}
+		}
+		parents[n-1] = last
+		return parents
+	}
+	evil := Program{Path: "/opt/Evil.app/evil"}
+	cases := []struct {
+		name    string
+		rule    string
+		parents []Program
+		want    bool
+	}{
+		{"children deny, evil at 64", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"deny\"", chain(64, evil), true},
+		{"children deny, evil at 65", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"deny\"", chain(65, evil), true},
+		{"children deny, 64 shells only", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"deny\"", chain(64, Program{Path: "/bin/sh"}), false},
+		{"children ask, chain over the cap", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"ask\"", chain(65, Program{Path: "/bin/sh"}), true},
+		{"children allow, chain over the cap", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"allow\"", chain(65, evil), false},
+		{"children hide, chain over the cap", "program = \"/opt/Evil.app/evil\"\nchildren = true\naction = \"hide\"", chain(65, evil), false},
+		{"children deny without children", "program = \"/opt/Evil.app/evil\"\naction = \"deny\"", chain(65, evil), false},
+		{"via deny, tool matches, chain over the cap", "program = \"/opt/Evil.app/evil\"\nvia = \"/usr/bin/curl\"\naction = \"deny\"", chain(65, Program{Path: "/bin/sh"}), true},
+		{"via deny, another tool, chain over the cap", "program = \"/opt/Evil.app/evil\"\nvia = \"/usr/bin/wget\"\naction = \"deny\"", chain(65, Program{Path: "/bin/sh"}), false},
+		{"via group deny, chain over the cap", "group = \"system\"\nvia = \"/usr/bin/curl\"\naction = \"deny\"", chain(65, Program{Path: "/bin/sh"}), true},
+		{"via allow, chain over the cap", "program = \"/opt/Evil.app/evil\"\nvia = \"/usr/bin/curl\"\naction = \"allow\"", chain(65, evil), false},
+		{"via deny, chain within the cap, no such parent", "program = \"/opt/Evil.app/evil\"\nvia = \"/usr/bin/curl\"\naction = \"deny\"", chain(64, Program{Path: "/bin/sh"}), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := matcherFor(t, ruleDoc(tc.rule))
+			c := baseConn()
+			c.Parents = tc.parents
+			if d := m.Match(Query{}, c); d.Matched != tc.want {
+				t.Fatalf("Matched = %v, want %v (%+v)", d.Matched, tc.want, d)
+			}
+		})
+	}
+}
+
 func TestMatchHideAndNotifyDoNotDecide(t *testing.T) {
 	src := ruleDoc("action = \"hide\"\nhost = \"example.com\"") +
 		ruleDoc("action = \"notify\"\nhost = \"a.example.com\"\nmatch = \"exact\"") +
