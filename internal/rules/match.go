@@ -15,8 +15,8 @@ type Matcher struct {
 	rules []compiled // managed rules first, then local, each in file order
 }
 
-// The kinds of destination, in the order of precedence: the lower the number,
-// the more specific.
+// The kinds of destination, as a rule can name them. How specific each kind is
+// comes from destClass, not from the order here.
 const (
 	destIP = iota
 	destExact
@@ -31,6 +31,16 @@ const (
 	destLocal
 	destAny
 )
+
+// destClass ranks the kinds of destination, the lower the more specific: an
+// exact address or an exact host (one level), then a domain (the deeper
+// first), a glob, a regular expression, an address range (the narrower
+// first), DNS servers, broadcast, multicast, Bonjour, the local network, any.
+// A range as wide as the whole address space is any.
+var destClass = [...]int{
+	destIP: 0, destExact: 0, destDomain: 1, destGlob: 2, destRegex: 3, destRange: 4,
+	destDNS: 5, destBroadcast: 6, destMulticast: 7, destBonjour: 8, destLocal: 9, destAny: 10,
+}
 
 // Positions in a rank. A rank is compared from the first to the last place;
 // the first place that differs decides, the lower number winning. This is the
@@ -57,7 +67,7 @@ type compiled struct {
 	ref  RuleRef
 	rank rank
 
-	dest   int
+	kind   int // the kind of destination, for matching
 	spec   ipSpec
 	name   string // exact name, or the domain
 	suffix string // "." + domain
@@ -163,6 +173,12 @@ func compile(num int, r Rule) (compiled, error) {
 		}
 	}
 
+	c.kind = rk[rkDest]
+	rk[rkDest] = destClass[c.kind]
+	if c.kind == destRange && wholeSpace(c.spec) {
+		rk[rkDest], rk[rkDestSub1] = destClass[destAny], 0
+	}
+
 	if r.Port.IsAny() {
 		rk[rkPort] = 65536
 	} else {
@@ -193,6 +209,16 @@ func compile(num int, r Rule) (compiled, error) {
 		rk[rkAction] = 3
 	}
 	return c, nil
+}
+
+// wholeSpace reports whether a range covers every address of its family. It
+// says nothing about the destination, so it ranks as any destination.
+func wholeSpace(s ipSpec) bool {
+	bits := 128
+	if s.lo.Is4() {
+		bits = 32
+	}
+	return s.lo.IsUnspecified() && addrWidth(s.lo, s.hi) == bits
 }
 
 func b2i(b bool) int {
@@ -334,14 +360,16 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 }
 
 // ended reports whether the rule's life is over, or cannot be shown to be
-// still going. A rule with an end time needs the clock; a rule that ends with
-// an event needs the caller's word that it has not.
+// still going. A rule with an end time needs the clock; an allow rule that
+// ends with an event needs the caller's word that it has not.
 func (r *compiled) ended(q *Query) bool {
 	switch e := r.ref.Rule.Expires; e.Kind {
 	case ExpiresAt:
 		return q.Now.IsZero() || !q.Now.Before(e.End)
 	case ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
-		return q.Inactive == nil
+		// Nobody can say the event has not happened. An allow is skipped, so
+		// it cannot outlive its event; a deny or an ask keeps holding back.
+		return q.Inactive == nil && r.ref.Rule.Action == ActionAllow
 	case ExpiresAfter:
 		return true // a span has no start; NewMatcher refuses it, this is a second lock
 	}
@@ -467,7 +495,7 @@ func isWindowsPath(s string) bool {
 func windowsSlashes(s string) string { return strings.ReplaceAll(s, "/", `\`) }
 
 func (r *compiled) destMatches(c *Connection, f *facts) bool {
-	switch r.rank[rkDest] {
+	switch r.kind {
 	case destIP, destRange:
 		if !f.ipOK || f.ip.Is4() != r.spec.lo.Is4() {
 			return false

@@ -32,11 +32,11 @@
 // being the most important:
 //
 //  1. a rule with priority,
-//  2. the most specific destination: one IP (a range of one address is one
-//     IP), an exact host, a range or CIDR (the narrower first, so a wide
-//     range never beats a name), a domain (the deeper first), a glob, a regular
-//     expression, DNS servers, broadcast, multicast, Bonjour, the local
-//     network, any,
+//  2. the most specific destination: one IP or an exact host (one level; a
+//     range of one address is one IP), a domain (the deeper first), a glob, a
+//     regular expression, a range or CIDR (the narrower first, so a range never
+//     beats a name), DNS servers, broadcast, multicast, Bonjour, the local
+//     network, any. A range of the whole address space (0.0.0.0/0) is any,
 //  3. the narrower port range,
 //  4. a named protocol over any,
 //  5. a named program, then a program group, then any signed program, then
@@ -72,8 +72,9 @@
 // ParseExpiry reads it and Expiry.Resolve fixes its end at the moment of
 // writing. A rule file refuses a span, because a span with no start would
 // never end. Match needs Query.Now for a rule with an end time and skips it
-// without. A rule that ends with an event (quit, logout, restart) is skipped
-// unless the daemon passes Query.Inactive and says it is still live. Each rule
+// without. A rule that ends with an event (quit, logout, restart) is, without
+// Query.Inactive, skipped if it allows and kept if it denies or asks: unknown
+// state fails closed. With the callback the daemon says which are live. Each rule
 // may have an id (letters, digits, hyphen, underscore, dot; unique in its
 // file) that the daemon keeps its state under, since a position changes when a
 // rule is removed.

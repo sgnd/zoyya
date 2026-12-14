@@ -42,14 +42,17 @@ func TestPrecedencePairs(t *testing.T) {
 		generalFirst bool
 	}{
 		{"priority over a specific rule", "host = \"a.example.com\"\nmatch = \"exact\"\nport = 443\nprotocol = \"tcp\"\nprogram = \"curl\"\naction = \"allow\"", "priority = true\naction = \"ask\"", nil, true},
-		{"ip over exact host", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", "ip = \"203.0.113.7\"\naction = \"allow\"", nil, true},
 		{"exact host over a cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"deny\"", nil, true},
 		{"exact host over the widest range", "ip = \"0.0.0.0/0\"\naction = \"allow\"", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"deny\"", nil, true},
 		{"exact host over the widest ipv6 range", "ip = \"::/0\"\naction = \"allow\"", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"deny\"", func(c *Connection) { c.IP = netip.MustParseAddr("2001:db8::1") }, true},
 		{"exact host over an arbitrary range", "ip = \"203.0.0.0-203.255.255.255\"\naction = \"allow\"", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"deny\"", nil, true},
-		{"a range of one address is an ip and beats an exact host", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", "ip = \"203.0.113.7-203.0.113.7\"\naction = \"deny\"", nil, true},
-		{"a /32 is an ip and beats an exact host", "host = \"a.example.com\"\nmatch = \"exact\"\naction = \"allow\"", "ip = \"203.0.113.7/32\"\naction = \"deny\"", nil, true},
-		{"cidr over a domain", "host = \"example.com\"\naction = \"allow\"", "ip = \"203.0.113.0/24\"\naction = \"allow\"", nil, true},
+		{"domain over a cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "host = \"example.com\"\naction = \"deny\"", nil, true},
+		{"domain over the widest range", "ip = \"0.0.0.0/0\"\naction = \"allow\"", "host = \"example.com\"\naction = \"deny\"", nil, true},
+		{"domain over the widest ipv6 range", "ip = \"::/0\"\naction = \"allow\"", "host = \"example.com\"\naction = \"deny\"", func(c *Connection) { c.IP = netip.MustParseAddr("2001:db8::1") }, true},
+		{"glob over a cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "host = \"*.example.*\"\nmatch = \"glob\"\naction = \"deny\"", nil, true},
+		{"regex over a cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "host = \"a\\\\.example\\\\.com\"\nmatch = \"regex\"\naction = \"deny\"", nil, true},
+		{"a cidr over dns servers", "net = \"dns\"\naction = \"allow\"", "ip = \"203.0.113.0/24\"\naction = \"deny\"", func(c *Connection) { c.DNS = true }, true},
+		{"local network over the widest range", "ip = \"0.0.0.0/0\"\naction = \"allow\"", "net = \"local\"\naction = \"deny\"", func(c *Connection) { c.IP = netip.MustParseAddr("10.0.0.5") }, true},
 		{"ip over cidr", "ip = \"203.0.113.0/24\"\naction = \"allow\"", "ip = \"203.0.113.7\"\naction = \"allow\"", nil, true},
 		{"smaller cidr over larger", "ip = \"203.0.0.0/16\"\naction = \"allow\"", "ip = \"203.0.113.0/24\"\naction = \"allow\"", nil, true},
 		{"smaller range over larger", "ip = \"203.0.113.0-203.0.113.200\"\naction = \"allow\"", "ip = \"203.0.113.5-203.0.113.9\"\naction = \"allow\"", nil, true},
@@ -188,6 +191,56 @@ func TestPrecedenceFinerStepsBeforeLaterCriteria(t *testing.T) {
 				t.Fatalf("winner = %d, want 2\nstrong:\n%s\nweak:\n%s", got, tc.strong, tc.weak)
 			}
 		})
+	}
+}
+
+// An exact IP and an exact host are one level: neither is more specific than
+// the other. A range of one address is an exact IP.
+func TestPrecedenceExactIPAndExactHostAreOneLevel(t *testing.T) {
+	host := "host = \"a.example.com\"\nmatch = \"exact\""
+	for _, ip := range []string{"203.0.113.7", "203.0.113.7/32", "203.0.113.7-203.0.113.7"} {
+		for _, order := range []string{"host first", "ip first"} {
+			// same action: the earlier rule wins
+			a, b := host+"\naction = \"allow\"", "ip = \""+ip+"\"\naction = \"allow\""
+			want := 1
+			if order == "ip first" {
+				a, b = b, a
+			}
+			if got := winner(t, rulesFile(a, b), baseConn()); got != want {
+				t.Errorf("%s, %s: winner = %d, want %d (a tie goes to the earlier rule)", ip, order, got, want)
+			}
+			// different actions: deny decides, wherever it is
+			a, b = host+"\naction = \"allow\"", "ip = \""+ip+"\"\naction = \"deny\""
+			if order == "ip first" {
+				a, b = b, a
+			}
+			wantDeny := 2
+			if order == "ip first" {
+				wantDeny = 1
+			}
+			if got := winner(t, rulesFile(a, b), baseConn()); got != wantDeny {
+				t.Errorf("%s, %s: winner = %d, want the deny rule %d", ip, order, got, wantDeny)
+			}
+		}
+	}
+}
+
+// A range as wide as the whole address space says nothing about the
+// destination, so it ranks with a rule that names none.
+func TestPrecedenceWidestRangeRanksAsAnyDestination(t *testing.T) {
+	for _, wide := range []string{"0.0.0.0/0", "0.0.0.0-255.255.255.255"} {
+		// the later criterion (a named protocol) decides, because the destinations tie
+		src := rulesFile("ip = \""+wide+"\"\naction = \"allow\"", "protocol = \"tcp\"\naction = \"allow\"")
+		if got := winner(t, src, baseConn()); got != 2 {
+			t.Errorf("%s: winner = %d, want 2: the range must not outrank a rule with no destination", wide, got)
+		}
+	}
+	// a range that is wide but not the whole space still counts as a range
+	src := rulesFile("protocol = \"tcp\"\naction = \"allow\"", "ip = \"128.0.0.0/1\"\naction = \"allow\"")
+	c := baseConn()
+	c.IP = netip.MustParseAddr("203.0.113.7")
+	if got := winner(t, src, c); got != 2 {
+		t.Errorf("/1: winner = %d, want 2", got)
 	}
 }
 

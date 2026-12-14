@@ -322,8 +322,8 @@ type Query struct {
 	Now time.Time
 	// Inactive is asked for every rule that would apply; a rule it reports is
 	// skipped. The daemon uses it for the rules that end with an event (quit,
-	// logout, restart), which only it can know. Without it those rules do not
-	// apply.
+	// logout, restart), which only it can know. Without it an allow rule of
+	// that kind does not apply and a deny or ask rule of that kind still does.
 	Inactive func(RuleRef) bool
 }
 

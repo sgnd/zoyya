@@ -364,19 +364,35 @@ func TestMatchExpiry(t *testing.T) {
 	}
 }
 
-func TestMatchEventExpiryNeedsTheCallback(t *testing.T) {
+// Without the callback nobody can say that a rule which ends with an event is
+// still live. That fails closed both ways: an allow is skipped, a deny or an
+// ask still holds the connection back.
+func TestMatchEventExpiryWithoutTheCallback(t *testing.T) {
 	for _, kind := range []string{"quit", "logout", "restart"} {
-		m := matcherFor(t, ruleDoc("action = \"allow\"\nexpires = \""+kind+"\""))
-		if d := m.Match(Query{}, baseConn()); d.Matched {
-			t.Errorf("%s: a rule that ends with an event lived on with nobody to say it had not ended: %+v", kind, d)
+		for _, tc := range []struct {
+			action  string
+			matched bool
+		}{{"allow", false}, {"deny", true}, {"ask", true}} {
+			m := matcherFor(t, ruleDoc("action = \""+tc.action+"\"\nexpires = \""+kind+"\""))
+			if d := m.Match(Query{}, baseConn()); d.Matched != tc.matched {
+				t.Errorf("%s %s without the callback: Matched = %v, want %v (%+v)", tc.action, kind, d.Matched, tc.matched, d)
+			}
 		}
-		live := Query{Inactive: func(RuleRef) bool { return false }}
-		if d := m.Match(live, baseConn()); !d.Matched {
-			t.Errorf("%s: the callback said the rule is live and it did not match", kind)
-		}
-		gone := Query{Inactive: func(RuleRef) bool { return true }}
-		if d := m.Match(gone, baseConn()); d.Matched {
-			t.Errorf("%s: the callback said the rule ended and it matched", kind)
+	}
+}
+
+func TestMatchEventExpiryWithTheCallback(t *testing.T) {
+	for _, kind := range []string{"quit", "logout", "restart"} {
+		for _, action := range []string{"allow", "deny", "ask"} {
+			m := matcherFor(t, ruleDoc("action = \""+action+"\"\nexpires = \""+kind+"\""))
+			live := Query{Inactive: func(RuleRef) bool { return false }}
+			if d := m.Match(live, baseConn()); !d.Matched {
+				t.Errorf("%s %s: the callback said the rule is live and it did not match", action, kind)
+			}
+			gone := Query{Inactive: func(RuleRef) bool { return true }}
+			if d := m.Match(gone, baseConn()); d.Matched {
+				t.Errorf("%s %s: the callback said the rule ended and it matched", action, kind)
+			}
 		}
 	}
 }
