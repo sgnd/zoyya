@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sgnd/zoyya/internal/out"
 )
@@ -429,4 +430,118 @@ func TestEntriesAreChecked(t *testing.T) {
 		}
 	}
 	wantChecks(t, s, 0)
+}
+
+// The hash covers every column: an edit of any one of them, with the rest
+// of the file left as it was, is caught at that row.
+func TestChainCoversEveryColumn(t *testing.T) {
+	for col, value := range map[string]any{
+		"at":           "2000-01-01T00:00:00Z",
+		"ref":          1,
+		"who":          "person",
+		"account":      "0",
+		"pid":          999,
+		"program":      "/bin/other",
+		"agent_name":   "other",
+		"command":      "rule remove",
+		"args":         `{"action":"deny"}`,
+		"dry_run":      1,
+		"outcome":      "ok",
+		"state_before": "other",
+		"state_after":  "other",
+		"prev":         strings.Repeat("1", 64),
+	} {
+		t.Run(col, func(t *testing.T) {
+			o := options(t)
+			s := open(t, o)
+			write(t, s, 5)
+			db := raw(t, o.Dir)
+			do(t, db, "DROP TRIGGER audit_rows_stay")
+			do(t, db, "UPDATE audit SET "+col+" = ? WHERE seq = 3", value)
+			wantBreak(t, s, 3)
+		})
+	}
+}
+
+// The encoding of a row is a contract: an audit written by one version is
+// checked by the next. The expected hash was computed apart from this code,
+// as SHA-256 of the previous hash and the JSON array of the fields.
+func TestChainHashOfAKnownRow(t *testing.T) {
+	r := Row{Seq: 1, At: "2026-12-14T10:00:00Z", Who: WhoPerson, Account: "0", PID: 42,
+		Program: "/usr/bin/zoyya", Command: "rule create", Args: []byte(`{"action":"deny"}`),
+		Outcome: OutcomeOK, StateBefore: "before", StateAfter: "after", Prev: zeroHash}
+	const want = "77a6fb0f752bb8fc3fd25f49a64bf728d317aa8d1e18079e6d41ddf72fdebcd1"
+	if got := chainHash(r.Prev, r.canonical()); got != want {
+		t.Fatalf("hash %s; want %s", got, want)
+	}
+}
+
+// JSON turns invalid UTF-8 into the replacement character, so a stored
+// replacement character changed to a raw byte would hash the same. The
+// check refuses text that is not UTF-8.
+func TestCheckRejectsAFieldThatIsNotUTF8(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	e := entry(0)
+	e.Program = "/bin/a" + string(utf8.RuneError) + "b"
+	if _, err := s.Audit(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	wantChecks(t, s, 1)
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET program = CAST(X'2F62696E2F61FF62' AS TEXT) WHERE seq = 1")
+	wantBreak(t, s, 1)
+}
+
+// The outcome row is written even when the caller gave up while the change
+// was applied: the change happened, so its row must say so.
+func TestChangeRecordsTheOutcomeAfterTheCallerGaveUp(t *testing.T) {
+	s := open(t, options(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	err := s.Change(ctx, Entry{Who: WhoPerson, Command: "rule create"}, func(context.Context) (string, error) {
+		cancel()
+		return "after", nil
+	})
+	if err != nil {
+		t.Fatalf("Change = %v; want the outcome recorded", err)
+	}
+	rows, err := s.List(context.Background(), ListOptions{Limit: 1})
+	if err != nil || len(rows) != 1 || rows[0].Ref != 1 || rows[0].Outcome != OutcomeOK {
+		t.Fatalf("rows %+v %v; want the ok mark of row 1", rows, err)
+	}
+}
+
+// A change that was applied and whose outcome row failed is its own case:
+// not a refusal, because the change happened.
+func TestChangeSaysWhenTheOutcomeRowFailed(t *testing.T) {
+	o := options(t)
+	calls := 0
+	o.fault = func(step string) error {
+		if step == "insert" {
+			calls++
+			if calls == 2 {
+				return errors.New("disk error")
+			}
+		}
+		return nil
+	}
+	s := open(t, o)
+	applied := false
+	err := s.Change(context.Background(), Entry{Who: WhoPerson, Command: "rule create"},
+		func(context.Context) (string, error) { applied = true; return "after", nil })
+	if !applied || !errors.Is(err, ErrOutcomeNotRecorded) || errors.Is(err, ErrLogFailed) {
+		t.Fatalf("Change = %v, applied %v; want ErrOutcomeNotRecorded and not ErrLogFailed", err, applied)
+	}
+}
+
+func TestWriterSyncsEveryCommit(t *testing.T) {
+	s := open(t, options(t))
+	var mode int
+	if err := s.w.QueryRow("PRAGMA synchronous").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != 2 { // FULL: the audit row is on disk before the change applies
+		t.Fatalf("synchronous = %d; want 2 (FULL)", mode)
+	}
 }

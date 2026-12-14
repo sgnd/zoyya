@@ -227,7 +227,7 @@ func dsn(path string, readOnly bool) string {
 	q.Set("_defensive", "1")
 	q.Set("_dqs", "0")
 	q.Set("_busy_timeout", "2000")
-	for _, p := range []string{"synchronous=NORMAL", "secure_delete=ON", "trusted_schema=OFF", "foreign_keys=ON"} {
+	for _, p := range []string{"secure_delete=ON", "trusted_schema=OFF", "foreign_keys=ON"} {
 		q.Add("_pragma", p)
 	}
 	if readOnly {
@@ -236,6 +236,9 @@ func dsn(path string, readOnly bool) string {
 		q.Set("_auto_vacuum", "INCREMENTAL")
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "journal_mode=WAL")
+		// FULL: a commit is on disk when it returns, so an audit row is
+		// never lost to a power cut after the change it records applied.
+		q.Add("_pragma", "synchronous=FULL")
 	}
 	u := url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}
 	return u.String()

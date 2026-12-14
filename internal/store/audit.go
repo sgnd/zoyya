@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sgnd/zoyya/internal/out"
 )
@@ -117,6 +118,11 @@ var zeroHash = strings.Repeat("0", 64)
 // was for must be refused.
 var ErrLogFailed = errors.New("the audit row was not written")
 
+// ErrOutcomeNotRecorded says that a change was applied and the row with its
+// outcome was not written: not a refusal, because the change happened. Its
+// row stays "pending"; the daemon says so in its own log.
+var ErrOutcomeNotRecorded = errors.New("the change was applied and its outcome row was not written")
+
 // ErrTooLarge is the refusal of a row over its limit.
 var ErrTooLarge = errors.New("too large")
 
@@ -192,6 +198,18 @@ func (r Row) canonical() []byte {
 	return b
 }
 
+// validUTF8 reports whether every text field is valid UTF-8, as the store
+// writes it.
+func (r Row) validUTF8() bool {
+	for _, s := range []string{r.At, string(r.Who), r.Account, r.Program, r.AgentName, r.Command,
+		string(r.Args), r.Outcome, r.StateBefore, r.StateAfter, r.Prev, r.Hash} {
+		if !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // chainHash is SHA-256 of the previous hash and the canonical content.
 func chainHash(prev string, canonical []byte) string {
 	h := sha256.New()
@@ -261,7 +279,8 @@ func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string)
 
 // Change records e, runs apply, and records its outcome. apply never runs
 // when the record cannot be written. apply returns the hash of the files
-// after the change.
+// after the change. When apply succeeded and its outcome row could not be
+// written, the error matches ErrOutcomeNotRecorded and not ErrLogFailed.
 func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context) (string, error)) error {
 	if e.Outcome != "" {
 		return errors.New("a change has no outcome before it runs")
@@ -271,18 +290,25 @@ func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context)
 		return err
 	}
 	after, aerr := apply(ctx)
+	// The outcome row is written even when the caller gave up meanwhile:
+	// what apply did, happened.
+	mctx := context.WithoutCancel(ctx)
 	if aerr != nil {
 		code := OutcomeFailed
 		var oe *out.Error
 		if errors.As(aerr, &oe) && validOutcome(oe.Code) {
 			code = oe.Code
 		}
-		if merr := s.Abort(ctx, seq, code); merr != nil {
-			return errors.Join(aerr, merr)
+		if merr := s.Abort(mctx, seq, code); merr != nil {
+			return errors.Join(aerr, merr) // not applied: a refusal either way
 		}
 		return aerr
 	}
-	return s.Commit(ctx, seq, after)
+	if err := s.Commit(mctx, seq, after); err != nil {
+		// %v, not %w: this is not ErrLogFailed, the change was not refused.
+		return fmt.Errorf("%w: %v", ErrOutcomeNotRecorded, err)
+	}
+	return nil
 }
 
 // appendRow adds the row build makes, inside one write transaction, at the
@@ -497,6 +523,9 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 			return CheckResult{}, &ChainError{Seq: last.Seq + 1, Why: fmt.Sprintf("the next row is %d", r.Seq)}
 		case r.Prev != last.Hash:
 			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "it does not follow the row before it"}
+		case !r.validUTF8():
+			// JSON would hash a raw byte as the replacement character.
+			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "a field is not valid UTF-8"}
 		case chainHash(r.Prev, r.canonical()) != r.Hash:
 			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
 		}

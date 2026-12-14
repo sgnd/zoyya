@@ -59,7 +59,9 @@ type Options struct {
 	Managed ManagedSource
 	// RanBefore says the state folder shows zoyyad ran there before (its
 	// log is there). A missing last good copy then cannot be told from a
-	// deleted one, so it is judged as a copy that cannot be used.
+	// deleted one, so it is judged as a copy that cannot be used. Someone
+	// who deletes the log and the copies together (root) still makes the
+	// start look like the first.
 	RanBefore bool
 
 	now            func() time.Time // the clock; nil: time.Now

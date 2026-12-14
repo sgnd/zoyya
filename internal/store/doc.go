@@ -12,9 +12,10 @@
 // making them unrecorded.
 //
 // The driver is modernc.org/sqlite: pure Go, no cgo. Every connection runs
-// in defensive mode, with WAL, synchronous NORMAL, secure delete, no trusted
-// schema, foreign keys on and a busy timeout of 2 seconds. One connection
-// writes; a few read-only ones serve lists and checks.
+// in defensive mode, with secure delete, no trusted schema, foreign keys on
+// and a busy timeout of 2 seconds. One connection writes, in WAL mode with
+// synchronous FULL, so a row is on disk when its commit returns; a few
+// read-only ones serve lists and checks.
 //
 // # The audit chain
 //
@@ -27,6 +28,13 @@
 // everything below root, a careless edit and a broken disk. An Anchor gets
 // the head after every write: the system log line and, later, a signed
 // checkpoint with the device key plug in there.
+//
+// What the chain alone cannot see, until an anchor outside the file is
+// wired: a database deleted whole starts a fresh chain without notice; a
+// rollback of the files to an older copy checks as a shorter chain; and a
+// database deleted together with the config store's last good copies makes
+// a later start look like the first (the "ran before" sign is gone). All
+// three need root, which the chain does not stand against.
 //
 // A change is recorded before it is applied: Audit writes the row and
 // returns its number, Commit or Abort marks the outcome in a second row. A
