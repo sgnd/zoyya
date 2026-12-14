@@ -12,7 +12,16 @@ Rules for AI coding agents working in this repository.
 | Folder | Holds |
 |---|---|
 | `cmd/zoyya` | The command line entry point |
+| `internal/cli` | The command table, the tier of each command, flags, help, word resolution and the built-in `version` and `schema` |
+| `internal/out` | The JSON envelope, the exit codes and the error code catalog |
 | `internal/` | Packages that are not public. A package with no platform code (the rule engine) never imports a platform package |
+
+## Commands
+
+- The command table is `internal/cli/table.go`; the tier of each command is `internal/cli/tiers.go`; the flags are in `internal/cli/flags.go`. Add a command by adding its row, its tier and its flags in the same change: a test fails for a command without a tier, a flag outside the dictionary, or an example that does not parse.
+- Use only the verbs the table has (a closed list of 26). A new top name needs the owner's yes.
+- Error codes are in `internal/out/codes.go`: one code, one meaning, one exit code.
+- The docs test fails when a Markdown file names a command that is not in the table, or names a synonym instead of the official word.
 
 ## Rules
 

@@ -1,0 +1,83 @@
+package cli
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/sgnd/zoyya/internal/out"
+)
+
+// Result is what a command that ran returns: Data for the envelope, Text for
+// a person.
+type Result struct {
+	Data any
+	Text string
+}
+
+type call struct {
+	leaf    Leaf
+	rest    []string
+	version string
+}
+
+type handler func(c call) (Result, *out.Error)
+
+// handlers are the commands that are built. Every other leaf answers
+// NOT_BUILT until its row lands.
+var handlers = map[Key]handler{
+	{Verb: "version"}: runVersion,
+	{Verb: "schema"}:  runSchema,
+}
+
+func notBuilt(c call) (Result, *out.Error) {
+	return Result{}, out.Errf(out.NotBuilt,
+		"this command is not built yet: run `zoyya schema` to see every command and its release",
+		"%s is not built yet", c.leaf.Command())
+}
+
+func runVersion(c call) (Result, *out.Error) {
+	return Result{Data: map[string]string{"version": c.version}, Text: "zoyya " + c.version + "\n"}, nil
+}
+
+type schemaConfirm struct {
+	Tier string `json:"tier"`
+	Flag string `json:"flag"`
+	When string `json:"when"`
+}
+
+type schemaCommand struct {
+	Command string          `json:"command"`
+	Noun    string          `json:"noun,omitempty"`
+	Area    string          `json:"area,omitempty"`
+	Verb    string          `json:"verb"`
+	Flags   []string        `json:"flags"`
+	Tier    string          `json:"tier"`
+	Admin   bool            `json:"admin"`
+	Release string          `json:"release"`
+	Confirm []schemaConfirm `json:"confirm"`
+}
+
+// runSchema prints every path with its noun, area, verb, flags, tier,
+// whether it needs admin, and its release. The confirm rows come from the
+// same table as the Safety line of help.
+func runSchema(call) (Result, *out.Error) {
+	cmds := make([]schemaCommand, 0, len(leaves))
+	var text strings.Builder
+	for _, l := range leaves {
+		tier, _ := TierOf(l.Key)
+		confirm := []schemaConfirm{}
+		for _, c := range ConfirmsOf(l.Key) {
+			confirm = append(confirm, schemaConfirm{c.Tier.String(), c.Flag, c.When})
+		}
+		flags := l.Flags
+		if flags == nil {
+			flags = []string{}
+		}
+		cmds = append(cmds, schemaCommand{
+			Command: l.Command(), Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
+			Flags: flags, Tier: tier.String(), Admin: AdminOf(l.Key), Release: l.Release, Confirm: confirm,
+		})
+		fmt.Fprintf(&text, "%-9s %-7s %s\n", tier, l.Release, l.Command())
+	}
+	return Result{Data: map[string]any{"global_flags": globalFlags, "commands": cmds}, Text: text.String()}, nil
+}
