@@ -16,6 +16,7 @@ Rules for AI coding agents working in this repository.
 | `internal/caller` | Who runs a command: a person, an AI agent or a script. A terminal alone never makes a person |
 | `internal/out` | The JSON envelope, the exit codes and the error code catalog |
 | `internal/` | Packages that are not public. A package with no platform code (the rule engine) never imports a platform package |
+| `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
 
 ## Commands
 
