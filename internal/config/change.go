@@ -1,0 +1,145 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/sgnd/zoyya/internal/rules"
+)
+
+// modes are the values of the mode, loosest first. mode lives in rules.toml.
+var modes = []rules.Mode{rules.ModeSilentAllow, rules.ModeSilentDeny, rules.ModeAsk, rules.ModeBlockAll}
+
+// ParseMode reads the text of a mode. The empty text is not a mode here: a
+// file without a mode runs silent-allow, but a change names one.
+func ParseMode(text string) (rules.Mode, bool) {
+	for _, m := range modes {
+		if string(m) == text {
+			return m, true
+		}
+	}
+	return "", false
+}
+
+// ModeLoosens reports whether a change of mode from old to next needs the
+// person: every change that is not a stricter mode, and block-all always,
+// because it cuts the network. A mode that stays is no change.
+func ModeLoosens(old, next rules.Mode) bool {
+	if modeStrictness(old) == modeStrictness(next) {
+		return false
+	}
+	return next == rules.ModeBlockAll || modeStrictness(next) < modeStrictness(old)
+}
+
+// FailAction says what the sensor does with a connection when zoyyad does
+// not answer, as the design states it for each mode: "closed" for
+// silent-deny and block-all, "open" for silent-allow and ask.
+func FailAction(m rules.Mode) string {
+	switch m {
+	case rules.ModeSilentDeny, rules.ModeBlockAll:
+		return "closed"
+	}
+	return "open"
+}
+
+// SettingChange is one `config set`, planned against one snapshot so that its
+// tier and its write are about the same state. A change is never changed.
+type SettingChange struct {
+	Key string
+	Old Value // the value in force
+	New Value
+	// Same: New is the value in force, so there is nothing to write.
+	Same bool
+	// Loosens: the change is not known to tighten, so it needs the person.
+	Loosens bool
+	// File is the file the change writes: rules.toml for the mode, else
+	// config.toml.
+	File string
+	// Base is the hash of that file in the snapshot the change was planned
+	// against; the write is refused when the file moved since.
+	Base string
+
+	settings Settings
+	rules    rules.Set
+}
+
+// PlanChange plans the change of key to the text a person typed. A list key
+// takes names separated by commas, and the empty text for an empty list. It
+// returns ErrInvalid for an unknown key or a value the key does not take, and
+// ErrManagedLocked for a key the managed policy sets.
+func PlanChange(snap *Snapshot, key, text string) (SettingChange, error) {
+	if key == "mode" {
+		return planMode(snap, text)
+	}
+	k, ok := keyInfo(key)
+	if !ok {
+		return SettingChange{}, fmt.Errorf("%w: %s: unknown key", ErrInvalid, key)
+	}
+	v := Value{Text: text}
+	if k.Kind == KindList {
+		v = Value{Text: "", List: splitList(text)}
+	}
+	next, err := snap.settings.With(key, v)
+	if err != nil {
+		return SettingChange{}, err
+	}
+	if snap.settings.Locked(key) {
+		return SettingChange{}, fmt.Errorf("%s: %w", key, ErrManagedLocked)
+	}
+	old, _ := snap.settings.Get(key)
+	nv, _ := next.Get(key)
+	fs, _ := snap.File(SettingsFile)
+	return SettingChange{
+		Key: key, Old: old, New: nv, Same: old.equal(nv), Loosens: loosens(key, old, nv),
+		File: SettingsFile, Base: fs.Hash, settings: next,
+	}, nil
+}
+
+func planMode(snap *Snapshot, text string) (SettingChange, error) {
+	m, ok := ParseMode(text)
+	if !ok {
+		return SettingChange{}, fmt.Errorf("%w: mode: must be one of silent-allow, silent-deny, ask, block-all", ErrInvalid)
+	}
+	old := snap.local.Mode
+	if old == "" {
+		old = rules.ModeSilentAllow
+	}
+	set := cloneSet(snap.local)
+	set.Mode = m
+	fs, _ := snap.File(RulesFile)
+	return SettingChange{
+		Key: "mode", Old: Value{Text: string(old)}, New: Value{Text: string(m)}, Same: old == m,
+		Loosens: ModeLoosens(old, m), File: RulesFile, Base: fs.Hash, rules: set,
+	}, nil
+}
+
+// splitList splits comma-separated names; the empty text is the empty list.
+func splitList(text string) []string {
+	list := []string{}
+	if strings.TrimSpace(text) == "" {
+		return list
+	}
+	for _, n := range strings.Split(text, ",") {
+		list = append(list, strings.TrimSpace(n))
+	}
+	return list
+}
+
+// ApplyChange writes a planned change and puts it in force. The caller has
+// checked the tier and written the audit row first. A change to the value in
+// force writes nothing. The write is refused with RULE_CHANGED when the file
+// moved since the change was planned.
+func (s *Store) ApplyChange(ctx context.Context, ch SettingChange) (*Snapshot, error) {
+	if ch.Same {
+		return s.Current(), nil
+	}
+	switch ch.File {
+	case RulesFile:
+		return s.WriteRules(ctx, ch.rules, ch.Base)
+	case SettingsFile:
+		return s.WriteSettings(ctx, ch.settings, ch.Base)
+	}
+	return nil, errors.New("a change that names no file")
+}
