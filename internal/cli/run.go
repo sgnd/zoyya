@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // Env is what Run needs from the process around it.
@@ -31,11 +32,11 @@ func (e Env) IsPerson() bool { return e.Caller != nil && e.Caller().IsPerson() }
 // it. Run uses the table's; a test can build its own.
 type router struct {
 	tree     *node
-	tierOf   func(Key) (Tier, bool)
-	handlers map[Key]handler
+	tierOf   func(tier.Key) (tier.Tier, bool)
+	handlers map[tier.Key]handler
 }
 
-var tableRouter = router{tree: root, tierOf: TierOf, handlers: handlers}
+var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers}
 
 // Run routes args to a command, prints its result and returns the exit code.
 func Run(args []string, env Env) int { return tableRouter.run(args, env) }
@@ -65,14 +66,14 @@ func (r router) run(args []string, env Env) int {
 		s.leaf = st.leaf
 	}
 	leaf := *s.leaf
-	tier, ok := r.tierOf(leaf.Key)
+	t, ok := r.tierOf(leaf.Key)
 	if !ok {
 		return o.emit(leaf.Command(), Result{}, noTier(leaf))
 	}
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
 		h = notBuilt
-	} else if tier != TierRead {
+	} else if t != tier.TierRead {
 		// Nothing enforces a tier above read yet (a person's yes, a caller
 		// that is not an agent). Until it does, a command above read tier does
 		// not run, so a handler added without that check cannot be reached.

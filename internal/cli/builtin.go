@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // Result is what a command that ran returns: Data for the envelope, Text for
@@ -24,7 +25,7 @@ type handler func(c call) (Result, *out.Error)
 
 // handlers are the commands that are built. Every other leaf answers
 // NOT_BUILT until its row lands.
-var handlers = map[Key]handler{
+var handlers = map[tier.Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
 }
@@ -64,9 +65,9 @@ func runSchema(call) (Result, *out.Error) {
 	cmds := make([]schemaCommand, 0, len(leaves))
 	var text strings.Builder
 	for _, l := range leaves {
-		tier, _ := TierOf(l.Key)
+		t, _ := tier.TierOf(l.Key)
 		confirm := []schemaConfirm{}
-		for _, c := range ConfirmsOf(l.Key) {
+		for _, c := range tier.ConfirmsOf(l.Key) {
 			confirm = append(confirm, schemaConfirm{c.Tier.String(), c.Flag, c.When})
 		}
 		flags := l.Flags
@@ -75,9 +76,9 @@ func runSchema(call) (Result, *out.Error) {
 		}
 		cmds = append(cmds, schemaCommand{
 			Command: l.Command(), Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
-			Flags: flags, Tier: tier.String(), Admin: AdminOf(l.Key), Release: l.Release, Confirm: confirm,
+			Flags: flags, Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,
 		})
-		fmt.Fprintf(&text, "%-9s %-7s %s\n", tier, l.Release, l.Command())
+		fmt.Fprintf(&text, "%-9s %-7s %s\n", t, l.Release, l.Command())
 	}
 	return Result{Data: map[string]any{"global_flags": globalFlags, "commands": cmds}, Text: text.String()}, nil
 }

@@ -3,26 +3,20 @@
 // types to the code behind them.
 //
 // The table is data. A command is added by adding a row here and a tier in
-// tiers.go; a test fails when either is missing.
+// internal/tier; a test fails when either is missing.
 package cli
 
 import (
 	"slices"
 	"strings"
-)
 
-// Key is what protections are keyed by: the noun, the area inside it when
-// there is one, and the verb. It never holds the full path.
-type Key struct {
-	Scope string // the noun; empty for a built-in
-	Area  string // the area inside a noun, empty if none
-	Verb  string
-}
+	"github.com/sgnd/zoyya/internal/tier"
+)
 
 // Leaf is one command a caller can run.
 type Leaf struct {
 	Path     []string // the words as typed, before NAME and flags
-	Key      Key
+	Key      tier.Key
 	Release  string   // the release that first carries it
 	Args     string   // the words after the path in the usage line
 	Short    string   // one imperative phrase; person-only commands end with (person only)
@@ -270,7 +264,7 @@ func buildLeaves() []Leaf {
 		if key.Verb == "list" {
 			flags = append(flags, "limit")
 		}
-		if tier, ok := tierTable[key]; ok && tier != TierRead && key.Verb != "shell" {
+		if t, ok := tier.TierOf(key); ok && t != tier.TierRead && key.Verb != "shell" {
 			flags = append(flags, "dry-run")
 		}
 		ls = append(ls, Leaf{
@@ -283,9 +277,9 @@ func buildLeaves() []Leaf {
 
 // keyOf is the key of a path: the first word is the noun, the last the verb,
 // and a word between them the area. A built-in has only a verb.
-func keyOf(path []string) Key {
+func keyOf(path []string) tier.Key {
 	n := len(path)
-	k := Key{Verb: path[n-1]}
+	k := tier.Key{Verb: path[n-1]}
 	if n >= 2 {
 		k.Scope = path[0]
 	}

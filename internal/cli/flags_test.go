@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // Every flag a command has is in the dictionary: one name, one meaning, one type.
@@ -98,16 +100,16 @@ func TestThereIsNoJSONOrQuietFlag(t *testing.T) {
 // no command that only looks has it.
 func TestDerivedFlags(t *testing.T) {
 	for _, l := range Leaves() {
-		tier, _ := TierOf(l.Key)
+		got, _ := tier.TierOf(l.Key)
 		if l.Key.Verb == "list" && !l.HasFlag("limit") {
 			t.Errorf("%q is a list and has no --limit", l.Command())
 		}
 		if l.Key.Verb != "list" && l.HasFlag("limit") {
 			t.Errorf("%q has --limit and is not a list", l.Command())
 		}
-		changes := tier != TierRead && l.Key.Verb != "shell"
+		changes := got != tier.TierRead && l.Key.Verb != "shell"
 		if changes != l.HasFlag("dry-run") {
-			t.Errorf("%q: tier %v, has --dry-run = %v", l.Command(), tier, l.HasFlag("dry-run"))
+			t.Errorf("%q: tier %v, has --dry-run = %v", l.Command(), got, l.HasFlag("dry-run"))
 		}
 	}
 }

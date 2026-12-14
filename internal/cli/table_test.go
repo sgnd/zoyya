@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // The top level is a closed list of 18 names. A new top name needs the owner's yes.
@@ -91,7 +93,7 @@ func TestEveryVerbIsInTheClosedVocabulary(t *testing.T) {
 func TestKeyIsNounAreaVerb(t *testing.T) {
 	for _, l := range Leaves() {
 		n := len(l.Path)
-		want := Key{Verb: l.Path[n-1]}
+		want := tier.Key{Verb: l.Path[n-1]}
 		if n >= 2 {
 			want.Scope = l.Path[0]
 		}
@@ -155,12 +157,12 @@ func leafByCommand(path string) (Leaf, bool) {
 func TestShortFollowsTheHelpRules(t *testing.T) {
 	for _, l := range Leaves() {
 		checkShort(t, l.Command(), l.Short, len(l.Path) == 1)
-		tier, _ := TierOf(l.Key)
-		if tier == TierPerson && !strings.HasSuffix(l.Short, "(person only)") {
+		got, _ := tier.TierOf(l.Key)
+		if got == tier.TierPerson && !strings.HasSuffix(l.Short, "(person only)") {
 			t.Errorf("%q is person-only, so its Short must end with (person only): %q", l.Command(), l.Short)
 		}
-		if tier != TierPerson && strings.Contains(l.Short, "person only") {
-			t.Errorf("%q says person only but its tier is %v", l.Command(), tier)
+		if got != tier.TierPerson && strings.Contains(l.Short, "person only") {
+			t.Errorf("%q says person only but its tier is %v", l.Command(), got)
 		}
 	}
 	for path, s := range groupShort {
@@ -336,6 +338,117 @@ func TestReleasesAreKnownVersions(t *testing.T) {
 		case "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "v0.6.0":
 		default:
 			t.Errorf("%q has release %q", l.Command(), l.Release)
+		}
+	}
+}
+
+// A leaf without a tier would run with no protection at all, so this test
+// makes adding a command and adding its tier one change.
+func TestEveryLeafHasATier(t *testing.T) {
+	for _, l := range Leaves() {
+		if _, ok := tier.TierOf(l.Key); !ok {
+			t.Errorf("%q has no tier row for key %+v", l.Command(), l.Key)
+		}
+	}
+}
+
+// A tier row that no leaf uses is a command that was removed or renamed
+// without its row.
+func TestEveryTierRowHasALeaf(t *testing.T) {
+	used := map[tier.Key]bool{}
+	for _, l := range Leaves() {
+		used[l.Key] = true
+	}
+	for _, k := range tier.Keys() {
+		if !used[k] {
+			t.Errorf("tier row %+v matches no leaf", k)
+		}
+	}
+}
+
+func tierOf(t *testing.T, l Leaf) tier.Tier {
+	t.Helper()
+	got, ok := tier.TierOf(l.Key)
+	if !ok {
+		t.Fatalf("%q has no tier", l.Command())
+	}
+	return got
+}
+
+// The verbs that only look are read tier, and nothing else is: an agent may
+// run a read command without asking anyone.
+func TestReadTierIsExactlyTheLookingVerbs(t *testing.T) {
+	looking := []string{"list", "show", "get", "status", "doctor", "version", "schema", "check", "read", "export"}
+	for _, l := range Leaves() {
+		got := tierOf(t, l)
+		if slices.Contains(looking, l.Key.Verb) && got != tier.TierRead {
+			t.Errorf("%q only looks but is %v tier", l.Command(), got)
+		}
+		if !slices.Contains(looking, l.Key.Verb) && got == tier.TierRead {
+			t.Errorf("%q writes but is read tier", l.Command())
+		}
+	}
+}
+
+// The agent never switches off the audit: there is no setting and no command for it.
+func TestTheAuditCannotBeSwitchedOff(t *testing.T) {
+	for _, l := range Leaves() {
+		if l.Key.Scope == "audit" && slices.Contains([]string{"set", "remove", "edit", "stop", "uninstall"}, l.Key.Verb) {
+			t.Errorf("%q could switch the audit off", l.Command())
+		}
+	}
+}
+
+func personWhen(path string) string {
+	l, _ := leafByCommand(path)
+	var when []string
+	for _, c := range tier.ConfirmsOf(l.Key) {
+		if c.Tier == tier.TierPerson {
+			when = append(when, c.When)
+		}
+	}
+	return strings.Join(when, " ")
+}
+
+// A person row that covers one flag names that flag, so the table says which
+// use of the command a person has to run.
+func TestPersonRowsNameTheFlagTheyCover(t *testing.T) {
+	cover := map[string][]string{
+		"rule group edit":      {"--rm-profile"},
+		"profile edit":         {"--add-group", "--rm-group"},
+		"profile network edit": {"--profile"},
+	}
+	for path, flags := range cover {
+		l, _ := leafByCommand(path)
+		all := personWhen(path)
+		for _, f := range flags {
+			if !strings.Contains(all, f) {
+				t.Errorf("%q has no person row that covers %s: %q", path, f, all)
+			}
+			if !l.HasFlag(strings.TrimPrefix(f, "--")) {
+				t.Errorf("%q: the person row names %s, which the command does not have", path, f)
+			}
+		}
+	}
+}
+
+// The person row of config set covers every key that loosens, and the one of
+// rule edit every edit that narrows a deny rule.
+func TestPersonRowsCoverTheKeysAndEditsThatLoosen(t *testing.T) {
+	for _, w := range []string{"silent-allow", "profile", "allow-*", "agent-read", "block-all"} {
+		if got := personWhen("config set"); !strings.Contains(got, w) {
+			t.Errorf("the config set person row lacks %q: %q", w, got)
+		}
+	}
+	for _, w := range []string{"--host", "--program", "--expires", "--priority", "switched off", "becomes an allow"} {
+		if got := personWhen("rule edit"); !strings.Contains(got, w) {
+			t.Errorf("the rule edit person row lacks %q: %q", w, got)
+		}
+	}
+	l, _ := leafByCommand("rule edit")
+	for _, f := range []string{"host", "program", "expires", "priority", "off"} {
+		if !l.HasFlag(f) {
+			t.Errorf("rule edit has no --%s", f)
 		}
 	}
 }
