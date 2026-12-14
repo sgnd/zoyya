@@ -14,7 +14,7 @@ zoyya shows which program talks to which host, and lets you allow, deny or ask f
 
 ## Commands
 
-A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya VERB`. The command table has 66 commands under 18 top names. Only `zoyya version` and `zoyya schema` run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `zoyya schema` lists every command with its flags, safety tier, admin need and release.
+A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya VERB`. The command table has 66 commands under 18 top names. Only `zoyya version`, `zoyya schema`, `zoyya status`, `zoyya doctor`, `zoyya config show`, `zoyya config get` and `zoyya config set` run today; the last five talk to `zoyyad` over its local socket and answer `SERVICE_UNREACHABLE` (exit 4) when it does not answer. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `zoyya schema` lists every command with its flags, safety tier, admin need and release.
 
 | Group | Names |
 |---|---|

@@ -13,7 +13,7 @@ Rules for AI coding agents working in this repository.
 |---|---|
 | `cmd/zoyya` | The command line entry point |
 | `cmd/zoyyad` | The daemon entry point: service wiring only |
-| `internal/cli` | The command table, flags, help, word resolution and the built-in `version` and `schema` |
+| `internal/cli` | The command table, flags, help, word resolution, the built-in `version` and `schema`, and the commands that ask the daemon over the socket (`status`, `doctor`, `config show`, `config get`, `config set`) |
 | `internal/tier` | The tier of each command and the cases that need more, keyed by noun, area and verb. It imports no `internal/cli` and no platform package, so the daemon can use it |
 | `internal/caller` | Who runs a command: a person, an AI agent or a script. A terminal alone never makes a person |
 | `internal/out` | The JSON envelope, the exit codes and the error code catalog |
@@ -21,7 +21,7 @@ Rules for AI coding agents working in this repository.
 | `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
 | `internal/config` | The config store of the daemon: `rules.toml` and `config.toml`, the trust check (owner, mode, no link, size), the atomic write, reload into whole generations, last good copies, hand edits that loosen held until `zoyya import`, and the seam of the managed tier. Platform code only in build-tagged files; other systems answer `PLATFORM_UNSUPPORTED` |
 | `internal/store` | The SQLite log of the daemon (`modernc.org/sqlite`, pure Go, no cgo): connections, waiting questions and the audit. The audit is append-only with a hash chain that `Check` walks; a change is recorded before it is applied and refused when it cannot be recorded. Files `0600` in a `0700` folder; connection rows go through a bounded queue that drops and counts, audit rows are never dropped; retention never prunes the audit under one year or for size |
-| `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. Identity comes from the kernel, never from a request; a handler above read tier cannot be registered until the person check exists |
+| `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. Identity comes from the kernel, never from a request; a handler above read tier is a change command with an evaluator, and a call that loosens needs the person check |
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
 | `internal/daemon/transport` | The local socket and the peer's identity from the kernel, per system (build tags). Other systems answer `PLATFORM_UNSUPPORTED` |
 

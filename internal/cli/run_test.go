@@ -55,7 +55,8 @@ func decode(t *testing.T, s string) envelope {
 // Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
 // with the envelope of the command the caller typed.
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
-	built := map[string]bool{"version": true, "schema": true}
+	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
+		"config show": true, "config get": true, "config set": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -84,8 +85,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 64 {
-		t.Fatalf("%d unbuilt leaves ran, want 64", n)
+	if n != 59 {
+		t.Fatalf("%d unbuilt leaves ran, want 59", n)
 	}
 }
 
@@ -413,7 +414,7 @@ func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
 	}
 	r = run(t, false)
 	e := decode(t, r.stdout)
-	if e.Command != "status" || e.Error == nil || e.Error.Code != "NOT_BUILT" {
+	if e.Command != "status" || e.Error == nil || e.Error.Code != "SERVICE_UNREACHABLE" {
 		t.Errorf("piped: %+v %+v", r, e)
 	}
 	e = decode(t, run(t, true, "-o", "json").stdout)
@@ -488,14 +489,54 @@ func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
 	}
 }
 
-// Every command that is built is read tier, until the tier is enforced.
-func TestEveryHandlerIsReadTier(t *testing.T) {
+// Every command that is built is read tier, or a change that only asks the
+// daemon, which checks the tier of each call itself.
+func TestEveryHandlerIsReadTierOrCheckedByTheDaemon(t *testing.T) {
 	if len(handlers) == 0 {
 		t.Fatal("no handlers")
 	}
 	for k := range handlers {
-		if got, ok := tier.TierOf(k); !ok || got != tier.TierRead {
-			t.Errorf("handler %+v has tier %v (row %v), want read", k, got, ok)
+		got, ok := tier.TierOf(k)
+		switch {
+		case !ok:
+			t.Errorf("handler %+v has no tier row", k)
+		case got == tier.TierRead:
+			if daemonChecks[k] {
+				t.Errorf("%+v is read tier and listed as checked by the daemon", k)
+			}
+		case !daemonChecks[k] || got != tier.TierChange:
+			t.Errorf("handler %+v has tier %v and the daemon does not check it", k, got)
+		}
+	}
+	for k := range daemonChecks {
+		if _, ok := handlers[k]; !ok {
+			t.Errorf("%+v is checked by the daemon and has no handler", k)
+		}
+	}
+}
+
+// A command the daemon checks is sent to it with nothing held back by the
+// command line, but a handler above read tier that the daemon does not
+// check still does not run.
+func TestDaemonCheckedCommandsRunAndOthersAboveReadDoNot(t *testing.T) {
+	fake := tier.Key{Verb: "fake"}
+	for _, checked := range []bool{true, false} {
+		ran := 0
+		rt := router{
+			tree:   buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
+			tierOf: func(tier.Key) (tier.Tier, bool) { return tier.TierChange, true },
+			handlers: map[tier.Key]handler{fake: func(call) (Result, *out.Error) {
+				ran++
+				return Result{Text: "ran\n"}, nil
+			}},
+		}
+		if checked {
+			rt.daemonChecks = map[tier.Key]bool{fake: true}
+		}
+		var stdout, stderr bytes.Buffer
+		code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, StdoutIsTerminal: true})
+		if checked && (code != 0 || ran != 1) || !checked && (code != out.ExitError || ran != 0) {
+			t.Errorf("checked %v: exit %d, ran %d", checked, code, ran)
 		}
 	}
 }
