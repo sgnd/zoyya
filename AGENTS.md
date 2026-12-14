@@ -19,6 +19,7 @@ Rules for AI coding agents working in this repository.
 | `internal/out` | The JSON envelope, the exit codes and the error code catalog |
 | `internal/` | Packages that are not public. A package with no platform code (the rule engine) never imports a platform package |
 | `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
+| `internal/config` | The config store of the daemon: `rules.toml` and `config.toml`, the trust check (owner, mode, no link, size), the atomic write, reload into whole generations, last good copies, hand edits that loosen held until `zoyya import`, and the seam of the managed tier. Platform code only in build-tagged files; other systems answer `PLATFORM_UNSUPPORTED` |
 | `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. Identity comes from the kernel, never from a request; a handler above read tier cannot be registered until the person check exists |
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
 | `internal/daemon/transport` | The local socket and the peer's identity from the kernel, per system (build tags). Other systems answer `PLATFORM_UNSUPPORTED` |

@@ -1,0 +1,48 @@
+// Package config is the config store of zoyyad: rules.toml and config.toml in
+// the config folder, the last good copy of each in the state folder, and the
+// snapshot the daemon enforces.
+//
+// # Trust
+//
+// A file is read only when the file and every folder above it, up to the top
+// of the file system, are owned by root (or by Options.Owner) and cannot be
+// written by group or others, and when nothing in the path is a symbolic link.
+// The only folder above it that others may write is one owned by root with the
+// sticky bit (such as /tmp): there only the owner of an entry can rename or
+// remove it. The links of the system above the config folder (/etc to
+// /private/etc on macOS) are resolved once, when the store is made. The file is
+// opened through os.Root, never followed, and checked on the open handle. A
+// file larger than its limit, not UTF-8, or of a newer format is not read.
+//
+// # Writing
+//
+// The daemon is the only writer. A write goes to a new file with a random name
+// in the same folder, is flushed, renamed over the old file, and the folder is
+// flushed. A failure at any step leaves the old file or the new one, never part
+// of one.
+//
+// # Reload and hand edits
+//
+// Reload reads a file again when its size, time or identity changed and its
+// content hash differs. A new snapshot, with the next generation number, is
+// swapped in whole: a reader sees one generation or the next, never a mix.
+//
+// A file the daemon did not write is a hand edit. An invalid one changes
+// nothing: the daemon keeps the set it has, or at start the last good copy,
+// and the snapshot names the fault. A valid one is split: the parts that
+// tighten apply at once, the parts that loosen are held until a person runs
+// `zoyya import`, so a program that can write the file cannot loosen the rules
+// past the person check.
+//
+// # Managed tier
+//
+// A ManagedSource gives the managed rules and the settings it locks. Nothing
+// implements it until the managed tier is built. Managed rules are never
+// written here, and a locked setting cannot be changed by a local write.
+//
+// # Format
+//
+// A file of format 1 has no format key. A file that names a newer format is
+// refused, never guessed at; one that names an older format runs through the
+// migration steps.
+package config
