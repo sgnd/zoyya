@@ -73,6 +73,23 @@ func walk(dir, strict string, owner uint32) error {
 	}
 }
 
+// TrustFolder checks dir and every folder above it the way the store checks
+// its own folders: no link, owned by root or owner, not writable by others
+// (above dir, a root folder with the sticky bit may be). It returns dir with
+// the links of the folders above it resolved. A missing folder gives an error
+// that matches fs.ErrNotExist. Other packages that keep files as root, such
+// as the log, use it so there is one trust walk.
+func TrustFolder(dir string, owner uint32) (string, error) {
+	if err := supported(); err != nil {
+		return "", err
+	}
+	d, err := resolveDir(dir)
+	if err != nil {
+		return "", err
+	}
+	return d, walk(d, d, owner)
+}
+
 // within reports whether p is strict or below it.
 func within(p, strict string) bool {
 	rel, err := filepath.Rel(strict, p)
