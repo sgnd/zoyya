@@ -1,0 +1,356 @@
+// Package daemon is the core of zoyyad: it serves the local socket, reads
+// who calls, checks the tier of each command and runs its handler.
+//
+// The daemon enforces every tier; a client's own check is a convenience.
+// Identity comes from the kernel (internal/daemon/transport), never from a
+// message. A caller may mark itself an agent; it can never say it is a
+// person or an admin.
+//
+// This first slice runs read-tier commands only. A handler above read tier
+// cannot be registered until the person check exists, the same rule the
+// command line follows.
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/tier"
+)
+
+// Config is what the server needs from around it.
+type Config struct {
+	Version string
+	// AgentOf names the AI agent among the processes above pid, or "". nil:
+	// no look at the process tree runs, and every caller counts as an agent,
+	// because the mark only ever tightens.
+	AgentOf func(pid int32) string
+	// Person is the person check of the person tier. nil: there is none, and
+	// every person-tier request gets NEEDS_PERSON.
+	Person PersonCheck
+	// PeerOf reads the caller's identity from the kernel. nil means
+	// transport.PeerOf. A connection whose identity cannot be read is closed.
+	PeerOf func(net.Conn) (transport.Peer, error)
+	Limits Limits
+}
+
+// Limits bound the work callers can cause. A zero field takes the default
+// named beside it; a negative one is refused by New.
+type Limits struct {
+	MaxConns           int           // open connections in all: 64
+	MaxConnsPerAccount int           // open connections of one account: 8
+	RequestTimeout     time.Duration // to send the request after connecting: 10s
+	HandlerTimeout     time.Duration // for the handler to answer: 10s
+	WriteTimeout       time.Duration // to take the answer: 10s
+	ShutdownGrace      time.Duration // for requests in flight at shutdown: 5s
+	RatePerSecond      float64       // requests of one account per second: 20
+	RateBurst          int           // requests of one account at once: 40
+}
+
+func (l Limits) withDefaults() (Limits, error) {
+	if l.MaxConns < 0 || l.MaxConnsPerAccount < 0 || l.RequestTimeout < 0 || l.HandlerTimeout < 0 ||
+		l.WriteTimeout < 0 || l.ShutdownGrace < 0 || l.RatePerSecond < 0 || l.RateBurst < 0 {
+		return Limits{}, errors.New("a limit is negative")
+	}
+	def := func(v *int, d int) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	defDur := func(v *time.Duration, d time.Duration) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&l.MaxConns, 64)
+	def(&l.MaxConnsPerAccount, 8)
+	def(&l.RateBurst, 40)
+	defDur(&l.RequestTimeout, 10*time.Second)
+	defDur(&l.HandlerTimeout, 10*time.Second)
+	defDur(&l.WriteTimeout, 10*time.Second)
+	defDur(&l.ShutdownGrace, 5*time.Second)
+	if l.RatePerSecond == 0 {
+		l.RatePerSecond = 20
+	}
+	return l, nil
+}
+
+// Listener is where the server takes connections from.
+type Listener interface {
+	Accept() (net.Conn, error)
+	Close() error
+}
+
+// Server answers requests on the local socket.
+type Server struct {
+	cfg     Config
+	lim     Limits
+	serving atomic.Bool
+
+	mu       sync.Mutex
+	handlers map[tier.Key]Handler
+	conns    int
+	perUID   map[uint32]int
+	buckets  map[uint32]*bucket
+}
+
+// New makes a server with the built-in handlers registered.
+func New(cfg Config) (*Server, error) {
+	lim, err := cfg.Limits.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.PeerOf == nil {
+		cfg.PeerOf = transport.PeerOf
+	}
+	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{},
+		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{}}
+	if err := s.Handle("status", s.status); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// past is a deadline that has passed: it ends a blocked read at once.
+var past = time.Unix(1, 0)
+
+// Serve takes connections from ln until ctx ends, then closes ln, gives the
+// requests in flight ShutdownGrace to finish, cancels the rest and returns
+// when every connection is closed. It returns nil after a shutdown through
+// ctx, or the error that stopped Accept.
+func (s *Server) Serve(ctx context.Context, ln Listener) error {
+	if !s.serving.CompareAndSwap(false, true) {
+		return errors.New("the server is already serving")
+	}
+	// Handlers outlive ctx by the grace period, then end with hctx.
+	hctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
+	defer stop()
+
+	var wg sync.WaitGroup
+	var acceptErr error
+	backoff := time.Duration(0)
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			if errors.Is(err, net.ErrClosed) {
+				acceptErr = fmt.Errorf("accepting a connection: %w", err)
+				break
+			}
+			// Out of file descriptors and the like: wait, then try again.
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+			if !sleep(ctx, backoff) {
+				break
+			}
+			continue
+		}
+		backoff = 0
+		peer, err := s.cfg.PeerOf(conn)
+		if err != nil {
+			_ = conn.Close()
+			continue
+		}
+		if !s.admit(peer.UID) {
+			s.refuseBusy(conn)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer s.release(peer.UID)
+			s.serveConn(hctx, conn, peer)
+		}()
+	}
+	_ = ln.Close()
+
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	grace := time.NewTimer(s.lim.ShutdownGrace)
+	defer grace.Stop()
+	select {
+	case <-done:
+	case <-grace.C:
+		cancel()
+		<-done
+	}
+	return acceptErr
+}
+
+// sleep waits d, or less when ctx ends first; it reports whether ctx is
+// still live.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// serveConn reads one request, answers it and closes the connection.
+func (s *Server) serveConn(ctx context.Context, conn net.Conn, peer transport.Peer) {
+	defer conn.Close()
+	// At the end of the grace period a read that still waits ends at once.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(past) })
+	defer stop()
+
+	start := time.Now()
+	_ = conn.SetReadDeadline(start.Add(s.lim.RequestTimeout))
+	req, err := api.ReadRequest(conn)
+	if err != nil {
+		var oe *out.Error
+		switch {
+		case errors.As(err, &oe):
+		case ctx.Err() != nil:
+			oe = stopping()
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			oe = out.Errf(out.ServiceTimeout, "send the whole request at once, then run it again",
+				"no request arrived within %s", s.lim.RequestTimeout)
+		default:
+			return // the caller is gone
+		}
+		s.reply(conn, api.Request{}, "", nil, oe, start)
+		return
+	}
+	command, data, oe := s.dispatch(ctx, peer, req)
+	s.reply(conn, req, command, data, oe, start)
+}
+
+// dispatch checks a request and runs its handler. command is the command the
+// answer names: empty when the request names no command of zoyyad.
+func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Request) (command string, data any, oe *out.Error) {
+	if !s.allow(peer.UID, time.Now()) {
+		return "", nil, out.Errf(out.ServiceDenied, "wait a few seconds, then run it again",
+			"too many requests from this account")
+	}
+	k, ok := tier.KeyOf(req.Command)
+	if !ok {
+		// The api package let only lower-case words through, so echoing is safe.
+		return "", nil, out.Usage("%q is not a command of zoyyad", req.Command)
+	}
+	t, _ := tier.TierOf(k)
+	id := s.identify(peer, req.Caller)
+	if oe := s.authorise(ctx, k, t, id, req); oe != nil {
+		return req.Command, nil, oe
+	}
+	h := s.handler(k)
+	if h == nil {
+		return req.Command, nil, out.Errf(out.NotBuilt, "",
+			"%s is not built into zoyyad yet", req.Command)
+	}
+	hctx, cancel := context.WithTimeout(ctx, s.lim.HandlerTimeout)
+	defer cancel()
+	data, oe = s.run(hctx, h, Call{Identity: id, Request: req})
+	return req.Command, data, oe
+}
+
+// run calls h. A panic in a handler fails that request, not the daemon.
+func (s *Server) run(ctx context.Context, h Handler, c Call) (data any, oe *out.Error) {
+	defer func() {
+		if r := recover(); r != nil {
+			data, oe = nil, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`",
+				"zoyyad failed this request")
+		}
+	}()
+	data, oe = h(ctx, c)
+	if oe == nil && ctx.Err() != nil {
+		data, oe = nil, ctxError(ctx)
+	}
+	return data, oe
+}
+
+func ctxError(ctx context.Context) *out.Error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return out.Errf(out.ServiceTimeout, "", "zoyyad did not answer in time")
+	}
+	return stopping()
+}
+
+func stopping() *out.Error {
+	return out.Errf(out.Cancelled, "run it again when zoyyad is back", "zoyyad is stopping")
+}
+
+func (s *Server) reply(conn net.Conn, req api.Request, command string, data any, oe *out.Error, start time.Time) {
+	resp := api.Response{ID: req.ID, Envelope: out.Envelope{
+		OK:      oe == nil,
+		Command: command,
+		Error:   oe,
+		Meta:    out.Meta{Version: s.cfg.Version, DurationMS: time.Since(start).Milliseconds()},
+	}}
+	if oe == nil {
+		resp.Data = data
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(s.lim.WriteTimeout))
+	_ = api.WriteResponse(conn, resp) // a caller that left gets nothing
+}
+
+// refuseBusy answers a connection over the limits and closes it, without
+// reading its request and without waiting long on it.
+func (s *Server) refuseBusy(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	_ = api.WriteResponse(conn, api.Response{Envelope: out.Envelope{
+		Error: out.Errf(out.ServiceDenied, "wait a few seconds, then run it again",
+			"zoyyad has too many open connections"),
+		Meta: out.Meta{Version: s.cfg.Version},
+	}})
+}
+
+func (s *Server) admit(uid uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns >= s.lim.MaxConns || s.perUID[uid] >= s.lim.MaxConnsPerAccount {
+		return false
+	}
+	s.conns++
+	s.perUID[uid]++
+	return true
+}
+
+func (s *Server) release(uid uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conns--
+	if s.perUID[uid]--; s.perUID[uid] <= 0 {
+		delete(s.perUID, uid)
+	}
+}
+
+// bucket is a token bucket of one account's requests.
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// allow takes one request from uid's bucket, or says it is empty.
+func (s *Server) allow(uid uint32, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.buckets[uid]
+	if b == nil {
+		b = &bucket{tokens: float64(s.lim.RateBurst), last: now}
+		s.buckets[uid] = b
+	}
+	b.tokens = min(float64(s.lim.RateBurst), b.tokens+now.Sub(b.last).Seconds()*s.lim.RatePerSecond)
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
