@@ -11,7 +11,7 @@ const (
 	// Exit 1: a local failure.
 	Cancelled   Code = "CANCELLED"
 	NotBuilt    Code = "NOT_BUILT"    // the command is in the table and has no code behind it yet
-	TierMissing Code = "TIER_MISSING" // a command without a tier row does not run
+	TierMissing Code = "TIER_MISSING" // no tier check can run: no tier row, or above read tier with nothing that enforces the tier yet
 
 	// Exit 2: usage, invalid, unsupported.
 	CodeUsage               Code = "USAGE"

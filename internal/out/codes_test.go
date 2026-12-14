@@ -28,7 +28,7 @@ var writtenSet = map[string]int{
 // extraCodes are the codes the skeleton adds to the written set.
 var extraCodes = map[string]int{
 	"NOT_BUILT":    1, // the command is in the table and has no code behind it yet
-	"TIER_MISSING": 1, // a command without a tier row does not run
+	"TIER_MISSING": 1, // no tier check can run: no tier row, or above read tier with nothing that enforces the tier yet
 }
 
 func TestCatalogIsTheWrittenCodeSet(t *testing.T) {

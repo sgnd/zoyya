@@ -456,3 +456,44 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 		ran = 0
 	}
 }
+
+// Nothing enforces a tier above read yet. A handler added for a command above
+// read tier is not reached: the router refuses the command first.
+func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
+	fake := Key{Verb: "fake"}
+	for _, tier := range []Tier{TierChange, TierProtected, TierDangerous, TierSafety, TierPerson} {
+		ran := 0
+		rt := router{
+			tree:   buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
+			tierOf: func(Key) (Tier, bool) { return tier, true },
+			handlers: map[Key]handler{fake: func(call) (Result, *out.Error) {
+				ran++
+				return Result{Text: "ran\n"}, nil
+			}},
+		}
+		for _, terminal := range []bool{false, true} {
+			var stdout, stderr bytes.Buffer
+			code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", Terminal: terminal})
+			if code != out.ExitError || ran != 0 {
+				t.Fatalf("tier %v terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", tier, terminal, code, ran, out.ExitError)
+			}
+			if !terminal {
+				if e := decode(t, stdout.String()); e.OK || e.Error == nil || e.Error.Code != "TIER_MISSING" || e.Command != "fake" {
+					t.Errorf("tier %v: envelope = %+v", tier, e)
+				}
+			}
+		}
+	}
+}
+
+// Every command that is built is read tier, until the tier is enforced.
+func TestEveryHandlerIsReadTier(t *testing.T) {
+	if len(handlers) == 0 {
+		t.Fatal("no handlers")
+	}
+	for k := range handlers {
+		if tier, ok := TierOf(k); !ok || tier != TierRead {
+			t.Errorf("handler %+v has tier %v (row %v), want read", k, tier, ok)
+		}
+	}
+}

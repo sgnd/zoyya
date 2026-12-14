@@ -56,15 +56,18 @@ func (r router) run(args []string, env Env) int {
 		s.leaf = st.leaf
 	}
 	leaf := *s.leaf
-	// Only that a tier exists is checked here. Enforcing a tier (asking for a
-	// person's yes above change tier) lands with the first handler that is
-	// not read tier; until then every such leaf answers NOT_BUILT.
-	if _, ok := r.tierOf(leaf.Key); !ok {
+	tier, ok := r.tierOf(leaf.Key)
+	if !ok {
 		return o.emit(leaf.Command(), Result{}, noTier(leaf))
 	}
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
 		h = notBuilt
+	} else if tier != TierRead {
+		// Nothing enforces a tier above read yet (a person's yes, a caller
+		// that is not an agent). Until it does, a command above read tier does
+		// not run, so a handler added without that check cannot be reached.
+		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
 	res, herr := h(call{leaf: leaf, rest: s.rest, version: env.Version})
 	return o.emit(leaf.Command(), res, herr)
@@ -73,6 +76,14 @@ func (r router) run(args []string, env Env) int {
 // commandOf is the table's words that were reached, also on an error, so the
 // output names the command without repeating what was typed.
 func commandOf(s scanned) string { return strings.Join(s.words, " ") }
+
+// notEnforced stops a leaf above read tier that has a handler: the tier is
+// not enforced yet, so the handler must not run.
+func notEnforced(l Leaf) *out.Error {
+	return out.Errf(out.TierMissing,
+		"this is a bug in zoyya: no check of the safety tier runs yet; report it, no flag lifts this stop",
+		"%s is above read tier and has no tier check, so it does not run", l.Command())
+}
 
 // noTier stops a leaf that has no tier row: without one zoyya cannot tell
 // what an agent may do with it, so it does not run.
