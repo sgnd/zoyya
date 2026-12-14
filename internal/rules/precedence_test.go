@@ -162,6 +162,35 @@ func TestPrecedenceOrderOfCriteria(t *testing.T) {
 	}
 }
 
+// The finer steps inside a criterion rank as high as the criterion: a rule
+// that is better at the via step or at the width of its range beats a rule
+// that is better at every later step. Swapping any of them fails a row.
+func TestPrecedenceFinerStepsBeforeLaterCriteria(t *testing.T) {
+	weakTail := "\nowner = \"me\"\ndirection = \"out\"\naction = \"deny\""
+	laterAll := "\nport = 443\nprotocol = \"tcp\"\nowner = \"me\"\ndirection = \"out\"\naction = \"deny\""
+	cases := []struct {
+		name         string
+		weak, strong string
+	}{
+		{"via over owner, direction and action", "program = \"/bin/zsh\"\nchildren = true" + weakTail, "program = \"/bin/zsh\"\nvia = \"/usr/bin/curl\"\naction = \"ask\""},
+		{"a named program over a via pair of a group", "group = \"system\"\nvia = \"/usr/bin/curl\"" + weakTail, "program = \"/bin/zsh\"\nchildren = true\naction = \"ask\""},
+		{"a narrower cidr over port, protocol and the rest", "ip = \"203.0.0.0/16\"\nprogram = \"curl\"" + laterAll, "ip = \"203.0.113.0/24\"\nport = \"400-500\"\naction = \"ask\""},
+		{"a narrower range over port, protocol and the rest", "ip = \"203.0.113.0-203.0.113.200\"" + laterAll, "ip = \"203.0.113.5-203.0.113.9\"\nport = \"400-500\"\naction = \"ask\""},
+		{"a deeper domain over port, protocol and the rest", "host = \"example.com\"" + laterAll, "host = \"a.example.com\"\nport = \"400-500\"\naction = \"ask\""},
+		{"below the domain only over port, protocol and the rest", "host = \"example.com\"" + laterAll, "host = \"*.example.com\"\nport = \"400-500\"\naction = \"ask\""},
+		{"a glob with more literals over port, protocol and the rest", "host = \"*.com\"\nmatch = \"glob\"" + laterAll, "host = \"a.*.com\"\nmatch = \"glob\"\nport = \"400-500\"\naction = \"ask\""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseConn()
+			c.Parents = []Program{{Path: "/bin/zsh", ID: "zsh", Groups: []string{GroupSystem}}}
+			if got := winner(t, rulesFile(tc.weak, tc.strong), c); got != 2 {
+				t.Fatalf("winner = %d, want 2\nstrong:\n%s\nweak:\n%s", got, tc.strong, tc.weak)
+			}
+		})
+	}
+}
+
 func TestPrecedenceTieGoesToTheEarlierRule(t *testing.T) {
 	src := rulesFile("host = \"example.com\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"")
 	if got := winner(t, src, baseConn()); got != 1 {
