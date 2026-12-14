@@ -281,10 +281,14 @@ func writeFile(dir, strict, name string, data []byte, perm fs.FileMode, owner ui
 }
 
 // makeDir makes the last folder of dir with perm when it is missing, after
-// the folders above it pass the trust check.
+// the folders above it pass the trust check. A folder that is there with more
+// permission bits than perm is narrowed to perm; one with fewer is left as it
+// is: the store never widens a folder.
 func makeDir(dir, strict string, perm fs.FileMode, owner uint32) error {
-	err := walk(dir, strict, owner)
-	if !errors.Is(err, fs.ErrNotExist) {
+	missing := false
+	if err := walk(dir, strict, owner); errors.Is(err, fs.ErrNotExist) {
+		missing = true
+	} else if err != nil {
 		return err
 	}
 	parent := filepath.Dir(dir)
@@ -296,13 +300,52 @@ func makeDir(dir, strict string, perm fs.FileMode, owner uint32) error {
 		return err
 	}
 	defer root.Close()
-	if err := root.Mkdir(filepath.Base(dir), perm); err != nil && !errors.Is(err, fs.ErrExist) {
+	name := filepath.Base(dir)
+	if missing {
+		if err := root.Mkdir(name, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		if err := chmodDir(root, name, perm); err != nil {
+			return err
+		}
+	} else if fi, err := root.Lstat(name); err != nil {
 		return err
-	}
-	if err := root.Chmod(filepath.Base(dir), perm); err != nil {
-		return err
+	} else if fi.Mode().Perm()&^perm != 0 {
+		if err := chmodDir(root, name, fi.Mode().Perm()&perm); err != nil {
+			return err
+		}
 	}
 	return walk(dir, strict, owner)
+}
+
+// chmodDir sets the mode of the folder name through its open handle, after
+// checking that the name is a folder and not a link: between a Mkdir and a
+// chmod by name, another account could put a link in its place.
+func chmodDir(root *os.Root, name string, perm fs.FileMode) error {
+	path := filepath.Join(root.Name(), name)
+	li, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if li.Mode()&fs.ModeSymlink != 0 {
+		return &TrustError{path, "is a symbolic link"}
+	}
+	if !li.IsDir() {
+		return &TrustError{path, "is not a folder"}
+	}
+	d, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	fi, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(fi, li) {
+		return &TrustError{path, "changed while it was opened"}
+	}
+	return d.Chmod(perm)
 }
 
 // hashOf is the content hash the store names a file by.

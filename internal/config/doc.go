@@ -29,16 +29,24 @@
 //
 // A file the daemon did not write is a hand edit. An invalid one changes
 // nothing: the daemon keeps the set it has, or at start the last good copy,
-// and the snapshot names the fault. A valid one is split: the parts that
-// tighten apply at once, the parts that loosen are held until a person runs
+// and the snapshot names the fault. A valid one is split: the parts known to
+// tighten apply at once, every other part is held until a person runs
 // `zoyya import`, so a program that can write the file cannot loosen the rules
-// past the person check.
+// past the person check. At start the file is judged against the last good
+// copy; a copy that is there and cannot be used gives the install defaults as
+// the base. Only a first start, with no copy at all, applies the file whole.
+//
+// A hand edit to block-all waits RollbackAfter for ConfirmMode; without it
+// the mode before comes back. While it waits, the last good copy holds the
+// mode before, so a crash starts the wait again.
 //
 // # Managed tier
 //
 // A ManagedSource gives the managed rules and the settings it locks. Nothing
-// implements it until the managed tier is built. Managed rules are never
-// written here, and a locked setting cannot be changed by a local write.
+// implements it until the managed tier is built. It is asked without the
+// store's lock and within ManagedTimeout, so a slow pull holds up no write.
+// Managed rules are never written here, and a locked setting cannot be
+// changed by a local write.
 //
 // # Format
 //

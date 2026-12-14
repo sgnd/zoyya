@@ -52,6 +52,79 @@ type Options struct {
 	Owner uint32
 	// Managed gives the managed tier. nil: there is none.
 	Managed ManagedSource
+
+	now            func() time.Time // the clock; nil: time.Now
+	managedTimeout time.Duration    // how long Managed may take; 0: ManagedTimeout
+}
+
+// RollbackAfter is how long a hand edit to block-all waits for a
+// confirmation before the mode in force before it comes back.
+const RollbackAfter = 60 * time.Second
+
+// ManagedTimeout bounds one call of ManagedSource.Managed.
+const ManagedTimeout = 10 * time.Second
+
+// rollback is a block-all from a hand edit that waits for its confirmation.
+type rollback struct {
+	to       rules.Mode
+	deadline time.Time
+}
+
+// Rollback says whether block-all waits for its confirmation: the mode that
+// comes back, and when. While it waits, the fail action is the one of the
+// mode that comes back.
+func (s *Snapshot) Rollback() (to rules.Mode, deadline time.Time, pending bool) {
+	if s.rollback == nil {
+		return "", time.Time{}, false
+	}
+	to = s.rollback.to
+	if to == "" {
+		to = rules.ModeSilentAllow
+	}
+	return to, s.rollback.deadline, true
+}
+
+// ConfirmMode confirms a block-all that waits for it: it stays, and becomes
+// the last good copy. The caller checks the person tier first.
+func (s *Store) ConfirmMode(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rollback == nil {
+		return errors.New("no mode change waits for a confirmation")
+	}
+	s.rollback = nil
+	s.rules.state.Problems = append(s.rules.state.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
+	s.publish()
+	return nil
+}
+
+// expireRollback brings the earlier mode back when block-all was not
+// confirmed in time. The caller holds s.mu.
+func (s *Store) expireRollback() bool {
+	if s.rollback == nil || s.now().Before(s.rollback.deadline) {
+		return false
+	}
+	to := s.rollback.to
+	s.rollback = nil
+	s.rules.applied.Mode = to
+	st := s.rules.state.clone()
+	st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
+	st.Problems = append(st.Problems, string(out.RollbackTimeout)+": block-all was not confirmed within 60 seconds; the mode before it is back")
+	st.Problems = append(st.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
+	s.rules.state = st
+	return true
+}
+
+// startRollback makes a hand edit that switched the mode to block-all wait
+// for its confirmation. The caller holds s.mu.
+func (s *Store) startRollback(base rules.Set) {
+	if s.rules.state.From != FromFile || s.rules.applied.Mode != rules.ModeBlockAll || base.Mode == rules.ModeBlockAll {
+		return
+	}
+	s.rollback = &rollback{to: base.Mode, deadline: s.now().Add(RollbackAfter)}
+	// The copy kept is the mode to go back to, so a crash in the window
+	// starts the wait again instead of confirming block-all.
+	s.rules.state.Problems = append(s.rules.state.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 }
 
 // Managed is the managed tier: rules that sit above the local ones and the
@@ -102,6 +175,7 @@ type Snapshot struct {
 	matcher  *rules.Matcher
 	settings Settings
 	files    []FileState
+	rollback *rollback
 }
 
 // Generation counts the snapshots: each new one has the next number.
@@ -163,11 +237,20 @@ type format[T any] struct {
 	// split judges a hand edit: the content to apply and the parts held.
 	split func(cur, next T) (T, []string)
 	def   T
+	// kept turns the content in force into the last good copy; nil keeps it
+	// as it is.
+	kept func(s *Store, v T) T
 }
 
 var rulesFormat = format[rules.Set]{
 	name: RulesFile, max: rules.MaxFileBytes,
 	parse: rules.Parse, marshal: rules.Marshal, split: splitEdit,
+	kept: func(s *Store, v rules.Set) rules.Set {
+		if s.rollback != nil {
+			v.Mode = s.rollback.to
+		}
+		return v
+	},
 }
 
 var settingsFormat = format[Settings]{
@@ -192,6 +275,8 @@ type Store struct {
 	dir, state string
 	owner      uint32
 	managedSrc ManagedSource
+	manTimeout time.Duration
+	now        func() time.Time
 	fault      func(step string) error // tests only: a failure before a write step
 
 	mu       sync.Mutex // one reload or write at a time
@@ -199,7 +284,30 @@ type Store struct {
 	settings tracked[Settings]
 	managed  Managed
 	manState FileState
+	rollback *rollback
 	cur      atomic.Pointer[Snapshot]
+}
+
+// managedAnswer is one answer of the managed source.
+type managedAnswer struct {
+	m   Managed
+	err error
+}
+
+// askManaged asks the managed source for the policy, without the store's
+// lock and within manTimeout, so a slow pull holds up no write. nil: there
+// is no managed source.
+func (s *Store) askManaged(ctx context.Context) *managedAnswer {
+	if s.managedSrc == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.manTimeout)
+	defer cancel()
+	m, err := s.managedSrc.Managed(ctx)
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return &managedAnswer{m: m, err: err}
 }
 
 // New makes the store and loads the files once. A file that fails does not
@@ -218,10 +326,18 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state folder: %w", err)
 	}
-	s := &Store{dir: dir, state: state, owner: opts.Owner, managedSrc: opts.Managed}
+	s := &Store{dir: dir, state: state, owner: opts.Owner, managedSrc: opts.Managed,
+		manTimeout: opts.managedTimeout, now: opts.now}
+	if s.manTimeout <= 0 {
+		s.manTimeout = ManagedTimeout
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	ma := s.askManaged(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refresh(ctx, true, true)
+	s.refresh(true, true, ma)
 	return s, nil
 }
 
@@ -234,9 +350,10 @@ func (s *Store) Load(context.Context) (*Snapshot, error) { return s.Current(), n
 // Reload reads every file again, whatever its stamp, and swaps in a new
 // snapshot when anything changed. It is what SIGHUP does.
 func (s *Store) Reload(ctx context.Context) *Snapshot {
+	ma := s.askManaged(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refresh(ctx, false, true)
+	s.refresh(false, true, ma)
 	return s.Current()
 }
 
@@ -253,8 +370,9 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			ma := s.askManaged(ctx)
 			s.mu.Lock()
-			s.refresh(ctx, false, false)
+			s.refresh(false, false, ma)
 			s.mu.Unlock()
 		case <-wake:
 			s.Reload(ctx)
@@ -264,13 +382,21 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 
 // refresh loads what changed and swaps in a new snapshot when anything did.
 // start judges the files against the last good copies; force reads files
-// whose stamp did not change. The caller holds s.mu.
-func (s *Store) refresh(ctx context.Context, start, force bool) {
-	changed := load(s, &s.rules, rulesFormat, start, force)
-	if load(s, &s.settings, settingsFormat, start, force) {
+// whose stamp did not change; ma is the managed source's answer, asked for
+// before the lock. The caller holds s.mu.
+func (s *Store) refresh(start, force bool, ma *managedAnswer) {
+	changed := s.expireRollback()
+	rulesChanged, base, haveBase := load(s, &s.rules, rulesFormat, start, force)
+	if rulesChanged {
+		changed = true
+		if haveBase {
+			s.startRollback(base)
+		}
+	}
+	if c, _, _ := load(s, &s.settings, settingsFormat, start, force); c {
 		changed = true
 	}
-	if s.refreshManaged(ctx) {
+	if s.refreshManaged(ma) {
 		changed = true
 	}
 	if changed || s.cur.Load() == nil {
@@ -281,36 +407,41 @@ func (s *Store) refresh(ctx context.Context, start, force bool) {
 func (s *Store) lastGoodDir() string { return filepath.Join(s.state, LastGoodDir) }
 
 // load reloads one file and decides what is in force. It reports whether the
-// state of the file or the content in force changed. The caller holds s.mu.
-func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) bool {
+// state of the file or the content in force changed, and the base the file
+// was judged against. The caller holds s.mu.
+func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (changed bool, base T, haveBase bool) {
 	if !force && !start {
 		if st, ok := statFile(s.dir, f.name); ok && st.same(t.stamp) {
-			return false
+			return false, base, false
 		}
 	}
 	r := readFile(s.dir, s.dir, f.name, f.max, s.owner)
 	t.stamp = r.stamp
 	if !start && r.err == nil && !r.absent && r.hash == t.state.Hash {
-		return false
+		return false, base, false
 	}
 	old, oldApplied := t.state.clone(), contentHash(f, t.applied)
 
 	// The base a hand edit is judged against: the content in force, or at
-	// start the last good copy. A file read before the daemon has ever kept
-	// a copy has no base and applies whole.
-	base, haveBase := t.applied, !start
+	// start the last good copy. Only a first start, with no copy at all, has
+	// no base, and its file applies whole: the installer writes the copy. A
+	// copy that is there and cannot be used gives the install defaults as the
+	// base, so spoiling it never lets a hand edit loosen.
+	base, haveBase = t.applied, !start
+	baseFrom := FromKept
 	var problems []string
 	if start {
 		lg := readFile(s.lastGoodDir(), s.state, f.name, f.max, s.owner)
+		v, err := f.def, lg.err
+		if err == nil && !lg.absent {
+			v, err = f.parse(lg.data)
+		}
 		switch {
-		case lg.err != nil:
-			problems = append(problems, "last good copy not used: "+lg.err.Error())
+		case err != nil:
+			problems = append(problems, "last good copy not used, the install defaults are the base: "+err.Error())
+			base, haveBase, baseFrom = f.def, true, FromDefault
 		case !lg.absent:
-			if v, err := f.parse(lg.data); err != nil {
-				problems = append(problems, "last good copy not used: "+err.Error())
-			} else {
-				base, haveBase, t.lastGood = v, true, lg.hash
-			}
+			base, haveBase, baseFrom, t.lastGood = v, true, FromLastGood, lg.hash
 		}
 	}
 
@@ -327,7 +458,7 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) bool {
 		case !start:
 			st.From = FromKept
 		case haveBase:
-			t.applied, st.From = base, FromLastGood
+			t.applied, st.From = base, baseFrom
 		default:
 			t.applied, st.From = f.def, FromDefault
 		}
@@ -342,7 +473,8 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) bool {
 	}
 	st.Problems = append(st.Problems, keepLastGood(s, t, f)...)
 	t.state = st
-	return start || !st.equal(old) || contentHash(f, t.applied) != oldApplied
+	changed = start || !st.equal(old) || contentHash(f, t.applied) != oldApplied
+	return changed, base, haveBase
 }
 
 // contentHash names content by the bytes it writes.
@@ -357,7 +489,11 @@ func contentHash[T any](f format[T], v T) string {
 // keepLastGood writes the content in force as the last good copy when it
 // differs from the copy there, and says why when it could not.
 func keepLastGood[T any](s *Store, t *tracked[T], f format[T]) []string {
-	data, err := f.marshal(t.applied)
+	v := t.applied
+	if f.kept != nil {
+		v = f.kept(s, v)
+	}
+	data, err := f.marshal(v)
 	if err != nil {
 		return []string{"last good copy not written: " + err.Error()}
 	}
@@ -365,7 +501,7 @@ func keepLastGood[T any](s *Store, t *tracked[T], f format[T]) []string {
 	if h == t.lastGood {
 		return nil
 	}
-	err = makeDir(s.state, s.state, 0o755, s.owner)
+	err = makeDir(s.state, s.state, 0o700, s.owner)
 	if err == nil {
 		err = makeDir(s.lastGoodDir(), s.state, 0o700, s.owner)
 	}
@@ -379,15 +515,15 @@ func keepLastGood[T any](s *Store, t *tracked[T], f format[T]) []string {
 	return nil
 }
 
-// refreshManaged asks the managed source for the policy. A policy that fails
+// refreshManaged takes the managed source's answer. A policy that fails
 // leaves the one in force: management never fails open. The caller holds s.mu.
-func (s *Store) refreshManaged(ctx context.Context) bool {
-	if s.managedSrc == nil {
+func (s *Store) refreshManaged(ma *managedAnswer) bool {
+	if ma == nil {
 		return false
 	}
 	old := s.manState.clone()
 	st := FileState{Name: ManagedName, From: FromFile}
-	m, err := s.managedSrc.Managed(ctx)
+	m, err := ma.m, ma.err
 	var h string
 	if err == nil {
 		h, err = checkManaged(m)
@@ -446,6 +582,10 @@ func (s *Store) publish() {
 		settings: effective(s.settings.applied, s.managed.Settings),
 		files:    []FileState{s.rules.state.clone(), s.settings.state.clone()},
 	}
+	if s.rollback != nil {
+		rb := *s.rollback
+		snap.rollback = &rb
+	}
 	if s.managedSrc != nil {
 		snap.files = append(snap.files, s.manState.clone())
 	}
@@ -487,7 +627,15 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return commit(s, &s.rules, rulesFormat, data, base)
+	// A set the daemon writes ends a block-all that waits for its
+	// confirmation: the command that wrote it went through the tier check.
+	rb := s.rollback
+	s.rollback = nil
+	snap, err := commit(s, &s.rules, rulesFormat, data, base)
+	if err != nil {
+		s.rollback = rb
+	}
+	return snap, err
 }
 
 // WriteSettings replaces config.toml with next, which may come from the
