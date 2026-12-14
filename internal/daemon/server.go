@@ -15,8 +15,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +42,9 @@ type Config struct {
 	// PeerOf reads the caller's identity from the kernel. nil means
 	// transport.PeerOf. A connection whose identity cannot be read is closed.
 	PeerOf func(net.Conn) (transport.Peer, error)
+	// Log takes the daemon's own events (never request contents). nil means
+	// slog.Default().
+	Log    *slog.Logger
 	Limits Limits
 }
 
@@ -112,6 +117,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.PeerOf == nil {
 		cfg.PeerOf = transport.PeerOf
 	}
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
 	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{},
 		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{}}
 	if err := s.Handle("status", s.status); err != nil {
@@ -171,6 +179,7 @@ func (s *Server) Serve(ctx context.Context, ln Listener) error {
 		go func() {
 			defer wg.Done()
 			defer s.release(peer.UID)
+			defer s.recoverConn(conn)
 			s.serveConn(hctx, conn, peer)
 		}()
 	}
@@ -259,10 +268,27 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 	return req.Command, data, oe
 }
 
-// run calls h. A panic in a handler fails that request, not the daemon.
+// recoverConn is deferred at the top of each connection: a panic anywhere
+// in it (identity, the person check, writing the answer) is logged and
+// closes that connection only.
+func (s *Server) recoverConn(conn net.Conn) {
+	if r := recover(); r != nil {
+		s.logPanic(r)
+		_ = conn.Close()
+	}
+}
+
+// logPanic logs a recovered panic with its stack.
+func (s *Server) logPanic(r any) {
+	s.cfg.Log.Error("zoyyad recovered from a panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+}
+
+// run calls h. A panic in a handler fails that request with an answer, not
+// the daemon.
 func (s *Server) run(ctx context.Context, h Handler, c Call) (data any, oe *out.Error) {
 	defer func() {
 		if r := recover(); r != nil {
+			s.logPanic(r)
 			data, oe = nil, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`",
 				"zoyyad failed this request")
 		}

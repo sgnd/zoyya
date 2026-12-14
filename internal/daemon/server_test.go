@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -495,13 +496,16 @@ func TestShutdownCancelsRequestsAfterTheGrace(t *testing.T) {
 }
 
 func TestAHandlerPanicFailsOnlyThatRequest(t *testing.T) {
-	h := start(t, Config{AgentOf: noAgent}, func(s *Server) {
-		if err := s.Handle("doctor", func(context.Context, Call) (any, *out.Error) { panic("boom") }); err != nil {
+	var log lockedBuffer
+	h := start(t, Config{AgentOf: noAgent, Log: log.logger()}, func(s *Server) {
+		if err := s.Handle("doctor", func(context.Context, Call) (any, *out.Error) { panic("boom in the handler") }); err != nil {
 			t.Fatal(err)
 		}
 	})
 	wantCode(t, h.mustCall(request("doctor", false)), out.ServiceDenied)
 	wantCode(t, h.mustCall(request("status", false)), "")
+	h.stop()
+	log.wantPanic(t, "boom in the handler")
 }
 
 func TestNewRefusesANegativeLimit(t *testing.T) {
@@ -509,6 +513,73 @@ func TestNewRefusesANegativeLimit(t *testing.T) {
 		if _, err := New(Config{Limits: l}); err == nil {
 			t.Errorf("%+v accepted", l)
 		}
+	}
+}
+
+type deadlineCheck struct{ deadline chan time.Time }
+
+func (c deadlineCheck) Confirm(ctx context.Context, _ Challenge) error {
+	dl, _ := ctx.Deadline() // zero when there is none
+	c.deadline <- dl
+	return errors.New("no")
+}
+
+// A person has 60 seconds to answer; the check cannot hold a connection
+// longer.
+func TestThePersonCheckHasA60SecondDeadline(t *testing.T) {
+	check := deadlineCheck{deadline: make(chan time.Time, 1)}
+	h := start(t, Config{AgentOf: noAgent, PeerOf: asUID(0), Person: check}, nil)
+	before := time.Now()
+	wantCode(t, h.mustCall(request("import", false)), out.NeedsPerson)
+	dl := <-check.deadline
+	if dl.IsZero() || dl.Before(before.Add(59*time.Second)) || dl.After(time.Now().Add(60*time.Second)) {
+		t.Fatalf("deadline %v; want 60 seconds after the request", dl)
+	}
+}
+
+type panicky struct{}
+
+func (panicky) MarshalJSON() ([]byte, error) { panic("boom in MarshalJSON") }
+
+// A panic outside the handler (here in writing the answer) closes that
+// connection only; zoyyad keeps serving.
+func TestAPanicOutsideTheHandlerFailsOnlyThatConnection(t *testing.T) {
+	var log lockedBuffer
+	h := start(t, Config{AgentOf: noAgent, Log: log.logger()}, func(s *Server) {
+		if err := s.Handle("doctor", func(context.Context, Call) (any, *out.Error) { return panicky{}, nil }); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if resp, err := h.call(request("doctor", false)); err == nil && resp.OK {
+		t.Fatalf("a panicking answer was sent: %+v", resp)
+	}
+	wantCode(t, h.mustCall(request("status", false)), "")
+	h.stop()
+	log.wantPanic(t, "boom in MarshalJSON")
+}
+
+// lockedBuffer is a log target the server's goroutines may write to.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) logger() *slog.Logger { return slog.New(slog.NewTextHandler(l, nil)) }
+
+// wantPanic checks the log holds the panic's value and a stack.
+func (l *lockedBuffer) wantPanic(t *testing.T, value string) {
+	t.Helper()
+	l.mu.Lock()
+	s := l.b.String()
+	l.mu.Unlock()
+	if !strings.Contains(s, "recovered from a panic") || !strings.Contains(s, value) || !strings.Contains(s, "goroutine") {
+		t.Fatalf("the panic was not logged with its value and stack:\n%s", s)
 	}
 }
 

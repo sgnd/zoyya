@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
@@ -56,6 +57,9 @@ type PersonCheck interface {
 	Confirm(ctx context.Context, c Challenge) error
 }
 
+// personTimeout is how long a person has to answer the person check.
+const personTimeout = 60 * time.Second
+
 // Challenge is the change a person is asked to confirm.
 type Challenge struct {
 	ID      string
@@ -83,7 +87,9 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			return out.Errf(out.NeedsPerson, "no flag lifts this stop",
 				"%s is for a person only, and this zoyyad has no person check yet", req.Command)
 		}
-		if err := s.cfg.Person.Confirm(ctx, Challenge{ID: req.ID, Command: req.Command, Args: req.Args}); err != nil {
+		pctx, cancel := context.WithTimeout(ctx, personTimeout)
+		defer cancel()
+		if err := s.cfg.Person.Confirm(pctx, Challenge{ID: req.ID, Command: req.Command, Args: req.Args}); err != nil {
 			return out.Errf(out.NeedsPerson, "no flag lifts this stop",
 				"%s is for a person only, and no person confirmed it", req.Command)
 		}
