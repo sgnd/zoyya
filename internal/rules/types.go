@@ -1,0 +1,352 @@
+package rules
+
+import (
+	"net/netip"
+	"time"
+)
+
+// Limits. They bound what a rules file can make the engine do.
+const (
+	// MaxFileBytes is the largest rules file Parse reads.
+	MaxFileBytes = 4 << 20
+	// MaxRules is the most rules one file may hold.
+	MaxRules = 20000
+	// MaxRegexRules is the most rules that may match a host with a regular expression.
+	MaxRegexRules = 64
+	// MaxFaults is the most faults one error lists. The rest are counted.
+	MaxFaults = 100
+
+	maxNesting      = 8
+	maxProgramBytes = 4096
+	maxHostBytes    = 253
+	maxLabelBytes   = 63
+	maxRegexBytes   = 256
+	maxRegexSteps   = 500
+	maxGlobStars    = 8
+	maxNoteBytes    = 1024
+	maxProfileBytes = 64
+	maxFilterBytes  = 512
+	maxIdentityLen  = 256
+	maxParents      = 64
+)
+
+// Direction is the way a connection goes. The zero value is any.
+type Direction uint8
+
+// The directions of a rule.
+const (
+	DirectionAny Direction = iota
+	DirectionOut
+	DirectionIn
+)
+
+var directionNames = [...]string{"any", "out", "in"}
+
+func (d Direction) String() string { return enumName(directionNames[:], uint8(d)) }
+
+// Owner is who a rule is for. The zero value is anyone.
+type Owner uint8
+
+// The owners of a rule.
+const (
+	OwnerAnyone Owner = iota
+	OwnerMe
+	OwnerSystem
+)
+
+var ownerNames = [...]string{"anyone", "me", "system"}
+
+func (o Owner) String() string { return enumName(ownerNames[:], uint8(o)) }
+
+// Account is who runs the program of a connection, as the platform layer
+// resolves it. The zero value is somebody else.
+type Account uint8
+
+// The accounts of a connection.
+const (
+	AccountOther Account = iota
+	AccountMe
+	AccountSystem
+)
+
+// NetClass is a kind of destination that is not one address or name.
+// The zero value is none.
+type NetClass uint8
+
+// The classes of destination, from the most specific to the least in the
+// order of precedence.
+const (
+	NetNone NetClass = iota
+	NetDNS
+	NetBroadcast
+	NetMulticast
+	NetBonjour
+	NetLocal
+)
+
+var netNames = [...]string{"", "dns", "broadcast", "multicast", "bonjour", "local"}
+
+func (n NetClass) String() string { return enumName(netNames[:], uint8(n)) }
+
+// HostMatch is how a rule reads its host. The zero value is domain.
+type HostMatch uint8
+
+// The ways to read a host.
+const (
+	// MatchDomain: example.com is that name and every name below it;
+	// *.example.com is every name below it but not example.com.
+	MatchDomain HostMatch = iota
+	// MatchExact: that name only.
+	MatchExact
+	// MatchGlob: * is any run of characters, ? is one character.
+	MatchGlob
+	// MatchRegex: a regular expression, anchored, case blind, linear time.
+	MatchRegex
+)
+
+var matchNames = [...]string{"domain", "exact", "glob", "regex"}
+
+func (m HostMatch) String() string { return enumName(matchNames[:], uint8(m)) }
+
+// Action is what a rule does. The zero value is not an action: a rule needs one.
+//
+// Allow, deny and ask decide a connection. Hide and notify never decide: they
+// only mark a connection the rule matches, so they cannot loosen anything.
+type Action uint8
+
+// The actions of a rule.
+const (
+	ActionNone Action = iota
+	ActionAllow
+	ActionDeny
+	ActionAsk
+	ActionHide
+	ActionNotify
+)
+
+var actionNames = [...]string{"", "allow", "deny", "ask", "hide", "notify"}
+
+func (a Action) String() string { return enumName(actionNames[:], uint8(a)) }
+
+// decides reports whether the action gives a verdict.
+func (a Action) decides() bool { return a == ActionAllow || a == ActionDeny || a == ActionAsk }
+
+// strictness orders the verdicts by how much they hold back: deny, then ask,
+// then allow.
+func (a Action) strictness() int {
+	switch a {
+	case ActionDeny:
+		return 3
+	case ActionAsk:
+		return 2
+	case ActionAllow:
+		return 1
+	}
+	return 0
+}
+
+// Origin says where a rule came from. A higher tier wins, and a lower tier
+// cannot loosen what a higher tier decided. The zero value is the person's own.
+type Origin uint8
+
+// The origins of a rule.
+const (
+	OriginLocal Origin = iota
+	OriginManaged
+)
+
+var originNames = [...]string{"local", "managed"}
+
+func (o Origin) String() string { return enumName(originNames[:], uint8(o)) }
+
+// Mode is what the daemon does with a connection no rule decides.
+type Mode string
+
+// The modes. The empty mode means the file does not set one.
+const (
+	ModeSilentAllow Mode = "silent-allow"
+	ModeSilentDeny  Mode = "silent-deny"
+	ModeAsk         Mode = "ask"
+	ModeBlockAll    Mode = "block-all"
+)
+
+func (m Mode) valid() bool {
+	switch m {
+	case "", ModeSilentAllow, ModeSilentDeny, ModeAsk, ModeBlockAll:
+		return true
+	}
+	return false
+}
+
+// Names of program groups.
+const (
+	GroupSystem     = "system"
+	GroupSimulators = "simulators"
+)
+
+// IP protocol numbers the engine knows by name.
+const (
+	ProtocolICMP   uint8 = 1
+	ProtocolTCP    uint8 = 6
+	ProtocolUDP    uint8 = 17
+	ProtocolICMPv6 uint8 = 58
+)
+
+// Port is one port or a range. The zero value is any port.
+type Port struct{ Lo, Hi uint16 }
+
+// IsAny reports whether the port is unset.
+func (p Port) IsAny() bool { return p == Port{} }
+
+// Contains reports whether port is in the range. An unset Port contains every
+// port, 0 (a port that is not known) included.
+func (p Port) Contains(port uint16) bool {
+	if p.IsAny() {
+		return true
+	}
+	return port >= p.Lo && port <= p.Hi
+}
+
+// Protocol is an IP protocol. The zero value is any.
+type Protocol struct {
+	Set    bool
+	Number uint8
+}
+
+func (p Protocol) matches(n uint8) bool {
+	if !p.Set {
+		return true
+	}
+	if p.Number == ProtocolICMP {
+		return n == ProtocolICMP || n == ProtocolICMPv6
+	}
+	return n == p.Number
+}
+
+// Rule is one rule of rules.toml. The zero value of every field is the
+// default, so Rule{Action: ActionDeny} is a rule that denies everything.
+// Every field is a value: a Rule can be copied freely.
+type Rule struct {
+	// Program is a path, a program identifier, or "*" for any program.
+	Program string
+	// Group is a program group (GroupSystem, GroupSimulators), instead of Program.
+	Group string
+	// Via names the program that makes the connection when Program (or Group)
+	// is the program acting through it, as in "Terminal via ping".
+	Via string
+	// Children makes Program cover the programs it started.
+	Children bool
+	// Identity pins the program: "signer:<name>" or "sha256:<64 hex digits>".
+	Identity string
+	// Signed limits a rule for any program to programs with a valid signature.
+	Signed bool
+
+	Owner     Owner
+	Direction Direction
+
+	// Host, IP, Net and Filter are the destination; at most one is set.
+	Host   string
+	Match  HostMatch
+	IP     string
+	Net    NetClass
+	Filter string
+
+	Port     Port
+	Protocol Protocol
+
+	Action  Action
+	Expires Expiry
+
+	// Off switches the rule off. The file key is enabled.
+	Off       bool
+	Priority  bool
+	Protected bool
+	Profile   string
+	Note      string
+
+	// Origin is where the rule came from. The file does not carry it: the
+	// caller says it when it parses.
+	Origin Origin
+}
+
+// Set is the content of a rules file.
+type Set struct {
+	Mode  Mode
+	Rules []Rule
+}
+
+// Program is what the platform layer knows about a program that takes part in
+// a connection.
+type Program struct {
+	Path   string
+	ID     string
+	Hash   string // sha256, hex
+	Signer string
+	Signed bool
+	Groups []string
+}
+
+// Connection is one connection, as the platform layer describes it.
+type Connection struct {
+	Direction Direction
+	// Program makes the connection; Parents are the programs that started it,
+	// the nearest first. Only the first 64 count.
+	Program Program
+	Parents []Program
+	Account Account
+	// Host is the name seen for the remote end, "" when it is not known.
+	Host string
+	// IP is the remote address. Port is the port of the server side: the remote
+	// port of an outgoing connection, the local port of an incoming one.
+	IP       netip.Addr
+	Port     uint16
+	Protocol uint8
+	// DNS tells that the remote end is a DNS server the machine uses.
+	DNS bool
+	// FilterEval tells whether the packets of the connection satisfy a packet
+	// filter expression. A rule with a filter matches only when it is set and
+	// says yes.
+	FilterEval func(expr string) bool
+}
+
+// Query is what a match depends on besides the connection.
+type Query struct {
+	// Profile is the active profile. Rules of another profile do not apply.
+	Profile string
+	// Inactive, when set, is asked for every rule that would apply; a rule it
+	// reports is skipped. The daemon uses it for expiry.
+	Inactive func(RuleRef) bool
+}
+
+// RuleRef names a rule and holds a copy of it.
+type RuleRef struct {
+	Origin Origin
+	// Number is the position of the rule in its file, counted from 1.
+	Number int
+	Rule   Rule
+}
+
+// Decision is the result of a match.
+type Decision struct {
+	// Matched is true when a rule gave a verdict. When it is false the mode decides.
+	Matched bool
+	// Verdict is allow, deny or ask; it is set only when Matched.
+	Verdict Action
+	// Origin, Number and Rule name the rule that decided.
+	Origin Origin
+	Number int
+	Rule   Rule
+	// Hide and Notify tell that a rule with that action matched.
+	Hide   bool
+	Notify bool
+}
+
+func enumName(names []string, i uint8) string {
+	if int(i) < len(names) {
+		return names[i]
+	}
+	return "unknown"
+}
+
+// MaxExpirySpan is the longest span a rule may live for.
+const MaxExpirySpan = 366 * 24 * time.Hour
