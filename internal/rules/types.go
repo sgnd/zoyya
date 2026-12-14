@@ -317,8 +317,9 @@ type Query struct {
 	// Profile is the active profile. Rules of another profile do not apply.
 	Profile string
 	// Now is the time of the decision. A rule with an end time that has passed
-	// does not apply; without Now such a rule does not apply either, because a
-	// temporary rule must not outlive a caller that forgot the clock.
+	// does not apply. Without Now the end of a rule cannot be shown, so an
+	// allow rule with an end time does not apply and a deny or ask rule with
+	// one still does: a caller that forgets the clock never loosens anything.
 	Now time.Time
 	// Inactive is asked for every rule that would apply; a rule it reports is
 	// skipped. The daemon uses it for the rules that end with an event (quit,

@@ -367,6 +367,45 @@ func TestMatchExpiry(t *testing.T) {
 // Without the callback nobody can say that a rule which ends with an event is
 // still live. That fails closed both ways: an allow is skipped, a deny or an
 // ask still holds the connection back.
+// With no clock the end of a rule cannot be shown. That fails closed: an allow
+// is skipped, a deny or an ask still holds the connection back. With a clock
+// the end counts for every action.
+func TestMatchEndTimeWithoutTheClock(t *testing.T) {
+	for _, tc := range []struct {
+		action  string
+		matched bool
+	}{{"allow", false}, {"deny", true}, {"ask", true}} {
+		m := matcherFor(t, ruleDoc("action = \""+tc.action+"\"\nexpires = \"2026-12-14T10:05:00Z\""))
+		if d := m.Match(Query{}, baseConn()); d.Matched != tc.matched {
+			t.Errorf("%s with no clock: Matched = %v, want %v (%+v)", tc.action, d.Matched, tc.matched, d)
+		}
+		past := Query{Now: time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)}
+		if d := m.Match(past, baseConn()); d.Matched {
+			t.Errorf("%s after its end: matched", tc.action)
+		}
+		before := Query{Now: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+		if d := m.Match(before, baseConn()); !d.Matched {
+			t.Errorf("%s before its end: did not match", tc.action)
+		}
+	}
+}
+
+// NewMatcher refuses a span, so no matcher holds one. The check is a second
+// lock and fails closed the same way.
+func TestEndedForASpanWithoutAStart(t *testing.T) {
+	for _, tc := range []struct {
+		action Action
+		ended  bool
+	}{{ActionAllow, true}, {ActionDeny, false}, {ActionAsk, false}} {
+		c := compiled{ref: RuleRef{Rule: Rule{Action: tc.action, Expires: Expiry{Kind: ExpiresAfter, Span: time.Minute}}}}
+		for _, now := range []time.Time{{}, time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)} {
+			if got := c.ended(&Query{Now: now}); got != tc.ended {
+				t.Errorf("%v: ended = %v, want %v", tc.action, got, tc.ended)
+			}
+		}
+	}
+}
+
 func TestMatchEventExpiryWithoutTheCallback(t *testing.T) {
 	for _, kind := range []string{"quit", "logout", "restart"} {
 		for _, tc := range []struct {

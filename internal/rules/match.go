@@ -360,18 +360,23 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 }
 
 // ended reports whether the rule's life is over, or cannot be shown to be
-// still going. A rule with an end time needs the clock; an allow rule that
-// ends with an event needs the caller's word that it has not.
+// still going. When the life cannot be shown (no clock, a span with no start,
+// an event nobody can confirm) the rule fails closed: an allow is skipped, and
+// a deny or an ask still holds the connection back. A rule with an end time
+// that is known to have passed has ended whatever it does.
 func (r *compiled) ended(q *Query) bool {
-	switch e := r.ref.Rule.Expires; e.Kind {
+	rule := &r.ref.Rule
+	switch e := rule.Expires; e.Kind {
 	case ExpiresAt:
-		return q.Now.IsZero() || !q.Now.Before(e.End)
+		if q.Now.IsZero() {
+			return !holdsBack(rule.Action)
+		}
+		return !q.Now.Before(e.End)
 	case ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
-		// Nobody can say the event has not happened. An allow is skipped, so
-		// it cannot outlive its event; a deny or an ask keeps holding back.
-		return q.Inactive == nil && r.ref.Rule.Action == ActionAllow
+		return q.Inactive == nil && rule.Action == ActionAllow
 	case ExpiresAfter:
-		return true // a span has no start; NewMatcher refuses it, this is a second lock
+		// A span has no start. NewMatcher refuses it; this is a second lock.
+		return !holdsBack(rule.Action)
 	}
 	return false
 }

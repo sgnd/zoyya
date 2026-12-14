@@ -71,8 +71,9 @@
 // UTC), so no state has to survive for it to end. A person types a span (5m);
 // ParseExpiry reads it and Expiry.Resolve fixes its end at the moment of
 // writing. A rule file refuses a span, because a span with no start would
-// never end. Match needs Query.Now for a rule with an end time and skips it
-// without. A rule that ends with an event (quit, logout, restart) is, without
+// never end. Match needs Query.Now for a rule with an end time; without it an
+// allow is skipped and a deny or ask still applies. A rule that ends with an
+// event (quit, logout, restart) is, without
 // Query.Inactive, skipped if it allows and kept if it denies or asks: unknown
 // state fails closed. With the callback the daemon says which are live. Each rule
 // may have an id (letters, digits, hyphen, underscore, dot; unique in its
