@@ -39,6 +39,10 @@ const (
 // sets: its rules, and the settings it locks.
 var ErrManagedLocked = errors.New("set by the managed policy")
 
+// errCopyMissing is why a missing last good copy is not used when zoyyad ran
+// before: it may have been deleted to make a hand edit apply whole.
+var errCopyMissing = errors.New("the copy is missing, and zoyyad ran here before")
+
 // Paths are the folders of the store.
 type Paths struct {
 	Dir   string // the config folder: rules.toml and config.toml
@@ -53,6 +57,10 @@ type Options struct {
 	Owner uint32
 	// Managed gives the managed tier. nil: there is none.
 	Managed ManagedSource
+	// RanBefore says the state folder shows zoyyad ran there before (its
+	// log is there). A missing last good copy then cannot be told from a
+	// deleted one, so it is judged as a copy that cannot be used.
+	RanBefore bool
 
 	now            func() time.Time // the clock; nil: time.Now
 	managedTimeout time.Duration    // how long Managed may take; 0: ManagedTimeout
@@ -295,6 +303,7 @@ type tracked[T any] struct {
 type Store struct {
 	dir, state string
 	owner      uint32
+	ranBefore  bool
 	managedSrc ManagedSource
 	manTimeout time.Duration
 	now        func() time.Time
@@ -347,7 +356,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state folder: %w", err)
 	}
-	s := &Store{dir: dir, state: state, owner: opts.Owner, managedSrc: opts.Managed,
+	s := &Store{dir: dir, state: state, owner: opts.Owner, ranBefore: opts.RanBefore, managedSrc: opts.Managed,
 		manTimeout: opts.managedTimeout, now: opts.now}
 	if s.manTimeout <= 0 {
 		s.manTimeout = ManagedTimeout
@@ -446,6 +455,8 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	// The base a hand edit is judged against: the content in force, or at
 	// start the last good copy. Only a first start, with no copy at all, has
 	// no base, and its file applies whole: the installer writes the copy. A
+	// missing copy where zoyyad ran before (Options.RanBefore) counts as a
+	// copy that cannot be used, not as a first start. A
 	// copy that is there and cannot be used leaves the earlier state unknown,
 	// so the base is the strictest content: spoiling the copy never lets a
 	// hand edit loosen.
@@ -457,6 +468,9 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 		v, err := f.def, lg.err
 		if err == nil && !lg.absent {
 			v, err = f.parse(lg.data)
+		}
+		if err == nil && lg.absent && s.ranBefore {
+			err = errCopyMissing
 		}
 		switch {
 		case err != nil:

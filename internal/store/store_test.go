@@ -41,6 +41,28 @@ func TestFilesAreMode0600AndTheFolder0700(t *testing.T) {
 	}
 }
 
+func TestExistsSaysWhetherZoyyadRanBefore(t *testing.T) {
+	o := options(t)
+	if Exists(o.Dir) {
+		t.Fatal("Exists before the first Open")
+	}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !Exists(o.Dir) {
+		t.Fatal("not Exists after Open")
+	}
+	// A link in its place is a doubt, and a doubt counts as yes.
+	other := t.TempDir()
+	if err := os.Symlink(filepath.Join(other, "gone"), filepath.Join(other, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if !Exists(other) {
+		t.Fatal("a dangling link counts as no log")
+	}
+}
+
 func TestWrongFileModeIsRefused(t *testing.T) {
 	ctx := context.Background()
 	made := func(t *testing.T) Options {

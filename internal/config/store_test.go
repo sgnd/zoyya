@@ -228,6 +228,43 @@ func TestUntrustedLastGoodCopyIsNotUsed(t *testing.T) {
 	}
 }
 
+// A deleted last good copy looks like a first start. When the state folder
+// shows zoyyad ran before, a missing copy is judged as one that cannot be
+// used: the strictest set is the base, and what the file loosens waits for
+// `zoyya import`.
+func TestMissingCopyAfterAnEarlierRunTakesTheStrictestBase(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	f.open()
+	if err := os.RemoveAll(filepath.Join(f.paths.State, LastGoodDir)); err != nil {
+		t.Fatal(err)
+	}
+	f.put(RulesFile, "mode = \"silent-allow\"\n\n[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"allow\"\n")
+	snap := f.open(func(o *Options) { o.RanBefore = true }).Current()
+	st := state(t, snap, RulesFile)
+	// The file is valid, so it is in force in the parts that tighten (none
+	// here) and the rest is held.
+	if st.From != FromFile || !problemsHave(st, "zoyyad ran here before") || len(st.Held) != 2 || st.Import == "" {
+		t.Fatalf("state %+v; want the strictest base with the loosening parts held", st)
+	}
+	if snap.Mode() != rules.ModeSilentDeny || len(snap.Local().Rules) != 0 {
+		t.Fatalf("mode %s rules %+v; want silent-deny and no allow rule", snap.Mode(), snap.Local().Rules)
+	}
+}
+
+// Without that sign a missing copy is a first start: the file applies whole.
+func TestMissingCopyOnAFirstStartAppliesTheFile(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, "mode = \"silent-allow\"\n\n[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"allow\"\n")
+	snap := f.open().Current()
+	if st := state(t, snap, RulesFile); st.From != FromFile || len(st.Held) != 0 {
+		t.Fatalf("state %+v; want the file applied whole", st)
+	}
+	if snap.Mode() != rules.ModeSilentAllow || len(snap.Local().Rules) != 1 {
+		t.Fatalf("mode %s rules %+v; want the file's", snap.Mode(), snap.Local().Rules)
+	}
+}
+
 func TestHandEditThatTightensApplies(t *testing.T) {
 	f := newFixture(t)
 	f.put(RulesFile, allowCurl)

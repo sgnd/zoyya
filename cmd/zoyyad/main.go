@@ -43,6 +43,8 @@ func main() {
 // serves on without it: enforcement goes on, and `audit list` and `audit
 // check` are not served.
 func run(ctx context.Context, path string, opts config.Options) error {
+	// Asked before the log opens, because opening makes it.
+	opts.RanBefore = store.Exists(opts.Paths.State)
 	log, err := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", err)

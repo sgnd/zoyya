@@ -209,6 +209,15 @@ func (s *Store) Close() error {
 	return s.closeErr
 }
 
+// Exists reports whether the log is in dir: the sign that zoyyad ran there
+// before. Anything but a clear "no such file" counts as yes, so a doubt
+// never makes a later start look like the first. Ask before Open, which
+// makes the file.
+func Exists(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, FileName))
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
 func (s *Store) now() string { return s.opts.Now().UTC().Format(timeFormat) }
 
 // dsn is the driver's name for the database: a file URI with the settings
