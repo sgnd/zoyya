@@ -337,6 +337,11 @@ func readProtocol(v any) (Protocol, string) {
 	return Protocol{}, "must be a name or a number (" + names + ")"
 }
 
+// CheckNesting refuses TOML whose brackets go deeper than a zoyya file ever
+// does. Run it before the TOML library reads the bytes: deep nesting costs the
+// library time far beyond the size of the input.
+func CheckNesting(data []byte) error { return checkNesting(data) }
+
 // checkNesting refuses a file whose brackets go deeper than a rules file ever
 // does, before the TOML library recurses on it. It follows strings and
 // comments, so brackets inside them do not count.
