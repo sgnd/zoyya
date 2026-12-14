@@ -734,6 +734,11 @@ func TestDoctorSaysHowToFixEachFault(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		}, "chmod 700", nil},
+		{"the state folder is open to its group", "state folder", func(f *fx) {
+			if err := os.Chmod(f.paths.State, 0o750); err != nil {
+				f.t.Fatal(err)
+			}
+		}, "chmod 700", nil},
 		{"the rules file can be written by others", "rules file", func(f *fx) {
 			if err := os.Chmod(filepath.Join(f.paths.Dir, config.RulesFile), 0o666); err != nil {
 				f.t.Fatal(err)
