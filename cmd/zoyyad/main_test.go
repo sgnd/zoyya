@@ -22,7 +22,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
-	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir))
+	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir)); err == nil {
+	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
 	}
@@ -114,6 +114,15 @@ func TestZoyyadRunStopsTheStoreWithTheService(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not return after its context ended")
+	}
+	// run opened the log in the state folder, which it made private.
+	for p, mode := range map[string]os.FileMode{
+		filepath.Join(dir, "state"):             0o700,
+		filepath.Join(dir, "state", "zoyya.db"): 0o600,
+	} {
+		if fi, err := os.Lstat(p); err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v; want mode %04o", p, fi, err, mode)
+		}
 	}
 }
 

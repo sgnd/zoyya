@@ -27,6 +27,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -47,7 +48,9 @@ type Config struct {
 	// slog.Default().
 	Log *slog.Logger
 	// Store is the config store. nil: `config show` is not served.
-	Store  config.Source
+	Store config.Source
+	// Audit is the log. nil: `audit list` and `audit check` are not served.
+	Audit  *store.Store
 	Limits Limits
 }
 
@@ -130,6 +133,14 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Store != nil {
 		if err := s.Handle("config show", s.configShow); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Audit != nil {
+		if err := s.Handle("audit list", s.auditList); err != nil {
+			return nil, err
+		}
+		if err := s.Handle("audit check", s.auditCheck); err != nil {
 			return nil, err
 		}
 	}

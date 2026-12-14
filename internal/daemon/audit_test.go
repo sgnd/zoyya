@@ -1,0 +1,90 @@
+//go:build linux || darwin
+
+package daemon
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
+)
+
+func openLog(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	st, err := store.Open(context.Background(), store.Options{Dir: dir, Owner: me()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	for _, account := range []string{strconv.FormatUint(uint64(me()), 10), "4242"} {
+		if _, err := st.Audit(context.Background(), store.Entry{Who: store.WhoAgent, Account: account,
+			Command: "rule create", Outcome: "ADMIN_REQUIRED"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st, dir
+}
+
+// A caller that is not root sees only its own account's rows.
+func TestAuditListShowsTheCallersOwnRows(t *testing.T) {
+	if me() == 0 {
+		t.Skip("runs as root: every row is the caller's to see")
+	}
+	st, _ := openLog(t)
+	h := start(t, Config{AgentOf: noAgent, Audit: st}, nil)
+	resp := h.mustCall(request("audit list", true))
+	if !resp.OK {
+		t.Fatalf("%+v", resp.Error)
+	}
+	b, _ := json.Marshal(resp.Data)
+	var data AuditListData
+	if err := json.Unmarshal(b, &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Entries) != 1 || data.Entries[0].Account != strconv.FormatUint(uint64(me()), 10) {
+		t.Fatalf("entries %+v; want only the caller's row", data.Entries)
+	}
+}
+
+func TestAuditListRefusesFiltersItCannotApply(t *testing.T) {
+	st, _ := openLog(t)
+	h := start(t, Config{AgentOf: noAgent, Audit: st}, nil)
+	req := request("audit list", false)
+	req.Args = json.RawMessage(`{"who":"agent"}`)
+	wantCode(t, h.mustCall(req), out.NotBuilt)
+}
+
+func TestAuditCheckNamesTheFirstBadRow(t *testing.T) {
+	st, dir := openLog(t)
+	h := start(t, Config{AgentOf: noAgent, Audit: st}, nil)
+	if resp := h.mustCall(request("audit check", true)); !resp.OK {
+		t.Fatalf("%+v", resp.Error)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("DELETE FROM audit WHERE seq = 1"); err != nil {
+		t.Fatal(err)
+	}
+	resp := h.mustCall(request("audit check", true))
+	wantCode(t, resp, out.AuditInvalid)
+	if resp.Error.Message != "the record of changes does not check from row 1: the next row is 2" {
+		t.Fatalf("message %q", resp.Error.Message)
+	}
+}
+
+func TestAuditIsNotServedWithoutALog(t *testing.T) {
+	h := start(t, Config{AgentOf: noAgent}, nil)
+	wantCode(t, h.mustCall(request("audit list", false)), out.NotBuilt)
+	wantCode(t, h.mustCall(request("audit check", false)), out.NotBuilt)
+}
