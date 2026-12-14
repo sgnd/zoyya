@@ -1,0 +1,61 @@
+// Package store is the SQLite log of zoyyad: the connections it saw, the
+// waiting questions, and the audit, a record of every change that cannot be
+// changed without notice.
+//
+// # Files
+//
+// The database is zoyya.db in the state folder, with its -wal and -shm
+// files. The folder must be mode 0700 and each file mode 0600, owned by root
+// (or by Options.Owner), and the folder and every folder above it pass the
+// same trust walk as the config store. A file or folder that fails is not
+// opened: the log stays shut, and the daemon refuses changes instead of
+// making them unrecorded.
+//
+// The driver is modernc.org/sqlite: pure Go, no cgo. Every connection runs
+// in defensive mode, with WAL, synchronous NORMAL, secure delete, no trusted
+// schema, foreign keys on and a busy timeout of 2 seconds. One connection
+// writes; a few read-only ones serve lists and checks.
+//
+// # The audit chain
+//
+// Each audit row holds the hash of the row before it, and its own hash is
+// SHA-256 of that previous hash and the row's canonical content, its number
+// included. The last number and hash are kept in the meta table in the same
+// transaction as the row. Check walks the chain and names the first row that
+// does not check, so a row that was changed, removed, moved or added shows,
+// and so does a cut tail. Root can rewrite the whole file; the chain catches
+// everything below root, a careless edit and a broken disk. An Anchor gets
+// the head after every write: the system log line and, later, a signed
+// checkpoint with the device key plug in there.
+//
+// A change is recorded before it is applied: Audit writes the row and
+// returns its number, Commit or Abort marks the outcome in a second row. A
+// change whose row cannot be written is refused (Change does all three).
+//
+// # What goes in
+//
+// Text from outside (program paths, hosts, arguments) is stored only as a
+// bound parameter. Control characters, line breaks, invalid UTF-8 and the
+// characters that reorder text are escaped, and each field is cut to its
+// limit, so a stored value is safe to print. Secret arguments keep their
+// name and the first 8 hex digits of their SHA-256, never the value.
+//
+// # Limits
+//
+// Connection rows go through a bounded queue. When it is full a row is
+// dropped and counted, never waited on: the decision path does not stall on
+// the disk. Audit rows never go through that queue and are never dropped: a
+// caller waits for its row or gets an error.
+//
+// Prune deletes connections and questions older than the retention, and
+// over the size cap the oldest connections first. The audit is kept at least
+// one year whatever the retention, is pruned from the oldest end only, and
+// never for size; the number and hash of the last pruned row stay in meta so
+// the rest of the chain still checks.
+//
+// # Schema
+//
+// The version is PRAGMA user_version. Migrations run forward only, one
+// transaction each, after a copy of the database is made beside it. A
+// database newer than this code is not opened.
+package store

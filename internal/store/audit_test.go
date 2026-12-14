@@ -1,0 +1,432 @@
+//go:build linux || darwin
+
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/out"
+)
+
+// wantBreak asserts that Check names row seq as the first that does not
+// check.
+func wantBreak(t *testing.T, s *Store, seq int64) {
+	t.Helper()
+	res, err := s.Check(context.Background())
+	var ce *ChainError
+	if !errors.As(err, &ce) || !errors.Is(err, ErrChainBroken) {
+		t.Fatalf("Check = %+v, %v; want a ChainError", res, err)
+	}
+	if ce.Seq != seq {
+		t.Fatalf("Check names row %d (%s); want %d", ce.Seq, ce.Why, seq)
+	}
+}
+
+func wantChecks(t *testing.T, s *Store, rows int64) CheckResult {
+	t.Helper()
+	res, err := s.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if res.Rows != rows {
+		t.Fatalf("Check counted %d rows; want %d", res.Rows, rows)
+	}
+	return res
+}
+
+func TestChainChecksWhenNothingWasTouched(t *testing.T) {
+	s := open(t, options(t))
+	wantChecks(t, s, 0)
+	write(t, s, 5)
+	res := wantChecks(t, s, 5)
+	if res.Head.Seq != 5 || res.From.Seq != 0 {
+		t.Fatalf("result %+v", res)
+	}
+}
+
+func TestChainDetectsAnEditedRow(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay") // what someone with the file can do
+	do(t, db, "UPDATE audit SET outcome = 'ok' WHERE seq = 3")
+	wantBreak(t, s, 3)
+}
+
+// A forger who also writes the right hash for the row they changed is
+// caught at the next row.
+func TestChainDetectsAnEditedRowWithItsHashRedone(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	rows, err := s.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rows[len(rows)-3] // seq 3
+	r.Outcome = OutcomeOK
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET outcome = ?, hash = ? WHERE seq = 3", r.Outcome, chainHash(r.Prev, r.canonical()))
+	wantBreak(t, s, 4)
+}
+
+func TestChainDetectsADeletedRow(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	do(t, raw(t, o.Dir), "DELETE FROM audit WHERE seq = 3")
+	wantBreak(t, s, 3)
+}
+
+func TestChainDetectsReorderedRows(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET seq = 1000 WHERE seq = 2")
+	do(t, db, "UPDATE audit SET seq = 2 WHERE seq = 3")
+	do(t, db, "UPDATE audit SET seq = 3 WHERE seq = 1000")
+	wantBreak(t, s, 2)
+}
+
+// A row put in the middle, with a correct hash of its own and the rows
+// after it moved up, is caught at the first moved row.
+func TestChainDetectsAnInsertedRow(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	rows, err := s.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := rows[len(rows)-2]
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	for seq := 5; seq >= 3; seq-- {
+		do(t, db, "UPDATE audit SET seq = seq + 1 WHERE seq = ?", seq)
+	}
+	forged := Row{Seq: 3, At: two.At, Who: WhoPerson, Account: "0", Command: "rule create",
+		Args: []byte(`{"action":"allow","program":"evil"}`), Outcome: OutcomeOK, Prev: two.Hash}
+	forged.Hash = chainHash(forged.Prev, forged.canonical())
+	do(t, db, `INSERT INTO audit (seq, at, who, account, pid, program, agent_name, command, args,
+		dry_run, outcome, state_before, state_after, prev, hash) VALUES (3, ?, 'person', '0', 0, '', '',
+		'rule create', ?, 0, 'ok', '', '', ?, ?)`, forged.At, string(forged.Args), forged.Prev, forged.Hash)
+	var head string
+	if err := db.QueryRow("SELECT hash FROM audit WHERE seq = 6").Scan(&head); err != nil {
+		t.Fatal(err)
+	}
+	do(t, db, "UPDATE meta SET value = ? WHERE key = 'audit_head'", "6 "+head)
+	wantBreak(t, s, 4)
+}
+
+func TestChainDetectsARowAddedAtTheEnd(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 3)
+	do(t, raw(t, o.Dir), `INSERT INTO audit (seq, at, who, command, outcome, prev, hash)
+		VALUES (4, '2026-12-14T10:00:00Z', 'person', 'rule create', 'ok', 'x', 'y')`)
+	wantBreak(t, s, 4)
+}
+
+// A cut tail shows in Check, and a store is not opened on it: writing on
+// would move the head over the cut.
+func TestChainDetectsACutTail(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	do(t, raw(t, o.Dir), "DELETE FROM audit WHERE seq >= 4")
+	wantBreak(t, s, 4)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), o); !errors.Is(err, ErrChainBroken) {
+		t.Fatalf("Open on a cut tail: %v; want ErrChainBroken", err)
+	}
+}
+
+func TestAnchorGetsEveryHeadInOrder(t *testing.T) {
+	o := options(t)
+	a := &anchors{}
+	o.Anchor = a
+	s := open(t, o)
+	write(t, s, 3)
+	res := wantChecks(t, s, 3)
+	if len(a.heads) != 3 || a.heads[2] != res.Head {
+		t.Fatalf("anchored %+v; want 3 heads ending in %+v", a.heads, res.Head)
+	}
+	for i, h := range a.heads {
+		if h.Seq != int64(i+1) {
+			t.Fatalf("anchor %d is row %d", i, h.Seq)
+		}
+	}
+}
+
+type anchors struct {
+	mu    sync.Mutex
+	heads []Head
+}
+
+func (a *anchors) Anchor(h Head) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.heads = append(a.heads, h)
+}
+
+func TestChangeRecordsBeforeItApplies(t *testing.T) {
+	s := open(t, options(t))
+	ctx := context.Background()
+	e := Entry{Who: WhoPerson, Account: "0", Command: "rule create",
+		Args: []Arg{{Name: "program", Value: "Spotify"}}, StateBefore: "before"}
+	var during []Row
+	err := s.Change(ctx, e, func(ctx context.Context) (string, error) {
+		var err error
+		during, err = s.List(ctx, ListOptions{})
+		return "after", err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(during) != 1 || during[0].Outcome != OutcomePending {
+		t.Fatalf("rows while applying: %+v; want one pending row", during)
+	}
+	rows, err := s.List(ctx, ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Ref != 1 || rows[0].Outcome != OutcomeOK || rows[0].StateAfter != "after" ||
+		rows[0].StateBefore != "before" || rows[0].Command != "rule create" {
+		t.Fatalf("rows %+v; want the change and its ok mark", rows)
+	}
+
+	stop := out.Errf(out.RuleInvalid, "", "bad rule")
+	err = s.Change(ctx, e, func(context.Context) (string, error) { return "", stop })
+	if !errors.Is(err, stop) {
+		t.Fatalf("Change = %v; want the apply error", err)
+	}
+	rows, _ = s.List(ctx, ListOptions{Limit: 1})
+	if rows[0].Ref != 3 || rows[0].Outcome != "RULE_INVALID" {
+		t.Fatalf("mark %+v; want RULE_INVALID for row 3", rows[0])
+	}
+	wantChecks(t, s, 4)
+}
+
+func TestMarksAreSingleUse(t *testing.T) {
+	s := open(t, options(t))
+	ctx := context.Background()
+	seq, err := s.Audit(ctx, Entry{Who: WhoPerson, Command: "rule create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(ctx, seq, "h"); err != nil {
+		t.Fatal(err)
+	}
+	final, err := s.Audit(ctx, entry(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"twice":       s.Commit(ctx, seq, "h"),
+		"abort after": s.Abort(ctx, seq, "RULE_INVALID"),
+		"a final row": s.Commit(ctx, final, "h"),
+		"no such row": s.Commit(ctx, 999, "h"),
+		"a mark":      s.Commit(ctx, seq+1, "h"),
+	} {
+		if !errors.Is(err, ErrNotPending) {
+			t.Errorf("%s: %v; want ErrNotPending", name, err)
+		}
+	}
+	if err := s.Abort(ctx, seq, OutcomeOK); err == nil {
+		t.Error("Abort with ok was taken")
+	}
+	wantChecks(t, s, 3)
+}
+
+// With the disk full the audit row is refused, nothing is applied, and the
+// chain stays as it was.
+func TestAuditIsRefusedWhenTheLogCannotBeWritten(t *testing.T) {
+	s := open(t, options(t))
+	ctx := context.Background()
+	write(t, s, 2)
+	var pages int64
+	if err := s.w.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.Exec(fmt.Sprintf("PRAGMA max_page_count = %d", pages)); err != nil {
+		t.Fatal(err)
+	}
+	big := entry(0)
+	big.Args = []Arg{{Name: "note", Value: strings.Repeat("n", MaxNote)}}
+	var err error
+	written := int64(2)
+	for range 100 {
+		if _, err = s.Audit(ctx, big); err != nil {
+			break
+		}
+		written++
+	}
+	if !errors.Is(err, ErrLogFailed) {
+		t.Fatalf("Audit on a full disk: %v; want ErrLogFailed", err)
+	}
+	applied := false
+	big.Outcome = ""
+	err = s.Change(ctx, big, func(context.Context) (string, error) { applied = true; return "", nil })
+	if !errors.Is(err, ErrLogFailed) || applied {
+		t.Fatalf("Change on a full disk: %v, applied %v; want ErrLogFailed and nothing applied", err, applied)
+	}
+	wantChecks(t, s, written)
+}
+
+func TestAuditIsRefusedWhenAStepOfTheWriteFails(t *testing.T) {
+	for _, step := range []string{"insert", "head", "commit"} {
+		t.Run(step, func(t *testing.T) {
+			o := options(t)
+			fail := false
+			o.fault = func(s string) error {
+				if fail && s == step {
+					return errors.New("disk error")
+				}
+				return nil
+			}
+			s := open(t, o)
+			write(t, s, 2)
+			fail = true
+			applied := false
+			err := s.Change(context.Background(), Entry{Who: WhoPerson, Command: "rule create"},
+				func(context.Context) (string, error) { applied = true; return "", nil })
+			if !errors.Is(err, ErrLogFailed) || applied {
+				t.Fatalf("Change = %v, applied %v; want ErrLogFailed and nothing applied", err, applied)
+			}
+			fail = false
+			write(t, s, 1)
+			wantChecks(t, s, 3)
+		})
+	}
+}
+
+func TestConcurrentWritersKeepOneValidChain(t *testing.T) {
+	s := open(t, options(t))
+	const writers, each = 8, 25
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for w := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				e := Entry{Who: WhoPerson, Account: "0", Command: "rule create",
+					Args: []Arg{{Name: "n", Value: fmt.Sprint(w, i)}}}
+				if err := s.Change(context.Background(), e, func(context.Context) (string, error) {
+					s.Observe(conn(s.opts.Now(), "example.com"))
+					return "h", nil
+				}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	wantChecks(t, s, writers*each*2)
+}
+
+// The files as a crash leaves them in the middle of an audit write: the
+// copy opens, its chain checks, and the row being written is not in it.
+func TestReopenAfterACrashMidWriteVerifies(t *testing.T) {
+	o := options(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	block := false
+	o.fault = func(step string) error {
+		if block && step == "commit" {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+		return nil
+	}
+	s := open(t, o)
+	write(t, s, 4)
+	block = true
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Audit(context.Background(), entry(9))
+		done <- err
+	}()
+	<-entered
+	crashed := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(crashed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{FileName, FileName + "-wal"} {
+		copyFile(t, filepath.Join(o.Dir, name), filepath.Join(crashed, name))
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	c := open(t, Options{Dir: crashed, Owner: me()})
+	wantChecks(t, c, 4)
+	write(t, c, 1)
+	wantChecks(t, c, 5)
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	in, err := os.Open(from)
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(f, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEntriesAreChecked(t *testing.T) {
+	s := open(t, options(t))
+	ctx := context.Background()
+	for name, e := range map[string]Entry{
+		"unknown author":   {Who: "root", Command: "rule create"},
+		"no command":       {Who: WhoPerson},
+		"bad outcome":      {Who: WhoPerson, Command: "rule create", Outcome: "ok\nforged"},
+		"argument twice":   {Who: WhoPerson, Command: "x", Args: []Arg{{Name: "a"}, {Name: "a"}}},
+		"argument unnamed": {Who: WhoPerson, Command: "x", Args: []Arg{{Value: "v"}}},
+		"arguments too large": {Who: WhoPerson, Command: "x", Args: func() []Arg {
+			var a []Arg
+			for i := range 10 {
+				a = append(a, Arg{Name: fmt.Sprint("n", i), Value: strings.Repeat("v", MaxNote)})
+			}
+			return a
+		}()},
+	} {
+		if _, err := s.Audit(ctx, e); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	wantChecks(t, s, 0)
+}

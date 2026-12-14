@@ -1,0 +1,586 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/out"
+)
+
+// Who made a change, as the audit names it.
+type Who string
+
+// The kinds of author.
+const (
+	WhoPerson     Who = "person"
+	WhoAgent      Who = "agent"
+	WhoManagement Who = "management"
+	WhoBreakGlass Who = "break-glass"
+	WhoDaemon     Who = "daemon" // a start, a stop, a gap, a migration
+	WhoFile       Who = "file"   // a hand edit of a file the daemon did not make
+)
+
+func (w Who) valid() bool {
+	switch w {
+	case WhoPerson, WhoAgent, WhoManagement, WhoBreakGlass, WhoDaemon, WhoFile:
+		return true
+	}
+	return false
+}
+
+// The outcomes the store writes itself. Any other outcome is an error code.
+const (
+	OutcomePending = "pending" // recorded, not yet applied: Commit or Abort follows
+	OutcomeOK      = "ok"
+	OutcomeFailed  = "failed" // the change failed without an error code
+)
+
+var codeShape = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)*$`)
+
+func validOutcome(o string) bool {
+	return o == OutcomeOK || o == OutcomeFailed || (len(o) <= MaxShort && codeShape.MatchString(o))
+}
+
+// Arg is one argument of a command: its flag or name, and its value.
+type Arg struct {
+	Name  string
+	Value string
+	// Secret: the value never reaches the database; the row keeps the
+	// first 8 hex digits of its SHA-256.
+	Secret bool
+}
+
+// Entry is one change, one refusal of a change, or one daemon event.
+type Entry struct {
+	Who       Who
+	Account   string // uid or SID
+	PID       int32
+	Program   string // the caller's program path
+	AgentName string
+	Command   string // the command path, such as "rule create"
+	Args      []Arg
+	DryRun    bool
+	// Outcome is empty for a change about to be applied: the row is
+	// pending, and Commit or Abort records what happened. Otherwise the row
+	// is final: "ok" or an error code (a refusal).
+	Outcome     string
+	StateBefore string // hash of the files before
+	StateAfter  string // hash of the files after, for a final row
+}
+
+// Row is one audit row as stored. Every text field is escaped and bounded.
+type Row struct {
+	Seq         int64           `json:"seq"`
+	At          string          `json:"at"`
+	Ref         int64           `json:"ref,omitempty"` // the row this one gives the outcome of
+	Who         Who             `json:"who"`
+	Account     string          `json:"account"`
+	PID         int32           `json:"pid"`
+	Program     string          `json:"program"`
+	AgentName   string          `json:"agent_name,omitempty"`
+	Command     string          `json:"command"`
+	Args        json.RawMessage `json:"args"`
+	DryRun      bool            `json:"dry_run"`
+	Outcome     string          `json:"outcome"`
+	StateBefore string          `json:"state_before,omitempty"`
+	StateAfter  string          `json:"state_after,omitempty"`
+	Prev        string          `json:"prev"`
+	Hash        string          `json:"hash"`
+}
+
+// Head is the end of the chain: the number of the last row and its hash.
+type Head struct {
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+// Anchor keeps the head somewhere the database is not: the system log now,
+// a checkpoint signed with the device key later. Anchor is called after
+// each audit row commits, in the order of the rows, and must not block.
+type Anchor interface {
+	Anchor(h Head)
+}
+
+// zeroHash is the prev of the first row.
+var zeroHash = strings.Repeat("0", 64)
+
+// ErrLogFailed wraps every failure to write an audit row: the change it
+// was for must be refused.
+var ErrLogFailed = errors.New("the audit row was not written")
+
+// ErrTooLarge is the refusal of a row over its limit.
+var ErrTooLarge = errors.New("too large")
+
+// ErrNotPending is the refusal to mark a row that is not a pending change,
+// or one that has its mark already.
+var ErrNotPending = errors.New("not a pending change")
+
+// row validates e and makes the stored form of it, without the chain.
+func (e Entry) row() (Row, error) {
+	if !e.Who.valid() {
+		return Row{}, fmt.Errorf("unknown author %q", clean(string(e.Who), MaxShort))
+	}
+	if e.Command == "" {
+		return Row{}, errors.New("no command")
+	}
+	outcome := e.Outcome
+	if outcome == "" {
+		outcome = OutcomePending
+	} else if !validOutcome(outcome) {
+		return Row{}, fmt.Errorf("outcome %q is not ok, failed or an error code", clean(outcome, MaxShort))
+	}
+	args, err := canonicalArgs(e.Args)
+	if err != nil {
+		return Row{}, err
+	}
+	return Row{
+		Who: e.Who, Account: clean(e.Account, MaxShort), PID: e.PID, Program: clean(e.Program, MaxPath),
+		AgentName: clean(e.AgentName, MaxShort), Command: clean(e.Command, MaxShort), Args: args,
+		DryRun: e.DryRun, Outcome: outcome, StateBefore: clean(e.StateBefore, MaxShort),
+		StateAfter: clean(e.StateAfter, MaxShort),
+	}, nil
+}
+
+// canonicalArgs is the arguments as one JSON object with sorted keys:
+// names and values escaped and bounded, secrets redacted.
+func canonicalArgs(args []Arg) (json.RawMessage, error) {
+	m := make(map[string]string, len(args))
+	for _, a := range args {
+		name := clean(a.Name, MaxShort)
+		if name == "" {
+			return nil, errors.New("an argument has no name")
+		}
+		if _, dup := m[name]; dup {
+			return nil, fmt.Errorf("argument %q is given twice", name)
+		}
+		if isSecret(a) {
+			m[name] = redact(a.Value)
+		} else {
+			m[name] = clean(a.Value, MaxNote)
+		}
+	}
+	b, err := json.Marshal(m) // map keys are sorted
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxArgs {
+		return nil, fmt.Errorf("arguments: %w: %d bytes, the limit is %d", ErrTooLarge, len(b), MaxArgs)
+	}
+	return b, nil
+}
+
+// canonical is the content a row's hash covers: every field but the hash,
+// in a fixed order.
+func (r Row) canonical() []byte {
+	dry := 0
+	if r.DryRun {
+		dry = 1
+	}
+	b, _ := json.Marshal([]any{ // strings and numbers only: never fails
+		r.Seq, r.At, r.Ref, string(r.Who), r.Account, r.PID, r.Program, r.AgentName, r.Command,
+		string(r.Args), dry, r.Outcome, r.StateBefore, r.StateAfter, r.Prev,
+	})
+	return b
+}
+
+// chainHash is SHA-256 of the previous hash and the canonical content.
+func chainHash(prev string, canonical []byte) string {
+	h := sha256.New()
+	h.Write([]byte(prev))
+	h.Write(canonical)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Audit records e and returns its row number. With no Outcome the row is a
+// pending change: apply the change only after Audit returns no error, then
+// call Commit or Abort. An error means nothing was recorded and the change
+// must be refused; it matches ErrLogFailed when the log could not be
+// written.
+func (s *Store) Audit(ctx context.Context, e Entry) (int64, error) {
+	r, err := e.row()
+	if err != nil {
+		return 0, err
+	}
+	h, err := s.appendRow(ctx, func(*sql.Tx) (Row, error) { return r, nil })
+	return h.Seq, err
+}
+
+// Commit records that the pending change seq was applied; stateAfter is the
+// hash of the files after it.
+func (s *Store) Commit(ctx context.Context, seq int64, stateAfter string) error {
+	return s.mark(ctx, seq, OutcomeOK, stateAfter)
+}
+
+// Abort records that the pending change seq was not applied, with the error
+// code that stopped it (or "failed").
+func (s *Store) Abort(ctx context.Context, seq int64, code string) error {
+	if code == OutcomeOK || !validOutcome(code) {
+		return fmt.Errorf("outcome %q is not failed or an error code", clean(code, MaxShort))
+	}
+	return s.mark(ctx, seq, code, "")
+}
+
+func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string) error {
+	_, err := s.appendRow(ctx, func(tx *sql.Tx) (Row, error) {
+		var r Row
+		var dry int
+		err := tx.QueryRowContext(ctx, `SELECT who, account, pid, program, agent_name, command, dry_run,
+			outcome, state_before FROM audit WHERE seq = ?`, seq).Scan(&r.Who, &r.Account, &r.PID,
+			&r.Program, &r.AgentName, &r.Command, &dry, &r.Outcome, &r.StateBefore)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Row{}, fmt.Errorf("row %d: %w", seq, ErrNotPending)
+		}
+		if err != nil {
+			return Row{}, err
+		}
+		if r.Outcome != OutcomePending {
+			return Row{}, fmt.Errorf("row %d: %w", seq, ErrNotPending)
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM audit WHERE ref = ?", seq).Scan(&n); err != nil {
+			return Row{}, err
+		}
+		if n > 0 {
+			return Row{}, fmt.Errorf("row %d has its outcome already: %w", seq, ErrNotPending)
+		}
+		r.Ref, r.DryRun, r.Outcome = seq, dry != 0, outcome
+		r.Args, r.StateAfter = json.RawMessage("{}"), clean(stateAfter, MaxShort)
+		return r, nil
+	})
+	return err
+}
+
+// Change records e, runs apply, and records its outcome. apply never runs
+// when the record cannot be written. apply returns the hash of the files
+// after the change.
+func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context) (string, error)) error {
+	if e.Outcome != "" {
+		return errors.New("a change has no outcome before it runs")
+	}
+	seq, err := s.Audit(ctx, e)
+	if err != nil {
+		return err
+	}
+	after, aerr := apply(ctx)
+	if aerr != nil {
+		code := OutcomeFailed
+		var oe *out.Error
+		if errors.As(aerr, &oe) && validOutcome(oe.Code) {
+			code = oe.Code
+		}
+		if merr := s.Abort(ctx, seq, code); merr != nil {
+			return errors.Join(aerr, merr)
+		}
+		return aerr
+	}
+	return s.Commit(ctx, seq, after)
+}
+
+// appendRow adds the row build makes, inside one write transaction, at the
+// end of the chain, and moves the head in the same transaction.
+func (s *Store) appendRow(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
+	s.amu.Lock()
+	defer s.amu.Unlock()
+	if s.closed {
+		return Head{}, ErrClosed
+	}
+	h, err := s.appendLocked(ctx, build)
+	if err != nil {
+		// The head in memory follows the database, whatever failed.
+		if lerr := s.loadHeadLocked(ctx); lerr != nil {
+			err = errors.Join(err, lerr)
+		}
+		return Head{}, err
+	}
+	s.head = h
+	if s.opts.Anchor != nil {
+		s.opts.Anchor.Anchor(h)
+	}
+	return h, nil
+}
+
+func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	defer func() { _ = tx.Rollback() }() // after Commit it does nothing
+	r, err := build(tx)
+	if err != nil {
+		if errors.Is(err, ErrNotPending) {
+			return Head{}, err
+		}
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	r.Seq, r.Prev, r.At = s.head.Seq+1, s.head.Hash, s.now()
+	c := r.canonical()
+	if len(c) > MaxRow {
+		return Head{}, fmt.Errorf("audit row: %w: %d bytes, the limit is %d", ErrTooLarge, len(c), MaxRow)
+	}
+	r.Hash = chainHash(r.Prev, c)
+	var ref any
+	if r.Ref != 0 {
+		ref = r.Ref
+	}
+	if err := s.fault("insert"); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit (seq, at, ref, who, account, pid, program,
+		agent_name, command, args, dry_run, outcome, state_before, state_after, prev, hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Seq, r.At, ref, string(r.Who), r.Account, r.PID, r.Program, r.AgentName, r.Command,
+		string(r.Args), r.DryRun, r.Outcome, r.StateBefore, r.StateAfter, r.Prev, r.Hash); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	h := Head{Seq: r.Seq, Hash: r.Hash}
+	if err := s.fault("head"); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if err := setMeta(ctx, tx, metaHead, h); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if err := s.fault("commit"); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	return h, nil
+}
+
+func (s *Store) fault(step string) error {
+	if s.opts.fault == nil {
+		return nil
+	}
+	return s.opts.fault(step)
+}
+
+// The keys of the meta table that hold a head.
+const (
+	metaHead     = "audit_head" // the last row
+	metaPrunedTo = "pruned_to"  // the last row pruned
+)
+
+func (h Head) text() string { return strconv.FormatInt(h.Seq, 10) + " " + h.Hash }
+
+func parseHead(v string) (Head, error) {
+	n, hash, ok := strings.Cut(v, " ")
+	seq, err := strconv.ParseInt(n, 10, 64)
+	if !ok || err != nil || seq < 0 || len(hash) != 64 {
+		return Head{}, fmt.Errorf("a head %q in meta is not <seq> <hash>", clean(v, MaxShort))
+	}
+	return Head{Seq: seq, Hash: hash}, nil
+}
+
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// getMeta reads a head from meta; missing gives the start of the chain.
+func getMeta(ctx context.Context, q querier, key string) (Head, error) {
+	var v string
+	err := q.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = ?", key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Head{Hash: zeroHash}, nil
+	}
+	if err != nil {
+		return Head{}, err
+	}
+	return parseHead(v)
+}
+
+func setMeta(ctx context.Context, tx *sql.Tx, key string, h Head) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, h.text())
+	return err
+}
+
+// loadHead reads the head at open and refuses a database whose last row is
+// not the head in meta: writing on would hide a cut tail.
+func (s *Store) loadHead(ctx context.Context) error {
+	s.amu.Lock()
+	defer s.amu.Unlock()
+	return s.loadHeadLocked(ctx)
+}
+
+func (s *Store) loadHeadLocked(ctx context.Context) error {
+	h, err := getMeta(ctx, s.w, metaHead)
+	if err != nil {
+		return err
+	}
+	pruned, err := getMeta(ctx, s.w, metaPrunedTo)
+	if err != nil {
+		return err
+	}
+	last := pruned
+	err = s.w.QueryRowContext(ctx, "SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").Scan(&last.Seq, &last.Hash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if last != h {
+		return &ChainError{Seq: h.Seq, Why: fmt.Sprintf("the head in meta is row %d, the last row is %d", h.Seq, last.Seq)}
+	}
+	s.head = h
+	return nil
+}
+
+// ErrChainBroken matches every ChainError.
+var ErrChainBroken = errors.New("the audit chain does not check")
+
+// ChainError names the first row of the audit that does not check.
+type ChainError struct {
+	Seq int64
+	Why string
+}
+
+func (e *ChainError) Error() string {
+	return fmt.Sprintf("the audit chain does not check at row %d: %s", e.Seq, e.Why)
+}
+
+// Is makes a ChainError match ErrChainBroken.
+func (e *ChainError) Is(target error) bool { return target == ErrChainBroken }
+
+// CheckResult is a chain that checks: from the last pruned row to the head.
+type CheckResult struct {
+	Rows int64 `json:"rows"`
+	From Head  `json:"from"`
+	Head Head  `json:"head"`
+}
+
+// Check walks the audit chain from the last pruned row to the head in meta.
+// A row that was changed, removed, moved or added, and a tail cut off, give
+// a *ChainError that names the first row that does not check.
+func (s *Store) Check(ctx context.Context) (CheckResult, error) {
+	if s.isClosed() {
+		return CheckResult{}, ErrClosed
+	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return CheckResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }() // read only: nothing to keep
+	from, err := getMeta(ctx, tx, metaPrunedTo)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	head, err := getMeta(ctx, tx, metaHead)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT seq, at, coalesce(ref, 0), who, account, pid, program,
+		agent_name, command, args, dry_run, outcome, state_before, state_after, prev, hash
+		FROM audit ORDER BY seq`)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	defer rows.Close()
+	last, n := from, int64(0)
+	for rows.Next() {
+		var r Row
+		var args string
+		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
+			&r.Command, &args, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
+			return CheckResult{}, err
+		}
+		r.Args = json.RawMessage(args)
+		switch {
+		case r.Seq != last.Seq+1:
+			return CheckResult{}, &ChainError{Seq: last.Seq + 1, Why: fmt.Sprintf("the next row is %d", r.Seq)}
+		case r.Prev != last.Hash:
+			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "it does not follow the row before it"}
+		case chainHash(r.Prev, r.canonical()) != r.Hash:
+			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
+		}
+		last = Head{Seq: r.Seq, Hash: r.Hash}
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return CheckResult{}, err
+	}
+	if last != head {
+		return CheckResult{}, &ChainError{Seq: last.Seq + 1,
+			Why: fmt.Sprintf("the head is row %d, the rows end at %d", head.Seq, last.Seq)}
+	}
+	return CheckResult{Rows: n, From: from, Head: head}, nil
+}
+
+func (s *Store) isClosed() bool {
+	s.amu.Lock()
+	defer s.amu.Unlock()
+	return s.closed
+}
+
+// ListOptions choose audit rows.
+type ListOptions struct {
+	Who     Who       // "": every author
+	Account string    // "": every account
+	Since   time.Time // zero: from the start
+	Until   time.Time // zero: to the end
+	Limit   int       // 0: 100; at most 10 000
+}
+
+// MaxList is the most rows one List returns.
+const MaxList = 10000
+
+// List returns audit rows, the newest first.
+func (s *Store) List(ctx context.Context, o ListOptions) ([]Row, error) {
+	if s.isClosed() {
+		return nil, ErrClosed
+	}
+	switch {
+	case o.Limit < 0 || o.Limit > MaxList:
+		return nil, fmt.Errorf("limit %d is outside 0 to %d", o.Limit, MaxList)
+	case o.Limit == 0:
+		o.Limit = 100
+	}
+	if o.Who != "" && !o.Who.valid() {
+		return nil, fmt.Errorf("unknown author %q", clean(string(o.Who), MaxShort))
+	}
+	q := `SELECT seq, at, coalesce(ref, 0), who, account, pid, program, agent_name, command, args,
+		dry_run, outcome, state_before, state_after, prev, hash FROM audit WHERE 1 = 1`
+	var args []any
+	if o.Who != "" {
+		q += " AND who = ?"
+		args = append(args, string(o.Who))
+	}
+	if o.Account != "" {
+		q += " AND account = ?"
+		args = append(args, o.Account)
+	}
+	if !o.Since.IsZero() {
+		q += " AND at >= ?"
+		args = append(args, o.Since.UTC().Format(timeFormat))
+	}
+	if !o.Until.IsZero() {
+		q += " AND at < ?"
+		args = append(args, o.Until.UTC().Format(timeFormat))
+	}
+	q += " ORDER BY seq DESC LIMIT ?"
+	args = append(args, o.Limit)
+	rows, err := s.r.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []Row
+	for rows.Next() {
+		var r Row
+		var a string
+		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
+			&r.Command, &a, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
+			return nil, err
+		}
+		r.Args = json.RawMessage(a)
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
