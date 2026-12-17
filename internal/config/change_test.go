@@ -312,3 +312,90 @@ func TestCheckFileRefusesWhatOthersCanWrite(t *testing.T) {
 		t.Fatalf("a link: %v; want ErrUntrusted", err)
 	}
 }
+
+// A change is planned against the content in force. While a file holds a
+// hand edit that waits for `zoyya import`, or failed and is not in force,
+// writing it would erase what the person wrote: the change is refused and
+// says the way out. The other file still takes changes.
+func TestPlanChangeRefusesWhileTheFileIsNotInForce(t *testing.T) {
+	const loosened = "mode = \"silent-allow\"\n\n[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"allow\"\n"
+	cases := []struct {
+		name  string
+		setup func(f *fixture) *Store
+		code  out.Code
+		hint  string
+	}{
+		{"held: a hand edit that loosens", func(f *fixture) *Store {
+			f.put(RulesFile, denyCurl)
+			s := f.open()
+			f.put(RulesFile, loosened)
+			s.Reload(context.Background())
+			return s
+		}, out.RuleChanged, "sudo zoyya import"},
+		{"kept: the file failed while running", func(f *fixture) *Store {
+			f.put(RulesFile, denyCurl)
+			s := f.open()
+			f.put(RulesFile, "mode = 7\n")
+			s.Reload(context.Background())
+			return s
+		}, out.ConfigInvalid, "zoyya doctor"},
+		{"last good: the file failed at start", func(f *fixture) *Store {
+			f.put(RulesFile, denyCurl)
+			f.open()
+			f.put(RulesFile, "mode = 7\n")
+			return f.open()
+		}, out.ConfigInvalid, "zoyya doctor"},
+		{"strictest: the file and the copy failed", func(f *fixture) *Store {
+			f.put(RulesFile, denyCurl)
+			f.open()
+			if err := os.Chmod(filepath.Join(f.paths.State, LastGoodDir, RulesFile), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			f.put(RulesFile, "mode = 7\n")
+			return f.open()
+		}, out.ConfigInvalid, "zoyya doctor"},
+		{"default: the file failed on a first start", func(f *fixture) *Store {
+			f.put(RulesFile, "mode = 7\n")
+			return f.open()
+		}, out.ConfigInvalid, "zoyya doctor"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			s := c.setup(f)
+			before := f.read(RulesFile)
+			_, err := PlanChange(s.Current(), "mode", "block-all")
+			var oe *out.Error
+			if !errors.As(err, &oe) || oe.Code != string(c.code) || !strings.Contains(oe.Hint, c.hint) ||
+				!strings.Contains(oe.Message, RulesFile) {
+				t.Fatalf("err = %#v; want %s naming %s with a hint that holds %q", err, c.code, RulesFile, c.hint)
+			}
+			if f.read(RulesFile) != before {
+				t.Fatal("a refused change wrote rules.toml")
+			}
+			if _, err := PlanChange(s.Current(), "allow-dns", "off"); err != nil {
+				t.Fatalf("config.toml is in force and still refused: %v", err)
+			}
+		})
+	}
+}
+
+// A file that was not there when the change was planned and is there now
+// moved too: the write is refused, and the file a person made stays.
+func TestApplyChangeRefusesWhenAMissingFileAppearedSince(t *testing.T) {
+	f := newFixture(t)
+	s := f.open()
+	ch, err := PlanChange(s.Current(), "retention", "60d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put(SettingsFile, "retention = \"90d\"\n")
+	_, err = s.ApplyChange(context.Background(), ch)
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != string(out.RuleChanged) {
+		t.Fatalf("err = %v; want RULE_CHANGED", err)
+	}
+	if got := f.read(SettingsFile); got != "retention = \"90d\"\n" {
+		t.Fatalf("config.toml = %q; the refused write changed it", got)
+	}
+}

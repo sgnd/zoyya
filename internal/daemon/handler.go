@@ -46,12 +46,17 @@ type Need struct {
 	Preview any
 	// Plan is handed to the handler as Call.Plan.
 	Plan any
+	// State names the state the plan was judged against. The call is judged
+	// again after the tier check; when a person confirmed it and State
+	// differs, the state moved and the call is refused with RULE_CHANGED.
+	State string
 }
 
 // Evaluator works out what a call to a change command needs. It runs under
-// the writer's lock, in the same critical section as the handler, so the tier
-// is judged against the state the handler writes to. It returns a usage
-// error for arguments that are not valid, before any tier check.
+// the writer's lock twice: before the tier check, and again in the same
+// critical section as the handler, so the tier is judged against the state
+// the handler writes to. It returns a usage error for arguments that are not
+// valid, before any tier check.
 type Evaluator func(ctx context.Context, c Call) (Need, *out.Error)
 
 type change struct {

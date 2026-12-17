@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
@@ -308,7 +309,6 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 	for _, c := range []struct{ key, value, file string }{
 		{"mode", "silent-allow", config.RulesFile},
 		{"mode", "ask", config.RulesFile},
-		{"mode", "block-all", config.RulesFile},
 		{"allow-platform", "on", config.SettingsFile},
 		{"agent-read", "on", config.SettingsFile},
 		{"profile", "work", config.SettingsFile},
@@ -564,6 +564,68 @@ func TestConfigSetBlockAllIsNotBuiltEvenForAPerson(t *testing.T) {
 	wantCode(t, h.mustCall(setReq("mode", "block-all", false)), out.NotBuilt)
 	if f.read(config.RulesFile) != "mode = \"silent-deny\"\n" || len(f.rows()) != 0 {
 		t.Fatal("block-all was written or recorded")
+	}
+	if len(yes.calls) != 0 {
+		t.Fatal("a person was asked to confirm a change that is refused anyway")
+	}
+	// An agent hears the same, and a dry run says so too.
+	wantCode(t, h.mustCall(setReq("mode", "block-all", true)), out.NotBuilt)
+	req := setReq("mode", "block-all", false)
+	req.DryRun = true
+	wantCode(t, h.mustCall(req), out.NotBuilt)
+}
+
+// slowPerson answers the person check only when it is told to.
+type slowPerson struct {
+	asked   chan struct{}
+	release chan struct{}
+}
+
+func (p *slowPerson) Confirm(ctx context.Context, _ Challenge) error {
+	close(p.asked)
+	select {
+	case <-p.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// The writer's lock is not held while a person decides: other changes go
+// on. When the file moved in the meantime, the confirmed change is refused
+// instead of being written over the newer file.
+func TestConfigSetDoesNotHoldTheWriterWhileThePersonDecides(t *testing.T) {
+	p := &slowPerson{asked: make(chan struct{}), release: make(chan struct{})}
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(func(c *Config) { c.Person = p }), nil)
+	first := make(chan api.Response, 1)
+	go func() {
+		resp, err := h.call(setReq("allow-platform", "on", false))
+		if err != nil {
+			t.Error(err)
+		}
+		first <- resp
+	}()
+	<-p.asked
+	second := make(chan api.Response, 1)
+	go func() {
+		resp, err := h.call(setReq("allow-dns", "off", false))
+		if err != nil {
+			t.Error(err)
+		}
+		second <- resp
+	}()
+	select {
+	case resp := <-second:
+		wantCode(t, resp, "")
+	case <-time.After(5 * time.Second):
+		close(p.release)
+		t.Fatal("a tightening waited for the person check of another change")
+	}
+	close(p.release)
+	wantCode(t, <-first, out.RuleChanged)
+	if got := f.read(config.SettingsFile); got != "allow-dns = \"off\"\n" {
+		t.Fatalf("config.toml = %q; want only the change that was not refused", got)
 	}
 }
 

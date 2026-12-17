@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/rules"
 )
 
@@ -58,7 +59,8 @@ type SettingChange struct {
 	// config.toml.
 	File string
 	// Base is the hash of that file in the snapshot the change was planned
-	// against; the write is refused when the file moved since.
+	// against, or BaseAbsent when there was no file; the write is refused
+	// when the file moved since.
 	Base string
 
 	settings Settings
@@ -67,8 +69,9 @@ type SettingChange struct {
 
 // PlanChange plans the change of key to the text a person typed. A list key
 // takes names separated by commas, and the empty text for an empty list. It
-// returns ErrInvalid for an unknown key or a value the key does not take, and
-// ErrManagedLocked for a key the managed policy sets.
+// returns ErrInvalid for an unknown key or a value the key does not take,
+// ErrManagedLocked for a key the managed policy sets, and an *out.Error when
+// the file the change writes is not the content in force (see inForce).
 func PlanChange(snap *Snapshot, key, text string) (SettingChange, error) {
 	if key == "mode" {
 		return planMode(snap, text)
@@ -90,12 +93,15 @@ func PlanChange(snap *Snapshot, key, text string) (SettingChange, error) {
 	if snap.settings.Locked(key) {
 		return SettingChange{}, fmt.Errorf("%s: %w", key, ErrManagedLocked)
 	}
+	base, err := inForce(snap, SettingsFile)
+	if err != nil {
+		return SettingChange{}, err
+	}
 	old, _ := snap.settings.Get(key)
 	nv, _ := next.Get(key)
-	fs, _ := snap.File(SettingsFile)
 	return SettingChange{
 		Key: key, Old: old, New: nv, Same: old.equal(nv), Loosens: loosens(key, old, nv),
-		File: SettingsFile, Base: fs.Hash, settings: next,
+		File: SettingsFile, Base: base, settings: next,
 	}, nil
 }
 
@@ -104,17 +110,43 @@ func planMode(snap *Snapshot, text string) (SettingChange, error) {
 	if !ok {
 		return SettingChange{}, fmt.Errorf("%w: mode: must be one of silent-allow, silent-deny, ask, block-all", ErrInvalid)
 	}
+	base, err := inForce(snap, RulesFile)
+	if err != nil {
+		return SettingChange{}, err
+	}
 	old := snap.local.Mode
 	if old == "" {
 		old = rules.ModeSilentAllow
 	}
 	set := cloneSet(snap.local)
 	set.Mode = m
-	fs, _ := snap.File(RulesFile)
 	return SettingChange{
 		Key: "mode", Old: Value{Text: string(old)}, New: Value{Text: string(m)}, Same: old == m,
-		Loosens: ModeLoosens(old, m), File: RulesFile, Base: fs.Hash, rules: set,
+		Loosens: ModeLoosens(old, m), File: RulesFile, Base: base, rules: set,
 	}, nil
+}
+
+// inForce returns the base of a change to the file name: its hash, or
+// BaseAbsent when there is no file. A change is planned against the content
+// in force, so it is refused while the file on disk is not that content:
+// a hand edit with parts held for `zoyya import`, which the write would
+// erase, or a file that failed its checks, which the write would replace
+// unseen.
+func inForce(snap *Snapshot, name string) (string, error) {
+	fs, _ := snap.File(name)
+	switch {
+	case len(fs.Held) > 0:
+		hint := "apply them with `" + fs.Import + "`, or edit the file back, then set it again"
+		return "", out.Errf(out.RuleChanged, hint,
+			"%s holds %d hand-edited part(s) that wait for `zoyya import`; a change now would erase them", name, len(fs.Held))
+	case fs.From == FromFile:
+	case fs.From == FromDefault && fs.Hash == "":
+		return BaseAbsent, nil
+	default:
+		return "", out.Errf(out.ConfigInvalid, "fix the file (`zoyya doctor` names the fault), then set it again",
+			"%s failed its checks and is not in force; a change now would replace it unseen", name)
+	}
+	return fs.Hash, nil
 }
 
 // splitList splits comma-separated names; the empty text is the empty list.

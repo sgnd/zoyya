@@ -121,8 +121,9 @@ type Server struct {
 	serving atomic.Bool
 
 	// writeMu makes the daemon the one writer: a change command is judged
-	// and applied in one critical section, so the state it was judged
-	// against is the state it writes to.
+	// again and applied in one critical section, so the state it was judged
+	// against is the state it writes to. It is not held during the person
+	// check.
 	writeMu sync.Mutex
 
 	mu       sync.Mutex
@@ -305,23 +306,42 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 	call := Call{Identity: id, Request: req}
 	h := s.handler(k)
 	var need *Need
-	if ch, ok := s.change(k); ok {
-		// One writer at a time, from the judgement of the call to its write.
+	ch, isChange := s.change(k)
+	if isChange {
 		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
 		n, oe := s.evaluate(ctx, ch.eval, call)
+		s.writeMu.Unlock()
 		if oe != nil {
 			return req.Command, nil, oe
 		}
-		need, t, call.Plan, h = &n, max(t, n.Tier), n.Plan, ch.handle
+		need, t, h = &n, max(t, n.Tier), ch.handle
 		if req.DryRun {
 			// A dry run is never blocked and never reaches the handler: it
 			// says what the real run would do and what it would need.
 			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, id)}, nil
 		}
 	}
+	// The writer's lock is not held here: a person may take up to a minute.
 	if oe := s.authorise(ctx, k, t, id, req, need); oe != nil {
 		return req.Command, nil, oe
+	}
+	if isChange {
+		// One writer at a time, from the second judgement of the call to its
+		// write. The call is judged again because the state may have moved
+		// since the first one. A change that now needs more than it was
+		// given, or that a person confirmed against a state that is gone, is
+		// refused: the person said yes to another change.
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		n, oe := s.evaluate(ctx, ch.eval, call)
+		if oe != nil {
+			return req.Command, nil, oe
+		}
+		if n.Tier > t || (t == tier.TierPerson && n.State != need.State) {
+			return req.Command, nil, out.Errf(out.RuleChanged, "run it again",
+				"the state changed while %s waited for its approval; nothing was changed", req.Command)
+		}
+		call.Plan = n.Plan
 	}
 	if h == nil {
 		return req.Command, nil, out.Errf(out.NotBuilt, "",

@@ -103,7 +103,10 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, noConfig()
 	}
 	ch, err := config.PlanChange(snap, *a.Key, *a.Value)
+	var oe *out.Error
 	switch {
+	case errors.As(err, &oe):
+		return Need{}, oe
 	case errors.Is(err, config.ErrManagedLocked):
 		return Need{}, out.Errf(out.ServiceDenied, "ask whoever manages this computer to change it",
 			"%.64q is set by the managed policy and a local change cannot override it", *a.Key)
@@ -111,12 +114,20 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, out.Usage("%s", strings.TrimPrefix(err.Error(), config.ErrInvalid.Error()+": ")).WithHint(configKeyHint)
 	case err != nil:
 		return Need{}, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`", "zoyyad could not plan the change")
+	case ch.Key == "mode" && ch.New.Text == string(rules.ModeBlockAll) && !ch.Same:
+		// block-all goes back after 60 seconds unless a person confirms it.
+		// That is not built, so nothing may write it: the network would stay
+		// cut with no way back. It is refused here, so a dry run says so and
+		// no person is asked first.
+		return Need{}, out.Errf(out.NotBuilt, "run `zoyya config set mode silent-deny` for a mode that holds back more",
+			"mode block-all is not built yet: its 60-second rollback does not exist")
 	}
 	need := Need{
 		Tier:    tier.TierChange,
 		Command: "sudo zoyya config set " + shellQuote(ch.Key) + " " + shellQuote(valueText(ch.New)),
 		Text:    fmt.Sprintf("set %s from %q to %q", ch.Key, valueText(ch.Old), valueText(ch.New)),
 		Plan:    ch,
+		State:   ch.File + " " + ch.Base,
 		Preview: api.ConfigSetData{
 			Key: ch.Key, OldValue: settingValue(ch.Key, ch.Old), Value: settingValue(ch.Key, ch.New),
 			Changed: !ch.Same, DryRun: true,
@@ -159,13 +170,6 @@ func (s *Server) configSet(ctx context.Context, c Call) (any, *out.Error) {
 	}
 	if ch.Same {
 		return data, nil
-	}
-	if ch.Key == "mode" && ch.New.Text == string(rules.ModeBlockAll) {
-		// block-all goes back after 60 seconds unless a person confirms it.
-		// That is not built, so nothing may write it: the network would stay
-		// cut with no way back.
-		return nil, out.Errf(out.NotBuilt, "run `zoyya config set mode silent-deny` for a mode that holds back more",
-			"mode block-all is not built yet: its 60-second rollback does not exist")
 	}
 	if s.cfg.Audit == nil {
 		return nil, logRefused()
