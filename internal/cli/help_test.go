@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 func TestTopLevelHelpHasStartHereAndTheGroups(t *testing.T) {
@@ -225,5 +227,28 @@ func TestUsageLinesUseTheStandardWords(t *testing.T) {
 				t.Errorf("%q usage uses the word %q", l.Command(), w)
 			}
 		}
+	}
+}
+
+// The Safety line of help is generated from the table: it names the tier
+// and every case that needs more.
+func TestSafetyLineIsGeneratedFromTheTable(t *testing.T) {
+	l, _ := leafByCommand("rule remove")
+	line := safetyLine(l.Key)
+	if !strings.HasPrefix(line, "Safety: change.") {
+		t.Errorf("rule remove safety line = %q", line)
+	}
+	for _, c := range tier.ConfirmsOf(l.Key) {
+		if !strings.Contains(line, c.When) {
+			t.Errorf("safety line %q lacks the case %q", line, c.When)
+		}
+	}
+	l, _ = leafByCommand("status")
+	if got := safetyLine(l.Key); !strings.HasPrefix(got, "Safety: read.") {
+		t.Errorf("status safety line = %q", got)
+	}
+	l, _ = leafByCommand("request allow")
+	if got := safetyLine(l.Key); !strings.Contains(got, "person") {
+		t.Errorf("request allow safety line = %q", got)
 	}
 }

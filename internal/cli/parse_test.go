@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // A flag given twice is a usage error: two values would leave the choice to
@@ -66,12 +67,12 @@ func TestHelpTakesNoValue(t *testing.T) {
 // The handler gets the values the scan read, not the raw words: a flag is
 // read once, by one parser.
 func TestTheHandlerGetsTheParsedValues(t *testing.T) {
-	fake := Key{Verb: "fake"}
+	fake := tier.Key{Verb: "fake"}
 	var got input
 	rt := router{
 		tree:   buildTree([]Leaf{{Path: []string{"fake"}, Key: fake, Flags: []string{"limit", "find", "off"}}}),
-		tierOf: func(Key) (Tier, bool) { return TierRead, true },
-		handlers: map[Key]handler{fake: func(c call) (Result, *out.Error) {
+		tierOf: func(tier.Key) (tier.Tier, bool) { return tier.TierRead, true },
+		handlers: map[tier.Key]handler{fake: func(c call) (Result, *out.Error) {
 			got = c.in
 			return Result{}, nil
 		}},

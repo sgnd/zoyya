@@ -3,6 +3,8 @@ package cli
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // There is no help command and there are no help topics: --help at each
@@ -104,9 +106,9 @@ func rootHelp(at *node) Result {
 }
 
 func leafHelp(l Leaf) Result {
-	tier, _ := TierOf(l.Key)
+	t, _ := tier.TierOf(l.Key)
 	d := helpData{
-		Usage: usageLine(l), Short: l.Short, Tier: tier.String(), Safety: safetyLine(l.Key),
+		Usage: usageLine(l), Short: l.Short, Tier: t.String(), Safety: safetyLine(l.Key),
 		Flags: l.Flags, Examples: l.Examples,
 	}
 	var b strings.Builder
@@ -134,4 +136,30 @@ func writeFlag(b *strings.Builder, name string) {
 		head += " " + f.Type
 	}
 	fmt.Fprintf(b, "%-26s %s\n", head, f.Meaning)
+}
+
+var tierSentence = map[tier.Tier]string{
+	tier.TierRead:      "It only looks. An agent may run it.",
+	tier.TierChange:    "It can be undone, or it only tightens. An agent may run it.",
+	tier.TierProtected: "It changes a protected target. It needs a person's yes.",
+	tier.TierDangerous: "It cannot be undone. It needs a person's yes.",
+	tier.TierSafety:    "It turns off a check of zoyya. It needs a person's yes.",
+	tier.TierPerson:    "Only a person runs it. No flag opens it for an agent.",
+}
+
+// safetyLine is the Safety line of help, generated from the tier table: the
+// base tier, and every case that needs more.
+func safetyLine(k tier.Key) string {
+	t, _ := tier.TierOf(k)
+	var b strings.Builder
+	b.WriteString("Safety: " + t.String() + ". " + tierSentence[t])
+	for _, c := range tier.ConfirmsOf(k) {
+		b.WriteString("\n  When " + c.When + ": ")
+		if c.Flag == "" {
+			b.WriteString("only a person runs it.")
+		} else {
+			b.WriteString("needs `" + c.Flag + "` after a person's yes.")
+		}
+	}
+	return b.String()
 }
