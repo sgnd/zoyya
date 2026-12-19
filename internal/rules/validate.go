@@ -10,8 +10,9 @@ import (
 	"unicode/utf8"
 )
 
-// Validate checks a set and says every fault it finds, one message each. A set
-// that Parse returned is valid; Validate is for a set built in code.
+// Validate checks a set and lists its faults, one message each, up to
+// MaxFaults. A set that Parse returned is valid; Validate is for a set built
+// in code.
 func (s Set) Validate() error {
 	var f faultList
 	validateSet(s, &f, nil)

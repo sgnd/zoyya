@@ -7,9 +7,11 @@ import (
 
 // Marshal writes a set as rules.toml. The rules stay in the order they have,
 // the keys of a rule always come in the same order, and a value that is the
-// default is left out, so the same set always gives the same bytes and
-// Parse(Marshal(s)) gives s back. Comments are not kept. A set that is not
-// valid is refused, so the file always reads back.
+// default is left out, so the same set always gives the same bytes.
+// Parse(Marshal(s)) gives s back with two differences: the origin is not
+// written, so every rule comes back as OriginLocal (ParseAs takes the origin
+// instead), and an empty rule list comes back as nil. Comments are not kept.
+// A set that is not valid is refused, so the file always reads back.
 func Marshal(s Set) ([]byte, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err

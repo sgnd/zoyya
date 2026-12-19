@@ -14,7 +14,8 @@ import (
 )
 
 // Parse reads a rules file. Every rule it returns is valid and comes from the
-// person (OriginLocal). It says every fault it finds, not only the first.
+// person (OriginLocal). The faults of the rules come together in one
+// ValidationError; a syntax error or a limit stops at the first.
 func Parse(data []byte) (Set, error) { return ParseAs(data, OriginLocal) }
 
 // ParseAs reads a rules file and marks every rule with the origin.

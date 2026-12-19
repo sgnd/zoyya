@@ -21,9 +21,12 @@
 //
 // The keys of a rule are id, program, group, via, children, identity, signed,
 // owner, direction, host, match, ip, net, port, protocol, action,
-// expires, enabled, priority, protected, profile and note. Every key has a
-// default, so a rule names only what it limits. Parse says every fault of a
-// file at once, each naming the rule and the key (see ValidationError).
+// expires, enabled, priority, protected, profile and note. Every key but
+// action has a default, so a rule names its action and what it limits. When
+// the rules of a file have faults, Parse refuses the file and lists the faults
+// together, each naming the rule and the key, up to MaxFaults (100);
+// ValidationError counts the rest. A file that is not TOML, or that goes over
+// a limit, is refused at the first such fault.
 //
 // Before the TOML library reads a file, Parse refuses a file larger than
 // MaxFileBytes (4 MiB), arrays and inline tables nested deeper than 8 levels,
@@ -41,10 +44,12 @@
 //
 //  1. a rule with priority,
 //  2. the most specific destination: one IP or an exact host (one level; a
-//     range of one address is one IP), a domain (the deeper first), a glob, a
-//     regular expression, a range or CIDR (the narrower first, so a range never
-//     beats a name), DNS servers, broadcast, multicast, Bonjour, the local
-//     network, any. A range of the whole address space (0.0.0.0/0) is any,
+//     range of one address is one IP), a domain (the one with more labels
+//     first, and at the same depth *.example.com before example.com), a glob
+//     (the one with more characters that are not * or ? first), a regular
+//     expression, a range or CIDR (the narrower first, so a range never beats
+//     a name), DNS servers, broadcast, multicast, Bonjour, the local network,
+//     any. A range of the whole address space (0.0.0.0/0, ::/0) is any,
 //  3. the narrower port range,
 //  4. a named protocol over any,
 //  5. a named program, then a program group, then any signed program, then
