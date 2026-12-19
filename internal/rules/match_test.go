@@ -173,6 +173,8 @@ func TestMatchAttributes(t *testing.T) {
 		{"net local not public", `net = "local"`, nil, false},
 		{"net local not loopback", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("127.0.0.1") }, false},
 		{"net local not unknown", `net = "local"`, func(c *Connection) { c.IP = netip.Addr{} }, false},
+		{"net local where the platform says local", `net = "local"`, func(c *Connection) { c.Locality = LocalityLocal }, true},
+		{"net local not where the platform says remote", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("10.20.0.5"); c.Locality = LocalityRemote }, false},
 		{"net broadcast", `net = "broadcast"`, func(c *Connection) { c.IP = netip.MustParseAddr("255.255.255.255") }, true},
 		{"net broadcast not unicast", `net = "broadcast"`, nil, false},
 		{"net multicast", `net = "multicast"`, func(c *Connection) { c.IP = netip.MustParseAddr("224.0.0.1") }, true},
@@ -298,6 +300,39 @@ func TestMatchBroadcastComesFromThePlatform(t *testing.T) {
 	c.IP = netip.Addr{}
 	if d := m.Match(Query{}, c); !d.Matched {
 		t.Fatal("did not match a marked broadcast with no address")
+	}
+}
+
+// Which networks the machine is on only the platform knows: a private address
+// may be reached through a tunnel, and a network may use public addresses.
+// When the platform does not say, net = "local" fails closed: an allow does
+// not match, a deny or an ask still holds back the private and link-local
+// ranges.
+func TestMatchLocalNetworkComesFromThePlatform(t *testing.T) {
+	private, public := netip.MustParseAddr("10.20.0.5"), netip.MustParseAddr("203.0.113.7")
+	for _, tc := range []struct {
+		action   string
+		locality Locality
+		ip       netip.Addr
+		want     bool
+	}{
+		{"allow", LocalityUnknown, private, false},
+		{"allow", LocalityLocal, private, true},
+		{"allow", LocalityLocal, public, true},
+		{"allow", LocalityRemote, private, false},
+		{"deny", LocalityUnknown, private, true},
+		{"deny", LocalityUnknown, public, false},
+		{"deny", LocalityLocal, public, true},
+		{"deny", LocalityRemote, private, false},
+		{"ask", LocalityUnknown, private, true},
+		{"ask", LocalityRemote, private, false},
+	} {
+		m := matcherFor(t, ruleDoc("action = \""+tc.action+"\"\nnet = \"local\""))
+		c := baseConn()
+		c.IP, c.Locality = tc.ip, tc.locality
+		if d := m.Match(Query{}, c); d.Matched != tc.want {
+			t.Errorf("%s, locality %d, %v: Matched = %v, want %v", tc.action, tc.locality, tc.ip, d.Matched, tc.want)
+		}
 	}
 }
 

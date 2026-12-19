@@ -272,7 +272,10 @@ type facts struct {
 	// cut tells that the chain of parents is longer than the engine reads.
 	cut bool
 
-	broadcast, multicast, bonjour, local bool
+	broadcast, multicast, bonjour bool
+	// private tells that the address is in a private or link-local range,
+	// which a local rule falls back on when the platform does not say.
+	private bool
 }
 
 var (
@@ -293,7 +296,7 @@ func newFacts(c *Connection) facts {
 		f.broadcast = f.broadcast || ip == limitedV4
 		f.multicast = ip.IsMulticast()
 		f.bonjour = ip == bonjourV4 || ip == bonjourV6
-		f.local = ip.IsPrivate() || ip.IsLinkLocalUnicast()
+		f.private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
 	f.parents = c.Parents
 	if len(f.parents) > maxParents {
@@ -529,7 +532,15 @@ func (r *compiled) destMatches(c *Connection, f *facts) bool {
 	case destBonjour:
 		return f.bonjour
 	case destLocal:
-		return f.local
+		switch c.Locality {
+		case LocalityLocal:
+			return true
+		case LocalityRemote:
+			return false
+		}
+		// The platform did not say: a rule that holds back falls back on the
+		// private and link-local ranges, a rule that lets pass does not match.
+		return f.private && holdsBack(r.ref.Rule.Action)
 	}
 	return true
 }

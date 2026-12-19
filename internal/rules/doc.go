@@ -66,6 +66,17 @@
 // anchored at both ends, blind to case, limited in size, and at most
 // MaxRegexRules rules may use one.
 //
+// # Networks
+//
+// Only the platform knows which networks the machine is on, so it says so in
+// the Connection. net = "broadcast" matches 255.255.255.255 and what the
+// platform marks as a broadcast (Connection.Broadcast). net = "local" matches
+// what the platform says is on a network the machine is attached to
+// (Connection.Locality). When the platform does not say, a local rule that
+// allows does not match, and one that denies or asks matches the private
+// ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) and the
+// link-local ranges (169.254.0.0/16, fe80::/10): unknown state fails closed.
+//
 // # Tiers
 //
 // A rule has an Origin. Rules of OriginManaged sit above the person's own.

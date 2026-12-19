@@ -69,6 +69,20 @@ const (
 	AccountSystem
 )
 
+// Locality says whether the remote end of a connection is on a network the
+// machine is attached to. Only the platform knows those networks. The zero
+// value is unknown.
+type Locality uint8
+
+// The localities of a connection.
+const (
+	LocalityUnknown Locality = iota
+	// LocalityLocal: the remote end is on a network the machine is attached to.
+	LocalityLocal
+	// LocalityRemote: the remote end is not.
+	LocalityRemote
+)
+
 // NetClass is a kind of destination that is not one address or name.
 // The zero value is none.
 type NetClass uint8
@@ -311,6 +325,11 @@ type Connection struct {
 	// network the connection goes out on. Only the platform knows the subnet;
 	// the engine itself knows only 255.255.255.255.
 	Broadcast bool
+	// Locality tells whether the remote end is on a network the machine is
+	// attached to; a net = "local" rule reads it. When it is unknown, a local
+	// rule that allows does not match, and one that denies or asks matches the
+	// private and link-local ranges: unknown state fails closed.
+	Locality Locality
 }
 
 // Query is what a match depends on besides the connection.
