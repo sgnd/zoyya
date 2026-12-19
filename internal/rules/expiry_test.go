@@ -93,46 +93,6 @@ func TestExpiryStringIsCanonical(t *testing.T) {
 	}
 }
 
-func TestExpired(t *testing.T) {
-	created := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	span := Expiry{Kind: ExpiresAfter, Span: 5 * time.Minute}
-	end := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
-	at := Expiry{Kind: ExpiresAt, End: end}
-	cases := []struct {
-		name string
-		e    Expiry
-		now  time.Time
-		ctx  ExpiryContext
-		want bool
-	}{
-		{"never stays", Expiry{}, created.Add(1000 * time.Hour), ExpiryContext{Created: created, ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
-		{"span before the end", span, created.Add(5*time.Minute - time.Nanosecond), ExpiryContext{Created: created}, false},
-		{"span at the end", span, created.Add(5 * time.Minute), ExpiryContext{Created: created}, true},
-		{"span after the end", span, created.Add(time.Hour), ExpiryContext{Created: created}, true},
-		{"span with a clock that went back", span, created.Add(-time.Hour), ExpiryContext{Created: created}, false},
-		{"span without a start is expired", span, created.Add(-time.Hour), ExpiryContext{}, true},
-		{"span ignores the events", span, created, ExpiryContext{Created: created, ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
-		{"end time not yet", at, end.Add(-time.Nanosecond), ExpiryContext{}, false},
-		{"end time reached", at, end, ExpiryContext{}, true},
-		{"end time passed", at, end.Add(time.Hour), ExpiryContext{}, true},
-		{"end time ignores the events", at, end.Add(-time.Hour), ExpiryContext{Created: created, ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
-		{"quit not yet", Expiry{Kind: ExpiresOnQuit}, created, ExpiryContext{LoggedOut: true, Restarted: true}, false},
-		{"quit", Expiry{Kind: ExpiresOnQuit}, created, ExpiryContext{ProgramQuit: true}, true},
-		{"logout not yet", Expiry{Kind: ExpiresOnLogout}, created, ExpiryContext{ProgramQuit: true, Restarted: true}, false},
-		{"logout", Expiry{Kind: ExpiresOnLogout}, created, ExpiryContext{LoggedOut: true}, true},
-		{"restart not yet", Expiry{Kind: ExpiresOnRestart}, created, ExpiryContext{ProgramQuit: true, LoggedOut: true}, false},
-		{"restart", Expiry{Kind: ExpiresOnRestart}, created, ExpiryContext{Restarted: true}, true},
-		{"unknown kind stays", Expiry{Kind: ExpiryKind(99)}, created, ExpiryContext{ProgramQuit: true, LoggedOut: true, Restarted: true}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.e.Expired(tc.now, tc.ctx); got != tc.want {
-				t.Fatalf("Expired = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestParseExpiryEndTime(t *testing.T) {
 	end := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
 	valid := map[string]time.Time{

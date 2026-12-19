@@ -35,42 +35,6 @@ type Expiry struct {
 	End  time.Time
 }
 
-// ExpiryContext is what the daemon knows about one rule. The engine keeps no
-// state: the platform layer says what has happened since the rule was made.
-type ExpiryContext struct {
-	// Created is when the rule was made. A span without it has no start and
-	// counts as ended.
-	Created time.Time
-	// ProgramQuit tells that the run of the program the rule was made for has ended.
-	ProgramQuit bool
-	// LoggedOut tells that the session the rule was made in has ended.
-	LoggedOut bool
-	// Restarted tells that the machine has restarted since the rule was made.
-	Restarted bool
-}
-
-// Expired reports whether the rule has ended at now. A span with no known
-// start counts as ended: a rule that cannot say when it ends must not live for
-// ever. An unknown kind never ends.
-func (e Expiry) Expired(now time.Time, ctx ExpiryContext) bool {
-	switch e.Kind {
-	case ExpiresAfter:
-		if ctx.Created.IsZero() {
-			return true
-		}
-		return !now.Before(ctx.Created.Add(e.Span))
-	case ExpiresAt:
-		return !now.Before(e.End)
-	case ExpiresOnQuit:
-		return ctx.ProgramQuit
-	case ExpiresOnLogout:
-		return ctx.LoggedOut
-	case ExpiresOnRestart:
-		return ctx.Restarted
-	}
-	return false
-}
-
 // Resolve gives a span its start: it returns the expiry that ends at now plus
 // the span. Any other expiry comes back as it is. The command line resolves
 // what the person typed before it writes the rule.
