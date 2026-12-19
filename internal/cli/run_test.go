@@ -403,8 +403,9 @@ func TestTypedWordsThatAreNotInTheTableAreNeverEchoed(t *testing.T) {
 	}
 }
 
-// zoyya with no words: a person at a terminal sees the help; a program or a
-// pipe gets the state of zoyya.
+// zoyya with no words (spec 2.5): at a terminal it shows the help, where the
+// picker will be; for an agent or a pipe it runs status. An agent has a
+// terminal too, so a detected agent gets status at a terminal.
 func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
 	r := run(t, true)
 	if r.code != 0 || !strings.Contains(r.stdout, "Start here") {
@@ -418,6 +419,15 @@ func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
 	e = decode(t, run(t, true, "-o", "json").stdout)
 	if e.Command != "status" {
 		t.Errorf("terminal with -o json: %+v", e)
+	}
+	for _, k := range []caller.Kind{caller.Agent, caller.Person, caller.Script, caller.Unknown} {
+		var o, errOut bytes.Buffer
+		env := Env{Stdout: &o, Stderr: &errOut, StdoutIsTerminal: true, Caller: func() caller.Caller { return caller.Caller{Kind: k} }}
+		code := Run(nil, env)
+		gotStatus := strings.Contains(errOut.String(), "status is not built yet")
+		if wantStatus := k == caller.Agent; gotStatus != wantStatus || (!wantStatus && (code != 0 || !strings.Contains(o.String(), "Start here"))) {
+			t.Errorf("caller kind %v at a terminal: exit %d, stdout %q, stderr %q; want status %v", k, code, o.String(), errOut.String(), wantStatus)
+		}
 	}
 }
 

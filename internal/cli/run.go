@@ -27,6 +27,9 @@ type Env struct {
 // a terminal never does.
 func (e Env) IsPerson() bool { return e.Caller != nil && e.Caller().IsPerson() }
 
+// isAgent reports whether an AI agent was detected as the caller.
+func (e Env) isAgent() bool { return e.Caller != nil && e.Caller().IsAgent() }
+
 // router is the command tree, the tier of each command and the code behind
 // it. Run uses the table's; a test can build its own.
 type router struct {
@@ -56,10 +59,11 @@ func (r router) run(args []string, env Env) int {
 	case s.leaf == nil && !s.bare:
 		return o.emit(commandOf(s), Result{}, s.err)
 	case s.leaf == nil:
-		// zoyya alone: a person at a terminal sees the help, a program or a
-		// pipe gets the state of zoyya.
+		// zoyya alone (spec 2.5): at a terminal it shows the help, where the
+		// picker will be; an agent, a pipe or -o gets the state of zoyya. An
+		// agent has a terminal too, so a detected agent gets the state.
 		st := r.tree.kids["status"]
-		if (env.StdoutIsTerminal && s.format == "") || st == nil || st.leaf == nil {
+		if (env.StdoutIsTerminal && s.format == "" && !env.isAgent()) || st == nil || st.leaf == nil {
 			return o.emit("", s.helpResult(), nil)
 		}
 		s.leaf = st.leaf
