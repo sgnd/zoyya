@@ -358,6 +358,43 @@ func TestAParentFolderWritableByOthersIsRefused(t *testing.T) {
 	}
 }
 
+// A link above the socket folder is followed: its target is checked too. A
+// folder every account can write, reached only through a link, lets another
+// account swap the socket folder away.
+func TestALinkedParentWritableByOthersIsRefused(t *testing.T) {
+	base := sockDir(t)
+	open := filepath.Join(base, "open")
+	if err := os.MkdirAll(filepath.Join(open, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "l")
+	if err := os.Symlink(open, link); err != nil {
+		t.Fatal(err)
+	}
+	listen(t, filepath.Join(open, "run", "d.sock"))
+	path := filepath.Join(link, "run", "d.sock")
+	if c, err := dial(path, me()); err != nil {
+		t.Fatalf("a good layout was refused: %v", err)
+	} else {
+		_ = c.Close()
+	}
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dial(path, me()); !errors.Is(err, ErrUntrusted) {
+		if c != nil {
+			_ = c.Close()
+		}
+		t.Fatalf("Dial err = %v; want %v", err, ErrUntrusted)
+	}
+	if ln, err := Listen(filepath.Join(link, "run", "e.sock"), ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("Listen err = %v; want %v", err, ErrUntrusted)
+	}
+}
+
 // zoyyad must start at its default path on a stock system: the folders above
 // that path, read as they are on this host, pass the check that Listen and
 // Dial run. The account is root, the one zoyyad runs as. Nothing is written.

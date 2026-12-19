@@ -492,6 +492,24 @@ func TestConnectionsOverTheAccountLimitAreRefused(t *testing.T) {
 	}
 }
 
+// The cap on all open connections holds across accounts: here each
+// connection is its own account, so the cap per account never bites.
+func TestConnectionsOverTheTotalLimitAreRefused(t *testing.T) {
+	var next atomic.Uint32
+	eachItsOwnAccount := func(c net.Conn) (transport.Peer, error) {
+		p, err := transport.PeerOf(c)
+		p.UID = me() + 1000 + next.Add(1)
+		return p, err
+	}
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	h := start(t, Config{Ancestors: noAgent, PeerOf: eachItsOwnAccount, Limits: Limits{MaxConns: 1}},
+		blocking(entered, release))
+	first := h.inFlight(entered)
+	wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
+	close(release)
+	wantCode(t, <-first, "")
+}
+
 func TestRequestsOverTheRateAreRefused(t *testing.T) {
 	h := start(t, Config{Ancestors: noAgent, Limits: Limits{RatePerSecond: 0.001, RateBurst: 2}}, nil)
 	wantCode(t, h.mustCall(request("status", false)), "")

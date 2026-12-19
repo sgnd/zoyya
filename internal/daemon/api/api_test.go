@@ -77,6 +77,7 @@ func TestReadRequestRefusesBadRequests(t *testing.T) {
 		"null":                     `null`,
 		"empty":                    ``,
 		"too deep":                 `{"api":1,"id":"` + goodID + `","command":"status","args":{"a":` + strings.Repeat(`[`, MaxDepth) + strings.Repeat(`]`, MaxDepth) + `}}`,
+		"one level too deep":       `{"api":1,"id":"` + goodID + `","command":"status","args":{"a":` + strings.Repeat(`[`, MaxDepth-1) + strings.Repeat(`]`, MaxDepth-1) + `}}`,
 		"bad utf-8":                "{\"api\":1,\"id\":\"" + goodID + "\",\"command\":\"status\",\"args\":{\"a\":\"\xff\"}}",
 	}
 	for name, s := range cases {
