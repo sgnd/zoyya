@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -414,54 +413,6 @@ func TestTheFoldersAboveTheDefaultPathAreTrusted(t *testing.T) {
 	}
 	if err := checkParents(filepath.Dir(path), 0); err != nil {
 		t.Fatalf("the folders above %s: %v", path, err)
-	}
-}
-
-// The rule for a folder above the socket, on made-up owners, groups and
-// modes. The account the daemon runs as is 501 here; root is 0.
-func TestTheRuleForAFolderAboveTheSocket(t *testing.T) {
-	const (
-		uid    = 501
-		other  = 502
-		staff  = 20 // a group of people, not of the system
-		wheel  = 0
-		daemon = 1 // macOS: the group of /private/var/run
-	)
-	dir := fs.ModeDir
-	cases := []struct {
-		name  string
-		goos  string
-		f     folderFacts
-		trust bool
-	}{
-		{"root, 0755", "linux", folderFacts{dir | 0o755, 0, wheel}, true},
-		{"the daemon's own account, 0700", "linux", folderFacts{dir | 0o700, uid, staff}, true},
-		{"another account", "linux", folderFacts{dir | 0o755, other, wheel}, false},
-		{"macOS /private/var/run: root, group daemon, 0775", "darwin", folderFacts{dir | 0o775, 0, daemon}, true},
-		{"root, group wheel, 0775, macOS", "darwin", folderFacts{dir | 0o775, 0, wheel}, true},
-		{"root, group root, 0775, Linux", "linux", folderFacts{dir | 0o775, 0, wheel}, true},
-		{"group daemon is no system group on Linux", "linux", folderFacts{dir | 0o775, 0, daemon}, false},
-		{"group-writable by another group", "darwin", folderFacts{dir | 0o775, 0, staff}, false},
-		{"group-writable by another group, Linux", "linux", folderFacts{dir | 0o775, 0, staff}, false},
-		{"group-writable by a system group, owner not root", "darwin", folderFacts{dir | 0o775, uid, daemon}, false},
-		{"writable by others without the sticky bit", "darwin", folderFacts{dir | 0o777, 0, daemon}, false},
-		{"writable by others only, without the sticky bit", "linux", folderFacts{dir | 0o757, 0, wheel}, false},
-		{"writable by others with the sticky bit", "linux", folderFacts{dir | fs.ModeSticky | 0o777, 0, wheel}, true},
-		{"group-writable by another group with the sticky bit", "linux", folderFacts{dir | fs.ModeSticky | 0o775, 0, staff}, true},
-		{"a link owned by root", "darwin", folderFacts{fs.ModeSymlink | 0o755, 0, wheel}, true},
-		{"a link of another account", "darwin", folderFacts{fs.ModeSymlink | 0o755, other, wheel}, false},
-		{"a file", "linux", folderFacts{0o755, 0, wheel}, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			err := trustParent("/x", c.f, uid, systemGroups(c.goos))
-			if c.trust && err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-			if !c.trust && !errors.Is(err, ErrUntrusted) {
-				t.Fatalf("err = %v; want %v", err, ErrUntrusted)
-			}
-		})
 	}
 }
 
