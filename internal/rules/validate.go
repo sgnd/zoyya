@@ -28,14 +28,13 @@ func validateSet(s Set, f *faultList, skip func(i int) bool) {
 		f.add(0, "rule", "more than %d rules", MaxRules)
 		return
 	}
-	regexRules := 0
+	regexRules, globRules := 0, 0
 	ids := map[string]int{}
 	for i := range s.Rules {
 		if skip != nil && skip(i) {
 			continue
 		}
 		r := &s.Rules[i]
-		validateRule(i+1, r, f)
 		if r.ID != "" {
 			if first, dup := ids[r.ID]; dup {
 				f.add(i+1, "id", "%q is already the id of rule %d", r.ID, first)
@@ -43,12 +42,27 @@ func validateSet(s Set, f *faultList, skip func(i int) bool) {
 				ids[r.ID] = i + 1
 			}
 		}
-		if r.Host != "" && r.Host != "*" && r.Match == MatchRegex {
-			regexRules++
-			if regexRules == MaxRegexRules+1 {
-				f.add(i+1, "host", "more than %d rules use a regular expression", MaxRegexRules)
+		// Count the rules each connection must try a pattern on before
+		// checking one: a rule past the count is refused without compiling it.
+		if r.Host != "" && r.Host != "*" {
+			switch r.Match {
+			case MatchRegex:
+				if regexRules++; regexRules > MaxRegexRules {
+					if regexRules == MaxRegexRules+1 {
+						f.add(i+1, "host", "more than %d rules use a regular expression", MaxRegexRules)
+					}
+					continue
+				}
+			case MatchGlob:
+				if globRules++; globRules > MaxGlobRules {
+					if globRules == MaxGlobRules+1 {
+						f.add(i+1, "host", "more than %d rules use a glob", MaxGlobRules)
+					}
+					continue
+				}
 			}
 		}
+		validateRule(i+1, r, f)
 	}
 }
 
@@ -294,14 +308,14 @@ func checkHost(host string, match HostMatch) string {
 	if host == "*" {
 		return ""
 	}
-	if len(host) > maxHostBytes && match != MatchRegex {
-		return fmt.Sprintf("longer than %d bytes", maxHostBytes)
-	}
 	switch match {
 	case MatchRegex:
 		_, msg := compileRegex(host)
 		return msg
 	case MatchGlob:
+		if len(host) > maxGlobBytes {
+			return fmt.Sprintf("a glob is at most %d bytes", maxGlobBytes)
+		}
 		for i := 0; i < len(host); i++ {
 			if c := host[i]; !(hostChar(c) || c == '.' || c == '*' || c == '?') {
 				return "may contain only letters, digits, hyphens, underscores, dots, * and ?"
@@ -312,6 +326,9 @@ func checkHost(host string, match HostMatch) string {
 		}
 		return ""
 	case MatchDomain, MatchExact:
+		if len(host) > maxHostBytes {
+			return fmt.Sprintf("longer than %d bytes", maxHostBytes)
+		}
 		name := host
 		if match == MatchDomain {
 			name = strings.TrimPrefix(host, "*.")

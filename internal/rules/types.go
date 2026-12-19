@@ -13,6 +13,10 @@ const (
 	MaxRules = 20000
 	// MaxRegexRules is the most rules that may match a host with a regular expression.
 	MaxRegexRules = 64
+	// MaxGlobRules is the most rules that may match a host with a glob. With
+	// globs of at most maxGlobBytes, all of them together cost a connection
+	// about as much as MaxRegexRules expressions do.
+	MaxGlobRules = 256
 	// MaxFaults is the most faults one error lists. The rest are counted.
 	MaxFaults = 100
 
@@ -23,6 +27,7 @@ const (
 	maxLabelBytes   = 63
 	maxRegexBytes   = 256
 	maxRegexSteps   = 500
+	maxGlobBytes    = 128
 	maxGlobStars    = 8
 	maxNoteBytes    = 1024
 	maxNameBytes    = 64

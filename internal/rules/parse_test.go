@@ -104,6 +104,7 @@ func TestParseDestinationForms(t *testing.T) {
 		{"net bonjour", "net = \"bonjour\"\naction = \"allow\"", func(r Rule) bool { return r.Net == NetBonjour }},
 		{"net dns", "net = \"dns\"\naction = \"allow\"", func(r Rule) bool { return r.Net == NetDNS }},
 		{"wildcard host", "host = \"*\"\naction = \"deny\"", func(r Rule) bool { return r.Host == "*" }},
+		{"glob at its length limit", "host = \"" + strings.Repeat("a", 127) + "*\"\nmatch = \"glob\"\naction = \"deny\"", func(r Rule) bool { return len(r.Host) == 128 }},
 		{"wildcard program", "program = \"*\"\naction = \"deny\"", func(r Rule) bool { return r.Program == "*" }},
 		{"group system", "group = \"system\"\naction = \"allow\"", func(r Rule) bool { return r.Group == GroupSystem }},
 		{"group simulators", "group = \"simulators\"\naction = \"allow\"", func(r Rule) bool { return r.Group == GroupSimulators }},
@@ -263,6 +264,7 @@ func TestParseFaults(t *testing.T) {
 		{"host empty", ruleDoc("action = \"deny\"\nhost = \"\""), 1, "host", "empty"},
 		{"glob bad char", ruleDoc("action = \"deny\"\nhost = \"a[b].com\"\nmatch = \"glob\""), 1, "host", "letters, digits"},
 		{"glob too many stars", ruleDoc("action = \"deny\"\nhost = \"" + strings.Repeat("*a", 9) + "\"\nmatch = \"glob\""), 1, "host", "at most 8"},
+		{"glob too long", ruleDoc("action = \"deny\"\nhost = \"" + strings.Repeat("a", 128) + "*\"\nmatch = \"glob\""), 1, "host", "at most 128 bytes"},
 		{"regex broken", ruleDoc("action = \"deny\"\nhost = \"(\"\nmatch = \"regex\""), 1, "host", "regular expression"},
 		{"regex too long", ruleDoc("action = \"deny\"\nhost = \"" + strings.Repeat("a", 257) + "\"\nmatch = \"regex\""), 1, "host", "256"},
 		{"regex too big", ruleDoc("action = \"deny\"\nhost = \"a{600}\"\nmatch = \"regex\""), 1, "host", "too large"},
@@ -420,6 +422,35 @@ func TestParseTooManyRegexRules(t *testing.T) {
 	_, err := Parse([]byte(strings.Repeat(one, MaxRegexRules+1)))
 	if !errors.Is(err, ErrInvalid) || !contains(err.Error(), "regular expression") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// The count of regular expression rules is checked before an expression is
+// compiled: the rule past the count is refused for the count alone, and its
+// expression, broken here, is never compiled.
+func TestParseCountsRegexRulesBeforeCompiling(t *testing.T) {
+	one := "[[rule]]\naction=\"deny\"\nhost=\"a+\"\nmatch=\"regex\"\n"
+	broken := "[[rule]]\naction=\"deny\"\nhost=\"(\"\nmatch=\"regex\"\n"
+	_, err := Parse([]byte(strings.Repeat(one, 64) + broken))
+	var ve *ValidationError
+	if !errors.As(err, &ve) || len(ve.Faults) != 1 || ve.Faults[0].Rule != 65 ||
+		!contains(ve.Faults[0].Msg, "more than 64 rules use a regular expression") {
+		t.Fatalf("error = %v, want only the count, on rule 65", err)
+	}
+}
+
+// Glob rules have a count and a length limit, like regular expressions: each
+// one is tried against every connection.
+func TestParseTooManyGlobRules(t *testing.T) {
+	one := "[[rule]]\naction=\"deny\"\nhost=\"*.a\"\nmatch=\"glob\"\n"
+	if _, err := Parse([]byte(strings.Repeat(one, 256))); err != nil {
+		t.Fatalf("256 glob rules refused: %v", err)
+	}
+	_, err := Parse([]byte(strings.Repeat(one, 257)))
+	var ve *ValidationError
+	if !errors.As(err, &ve) || len(ve.Faults) != 1 || ve.Faults[0].Rule != 257 ||
+		!contains(ve.Faults[0].Msg, "more than 256 rules use a glob") {
+		t.Fatalf("error = %v, want the count, on rule 257", err)
 	}
 }
 

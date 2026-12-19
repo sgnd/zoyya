@@ -63,8 +63,11 @@
 // it; *.example.com is every name below it), as an exact name, as a glob
 // (* is any run of characters, ? one character) or as a regular expression.
 // Regular expressions are RE2, which runs in time linear in the host, are
-// anchored at both ends, blind to case, limited in size, and at most
-// MaxRegexRules rules may use one.
+// anchored at both ends, blind to case, and at most 256 bytes and 500 program
+// steps; at most 64 rules of a file (MaxRegexRules) may use one. A glob is at
+// most 128 bytes with at most 8 stars; at most 256 rules of a file
+// (MaxGlobRules) may use one. Both counts are checked before any pattern is
+// read, so a rule past a count is refused without being compiled.
 //
 // # Networks
 //
