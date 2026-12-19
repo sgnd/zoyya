@@ -158,6 +158,9 @@ func TestMatchAttributes(t *testing.T) {
 		{"range outside", `ip = "203.0.113.8-203.0.113.9"`, nil, false},
 		{"ipv6 cidr", `ip = "2001:db8::/32"`, func(c *Connection) { c.IP = netip.MustParseAddr("2001:db8:1::5") }, true},
 		{"ipv6 cidr outside", `ip = "2001:db8::/32"`, func(c *Connection) { c.IP = netip.MustParseAddr("2001:db9::5") }, false},
+		{"ip matches an address with a zone", `ip = "fe80::1"`, func(c *Connection) { c.IP = netip.MustParseAddr("fe80::1%eth0") }, true},
+		{"cidr matches an address with a zone", `ip = "fe80::/10"`, func(c *Connection) { c.IP = netip.MustParseAddr("fe80::1%en0") }, true},
+		{"range matches an address with a zone", `ip = "fe80::1-fe80::9"`, func(c *Connection) { c.IP = netip.MustParseAddr("fe80::5%en0") }, true},
 		{"ipv4 rule against an ipv6 address", `ip = "0.0.0.0/0"`, func(c *Connection) { c.IP = netip.MustParseAddr("2001:db8::1") }, false},
 		{"ipv6 rule against an ipv4 address", `ip = "::/0"`, nil, false},
 
@@ -486,6 +489,33 @@ func TestNewMatcherRefusesInvalidSets(t *testing.T) {
 	_, err := NewMatcher(Set{Rules: []Rule{{}}})
 	if err == nil || !contains(err.Error(), "action") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// A set holds the rules of one origin, and two sets may not share one.
+// Otherwise a rule of the person's own could sit among the managed rules, or
+// two sets of one tier would be ranked as one.
+func TestNewMatcherRefusesMixedOrigins(t *testing.T) {
+	local := Set{Rules: []Rule{{Action: ActionDeny}}}
+	managed := Set{Rules: []Rule{{Action: ActionDeny, Origin: OriginManaged}}}
+	mixed := Set{Rules: []Rule{{Action: ActionDeny}, {Action: ActionAllow, Origin: OriginManaged}}}
+	for name, tc := range map[string]struct {
+		sets []Set
+		msg  string
+	}{
+		"rules of two origins in one set": {[]Set{mixed}, "rule 2 has another origin"},
+		"two managed sets":                {[]Set{managed, managed}, "two sets have the origin managed"},
+		"two local sets":                  {[]Set{local, local}, "two sets have the origin local"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, err := NewMatcher(tc.sets...)
+			if err == nil || !contains(err.Error(), tc.msg) || m != nil {
+				t.Fatalf("NewMatcher = %v, %v; want an error naming %q", m, err, tc.msg)
+			}
+		})
+	}
+	if _, err := NewMatcher(managed, local); err != nil {
+		t.Fatalf("a managed and a local set: %v", err)
 	}
 }
 
