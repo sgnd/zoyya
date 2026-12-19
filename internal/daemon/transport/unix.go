@@ -85,9 +85,9 @@ func Dial(ctx context.Context, path string, cfg DialConfig) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := PeerOf(c)
+	uid, err := serverAccount(c)
 	if err == nil {
-		err = checkServer(p, cfg.ServerUID)
+		err = checkServer(uid, cfg.ServerUID)
 	}
 	if err != nil {
 		_ = c.Close()
@@ -96,26 +96,39 @@ func Dial(ctx context.Context, path string, cfg DialConfig) (net.Conn, error) {
 	return c, nil
 }
 
+// serverAccount reads only the account of the process at the other end of c,
+// which is all the client checks. On macOS the kernel keeps the peer's
+// account once the peer has closed, but not its process ID, and a daemon
+// that refuses a busy client closes at once.
+func serverAccount(c net.Conn) (uint32, error) {
+	return fromKernel(c, uidOfFD)
+}
+
 // PeerOf reads the identity of the process at the other end of c from the
 // kernel.
 func PeerOf(c net.Conn) (Peer, error) {
+	return fromKernel(c, peerOfFD)
+}
+
+// fromKernel runs read on the socket of c.
+func fromKernel[T any](c net.Conn, read func(fd int) (T, error)) (T, error) {
+	var v T
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
-		return Peer{}, fmt.Errorf("a %T is not a unix socket: %w", c, ErrUntrusted)
+		return v, fmt.Errorf("a %T is not a unix socket: %w", c, ErrUntrusted)
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {
-		return Peer{}, err
+		return v, err
 	}
-	var p Peer
-	var perr error
-	if err := raw.Control(func(fd uintptr) { p, perr = peerOfFD(int(fd)) }); err != nil {
-		return Peer{}, err
+	var rerr error
+	if err := raw.Control(func(fd uintptr) { v, rerr = read(int(fd)) }); err != nil {
+		return v, err
 	}
-	if perr != nil {
-		return Peer{}, fmt.Errorf("reading the peer's identity: %w", perr)
+	if rerr != nil {
+		return v, fmt.Errorf("reading the peer's identity: %w", rerr)
 	}
-	return p, nil
+	return v, nil
 }
 
 // checkFolder: dir is a real folder owned by uid and writable by no other

@@ -5,6 +5,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -105,11 +106,46 @@ func TestDialRefusesAServerOfAnotherAccount(t *testing.T) {
 }
 
 func TestCheckServerRefusesAPeerOfAnotherAccount(t *testing.T) {
-	if err := checkServer(Peer{UID: 501}, 0); !errors.Is(err, ErrUntrusted) {
+	if err := checkServer(501, 0); !errors.Is(err, ErrUntrusted) {
 		t.Fatalf("err = %v", err)
 	}
-	if err := checkServer(Peer{UID: 0}, 0); err != nil {
+	if err := checkServer(0, 0); err != nil {
 		t.Fatalf("root server refused: %v", err)
+	}
+}
+
+// A daemon that refuses a busy client writes its answer and closes at once,
+// often before the client reads who the server is. That read must still
+// work then, or the client gets a transport error instead of the answer.
+func TestTheServersAccountIsReadAfterItClosed(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	ln := listen(t, path)
+	closed := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			err = c.Close()
+		}
+		closed <- err
+	}()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	// EOF: the server's close has reached this end.
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read = %v; want EOF after the server closed", err)
+	}
+	uid, err := serverAccount(c)
+	if err != nil {
+		t.Fatalf("reading the server's account after it closed: %v", err)
+	}
+	if uid != me() {
+		t.Fatalf("server account = %d; want %d", uid, me())
 	}
 }
 

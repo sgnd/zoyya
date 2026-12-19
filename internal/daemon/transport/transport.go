@@ -72,9 +72,9 @@ func DefaultPath() string {
 
 // checkServer refuses a server process that does not run as the account the
 // client expects: something else bound the socket.
-func checkServer(p Peer, want uint32) error {
-	if p.UID != want {
-		return fmt.Errorf("the process at the socket runs as account %d, not %d: it is not zoyyad: %w", p.UID, want, ErrUntrusted)
+func checkServer(uid, want uint32) error {
+	if uid != want {
+		return fmt.Errorf("the process at the socket runs as account %d, not %d: it is not zoyyad: %w", uid, want, ErrUntrusted)
 	}
 	return nil
 }

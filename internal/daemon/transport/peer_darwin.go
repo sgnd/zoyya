@@ -14,12 +14,9 @@ const xucredVersion = 0
 // peerOfFD reads LOCAL_PEERCRED and LOCAL_PEERPID: the account, the primary
 // group and the process of the peer.
 func peerOfFD(fd int) (Peer, error) {
-	x, err := unix.GetsockoptXucred(fd, unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+	x, err := xucredOf(fd)
 	if err != nil {
-		return Peer{}, fmt.Errorf("LOCAL_PEERCRED: %w", err)
-	}
-	if x.Version != xucredVersion {
-		return Peer{}, errors.New("LOCAL_PEERCRED: unknown xucred version")
+		return Peer{}, err
 	}
 	p := Peer{UID: x.Uid}
 	if x.Ngroups > 0 {
@@ -34,4 +31,25 @@ func peerOfFD(fd int) (Peer, error) {
 	}
 	p.PID = int32(pid)
 	return p, nil
+}
+
+// uidOfFD reads LOCAL_PEERCRED only: the account of the peer. It still
+// answers after the peer closed, where LOCAL_PEERPID gives ENOTCONN.
+func uidOfFD(fd int) (uint32, error) {
+	x, err := xucredOf(fd)
+	if err != nil {
+		return 0, err
+	}
+	return x.Uid, nil
+}
+
+func xucredOf(fd int) (*unix.Xucred, error) {
+	x, err := unix.GetsockoptXucred(fd, unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+	if err != nil {
+		return nil, fmt.Errorf("LOCAL_PEERCRED: %w", err)
+	}
+	if x.Version != xucredVersion {
+		return nil, errors.New("LOCAL_PEERCRED: unknown xucred version")
+	}
+	return x, nil
 }

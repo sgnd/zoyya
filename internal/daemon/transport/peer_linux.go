@@ -11,3 +11,9 @@ func peerOfFD(fd int) (Peer, error) {
 	}
 	return Peer{UID: u.Uid, GID: u.Gid, PID: u.Pid}, nil
 }
+
+// uidOfFD reads the account of the peer from SO_PEERCRED.
+func uidOfFD(fd int) (uint32, error) {
+	p, err := peerOfFD(fd)
+	return p.UID, err
+}
