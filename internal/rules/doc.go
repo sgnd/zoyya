@@ -1,0 +1,82 @@
+// Package rules is the rule engine of zoyya: the rules.toml file, its
+// validation, and the decision about one connection.
+//
+// The package has no platform code. It imports no operating system package,
+// opens no file and uses no cgo: the daemon hands it bytes and a description
+// of a connection, and gets back a decision. That keeps it testable on every
+// platform with the same test list.
+//
+// # The file
+//
+// Parse reads rules.toml and Marshal writes it. A file holds an optional mode
+// and a list of [[rule]] tables:
+//
+//	mode = "ask"
+//
+//	[[rule]]
+//	program = "/usr/bin/curl"
+//	host = "*.example.com"
+//	port = 443
+//	action = "allow"
+//
+// The keys of a rule are id, program, group, via, children, identity, signed,
+// owner, direction, host, match, ip, net, port, protocol, action,
+// expires, enabled, priority, protected, profile and note. Every key has a
+// default, so a rule names only what it limits. Parse says every fault of a
+// file at once, each naming the rule and the key (see ValidationError).
+//
+// # Matching and precedence
+//
+// NewMatcher compiles a set, and Matcher.Match decides a Connection. When
+// several rules match, the first of these that differs decides, the first
+// being the most important:
+//
+//  1. a rule with priority,
+//  2. the most specific destination: one IP or an exact host (one level; a
+//     range of one address is one IP), a domain (the deeper first), a glob, a
+//     regular expression, a range or CIDR (the narrower first, so a range never
+//     beats a name), DNS servers, broadcast, multicast, Bonjour, the local
+//     network, any. A range of the whole address space (0.0.0.0/0) is any,
+//  3. the narrower port range,
+//  4. a named protocol over any,
+//  5. a named program, then a program group, then any signed program, then
+//     any program,
+//  6. a via pair over a single program,
+//  7. a named owner over anyone,
+//  8. a named direction over any,
+//  9. deny over allow over ask.
+//
+// When all of that is equal, the rule that comes first in the file wins.
+// Hide and notify rules never decide: they mark the connection.
+//
+// # Hosts
+//
+// A host is read as a domain (example.com is that name and every name below
+// it; *.example.com is every name below it), as an exact name, as a glob
+// (* is any run of characters, ? one character) or as a regular expression.
+// Regular expressions are RE2, which runs in time linear in the host, are
+// anchored at both ends, blind to case, limited in size, and at most
+// MaxRegexRules rules may use one.
+//
+// # Tiers
+//
+// A rule has an Origin. Rules of OriginManaged sit above the person's own.
+// A managed deny is final. Any other managed verdict stands unless a local
+// rule is stricter (deny over ask over allow), so a person can tighten what
+// is managed and never loosen it. Nothing else of management lives here.
+//
+// # Expiry
+//
+// A temporary rule ends at an absolute time (expires = "2026-12-14T10:05:00Z",
+// UTC), so no state has to survive for it to end. A person types a span (5m);
+// ParseExpiry reads it and Expiry.Resolve fixes its end at the moment of
+// writing. A rule file refuses a span, because a span with no start would
+// never end. Match needs Query.Now for a rule with an end time; without it an
+// allow is skipped and a deny or ask still applies. A rule that ends with an
+// event (quit, logout, restart) is, without
+// Query.Inactive, skipped if it allows and kept if it denies or asks: unknown
+// state fails closed. With the callback the daemon says which are live. Each rule
+// may have an id (letters, digits, hyphen, underscore, dot; unique in its
+// file) that the daemon keeps its state under, since a position changes when a
+// rule is removed.
+package rules
