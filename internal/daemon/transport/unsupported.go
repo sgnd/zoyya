@@ -24,6 +24,9 @@ type Listener struct{}
 // Listen returns PLATFORM_UNSUPPORTED.
 func Listen(string, ListenConfig) (*Listener, error) { return nil, unsupported() }
 
+// MakeFolder returns PLATFORM_UNSUPPORTED.
+func MakeFolder(string) error { return unsupported() }
+
 // Accept returns PLATFORM_UNSUPPORTED.
 func (*Listener) Accept() (net.Conn, error) { return nil, unsupported() }
 

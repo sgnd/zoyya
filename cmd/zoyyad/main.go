@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -31,10 +30,10 @@ func main() {
 }
 
 // exitCode is the exit code of err: the one the catalog gives its code, or 1
-// for an error without a code.
+// for an error without a code. An error never exits 0.
 func exitCode(err error) int {
 	var oe *out.Error
-	if errors.As(err, &oe) {
+	if errors.As(err, &oe) && oe.Exit != out.ExitOK {
 		return oe.Exit
 	}
 	return out.ExitError
@@ -49,15 +48,15 @@ func run(ctx context.Context, path string) error {
 	return srv.Serve(ctx, ln)
 }
 
-// listen makes the socket folder when it is missing, then the socket and the
-// server. A folder that is there already is checked, never changed.
+// listen makes the socket folder, or sets the one there to its mode, then
+// the socket and the server.
 func listen(path string) (*transport.Listener, *daemon.Server, error) {
 	if path == "" {
 		return nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
 	}
-	if err := makeFolder(filepath.Dir(path)); err != nil {
-		return nil, nil, fmt.Errorf("making the socket folder: %w", err)
+	if err := transport.MakeFolder(filepath.Dir(path)); err != nil {
+		return nil, nil, fmt.Errorf("the socket folder: %w", err)
 	}
 	ln, err := transport.Listen(path, transport.ListenConfig{})
 	if err != nil {
@@ -71,39 +70,4 @@ func listen(path string) (*transport.Listener, *daemon.Server, error) {
 		return nil, nil, err
 	}
 	return ln, srv, nil
-}
-
-// folderMode is the mode of the socket folder: every account may reach the
-// socket, only root may change what is in the folder.
-const folderMode fs.FileMode = 0o755
-
-// makeFolder makes the socket folder dir with folderMode when it is missing.
-// Mkdir takes the process umask, so the mode is set again after it. The work
-// runs inside the parent folder (os.Root), so a link put in place of the new
-// folder cannot aim the chmod outside it. A folder that is there already is
-// left as it is; Listen checks it.
-func makeFolder(dir string) error {
-	parent, err := os.OpenRoot(filepath.Dir(dir))
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	name := filepath.Base(dir)
-	if err := parent.Mkdir(name, folderMode); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil
-		}
-		return err
-	}
-	if err := parent.Chmod(name, folderMode); err != nil {
-		return err
-	}
-	fi, err := parent.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() || fi.Mode().Perm() != folderMode {
-		return fmt.Errorf("%s is %v after it was made, not a folder with mode %#o", dir, fi.Mode(), folderMode)
-	}
-	return nil
 }

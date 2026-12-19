@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -116,37 +117,45 @@ func TestCheckServerRefusesAPeerOfAnotherAccount(t *testing.T) {
 }
 
 // A daemon that refuses a busy client writes its answer and closes at once,
-// often before the client reads who the server is. That read must still
-// work then, or the client gets a transport error instead of the answer.
-func TestTheServersAccountIsReadAfterItClosed(t *testing.T) {
+// often before the client reads who the server is. Dial must still accept
+// that server and hand the answer over, or the client gets a transport error
+// instead of the answer. The connect step waits until the server has closed,
+// so the order is fixed; the rest of Dial runs as it does in production.
+func TestDialAcceptsAServerThatAnsweredAndClosedFirst(t *testing.T) {
 	path := filepath.Join(sockDir(t), "d.sock")
 	ln := listen(t, path)
 	closed := make(chan error, 1)
 	go func() {
 		c, err := ln.Accept()
 		if err == nil {
-			err = c.Close()
+			_, err = c.Write([]byte("busy\n"))
+			if cerr := c.Close(); err == nil {
+				err = cerr
+			}
 		}
 		closed <- err
 	}()
-	c, err := net.Dial("unix", path)
+	connectThenWait := func(ctx context.Context, path string) (net.Conn, error) {
+		c, err := connect(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if err := <-closed; err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		return c, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dialVia(ctx, path, DialConfig{ServerUID: me()}, connectThenWait)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Dial refused a server that answered and closed: %v", err)
 	}
 	defer c.Close()
-	if err := <-closed; err != nil {
-		t.Fatal(err)
-	}
-	// EOF: the server's close has reached this end.
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("read = %v; want EOF after the server closed", err)
-	}
-	uid, err := serverAccount(c)
-	if err != nil {
-		t.Fatalf("reading the server's account after it closed: %v", err)
-	}
-	if uid != me() {
-		t.Fatalf("server account = %d; want %d", uid, me())
+	got, err := io.ReadAll(c)
+	if err != nil || string(got) != "busy\n" {
+		t.Fatalf("answer = %q, %v; want %q", got, err, "busy\n")
 	}
 }
 
@@ -453,6 +462,171 @@ func TestTheRuleForAFolderAboveTheSocket(t *testing.T) {
 				t.Fatalf("err = %v; want %v", err, ErrUntrusted)
 			}
 		})
+	}
+}
+
+// A service manager may start zoyyad with a strict umask. The socket still
+// gets its mode, set as it is made, and the umask is back afterwards.
+func TestListenSetsTheModeUnderAStrictUmask(t *testing.T) {
+	path := filepath.Join(sockDir(t), "d.sock")
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	ln, err := Listen(path, ListenConfig{})
+	after := syscall.Umask(0o077)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if after != 0o077 {
+		t.Fatalf("umask after Listen = %#o; want %#o", after, 0o077)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Type() != os.ModeSocket || fi.Mode().Perm() != 0o666 {
+		t.Fatalf("mode = %v; want a socket with 0666", fi.Mode())
+	}
+}
+
+// Between the bind and the check after it, a process that may write the
+// folder could put a link in place of the new socket. Listen sets no mode by
+// path, so the link's target keeps its mode, and the check refuses the link.
+func TestASocketSwappedForALinkAfterTheBindIsRefused(t *testing.T) {
+	dir := sockDir(t)
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "d.sock")
+	swap := func() {
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Error(err)
+		}
+	}
+	if ln, err := listenVia(path, ListenConfig{}, swap); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Stat(target); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the link's target changed: %v %v; want mode 0600", fi, err)
+	}
+}
+
+// A link at the socket path is never followed: the file it points at keeps
+// its mode.
+func TestListenLeavesTheTargetOfALinkAtTheSocketPathAlone(t *testing.T) {
+	dir := sockDir(t)
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "d.sock")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := Listen(path, ListenConfig{}); !errors.Is(err, ErrUntrusted) {
+		if ln != nil {
+			_ = ln.Close()
+		}
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Stat(target); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the link's target changed: %v %v", fi, err)
+	}
+}
+
+// MakeFolder makes the socket folder with mode 0755, also under a strict
+// umask.
+func TestMakeFolderMakesTheFolderWith0755(t *testing.T) {
+	dir := filepath.Join(sockDir(t), "run")
+	old := syscall.Umask(0o077)
+	err := MakeFolder(dir)
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("folder: %v %v; want a folder with 0755", fi, err)
+	}
+}
+
+// A folder left from before with a stricter mode would keep every account
+// but root from the socket. MakeFolder sets it to 0755.
+func TestMakeFolderSetsAnExistingFolderTo0755(t *testing.T) {
+	dir := filepath.Join(sockDir(t), "run")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("folder: %v %v; want 0755", fi, err)
+	}
+}
+
+// A link where the socket folder should be is refused and not followed: the
+// folder it points at keeps its mode.
+func TestMakeFolderDoesNotFollowALink(t *testing.T) {
+	base := sockDir(t)
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "run")
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeFolder(dir); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(target); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the link's target changed: %v %v", fi, err)
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Type() != os.ModeSymlink {
+		t.Fatalf("the link changed: %v %v", fi, err)
+	}
+}
+
+// An existing folder that other accounts could write may hold what they put
+// there; it is refused, not repaired.
+func TestMakeFolderRefusesAFolderOthersCanWrite(t *testing.T) {
+	dir := filepath.Join(sockDir(t), "run")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeFolder(dir); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o777 {
+		t.Fatalf("the folder changed: %v %v", fi, err)
+	}
+}
+
+// A folder of another account is refused and left as it is. /usr belongs to
+// root on Linux and macOS.
+func TestMakeFolderRefusesAFolderOfAnotherAccount(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root owns /usr")
+	}
+	before, err := os.Lstat("/usr")
+	if err != nil {
+		t.Skip("no /usr on this system")
+	}
+	if err := MakeFolder("/usr"); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if after, err := os.Lstat("/usr"); err != nil || after.Mode() != before.Mode() {
+		t.Fatalf("/usr changed: %v %v", after, err)
 	}
 }
 

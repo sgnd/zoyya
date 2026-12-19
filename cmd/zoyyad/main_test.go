@@ -13,6 +13,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/out"
 )
 
 func TestZoyyadAnswersStatus(t *testing.T) {
@@ -96,6 +97,11 @@ func TestZoyyadExitsWithTheCodesExit(t *testing.T) {
 	}
 	if got := exitCode(errors.New("listening failed")); got != 1 {
 		t.Errorf("an error without a code: exit %d; want 1", got)
+	}
+	// A typed error built without Errf has no exit code set; an error never
+	// exits 0.
+	if got := exitCode(&out.Error{Code: string(out.PlatformUnsupported)}); got != 1 {
+		t.Errorf("a typed error without an exit code: exit %d; want 1", got)
 	}
 }
 

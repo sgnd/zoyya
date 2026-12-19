@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -29,7 +30,18 @@ type Listener struct {
 // else can put a socket, a link or a file in its place. An entry already at
 // path is removed only when it is a socket nobody answers on; a link, a file
 // or a live socket stops Listen and is left as it is.
+//
+// The socket gets its mode as it is made, never by a change of mode by path
+// afterwards, which would follow a link put in its place. The process umask
+// is changed around the bind for that, so Listen runs at start, before other
+// work of the process makes files.
 func Listen(path string, cfg ListenConfig) (*Listener, error) {
+	return listenVia(path, cfg, nil)
+}
+
+// listenVia is Listen; bound, when not nil, runs right after the bind, where
+// a test stands in for another process that changes the folder.
+func listenVia(path string, cfg ListenConfig, bound func()) (*Listener, error) {
 	mode, err := cfg.mode()
 	if err != nil {
 		return nil, err
@@ -41,21 +53,96 @@ func Listen(path string, cfg ListenConfig) (*Listener, error) {
 	if err := removeStale(path); err != nil {
 		return nil, err
 	}
-	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	ln, err := bindWithMode(path, mode)
 	if err != nil {
-		return nil, fmt.Errorf("listening on %s: %w", path, err)
+		return nil, err
 	}
-	// The socket is made with the umask's mode, which only tightens it; the
-	// folder lets no other account swap the entry before the chmod.
-	if err := os.Chmod(path, mode); err != nil {
-		_ = ln.Close()
-		return nil, fmt.Errorf("setting the mode of %s: %w", path, err)
+	if bound != nil {
+		bound()
 	}
 	if err := checkSocket(path, uid, mode); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
 	return &Listener{ln: ln, path: path}, nil
+}
+
+// umaskMu keeps two binds of this package from changing the umask at once.
+var umaskMu sync.Mutex
+
+// bindWithMode binds a unix socket at path whose file has exactly mode. The
+// kernel gives a new socket file 0777 less the umask, on Linux and macOS.
+func bindWithMode(path string, mode fs.FileMode) (*net.UnixListener, error) {
+	umaskMu.Lock()
+	defer umaskMu.Unlock()
+	old := syscall.Umask(int(0o777 &^ mode))
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	syscall.Umask(old)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", path, err)
+	}
+	return ln, nil
+}
+
+// folderMode is the mode of the socket folder: every account may reach the
+// socket, only its owner may change what is in the folder.
+const folderMode fs.FileMode = 0o755
+
+// MakeFolder makes the socket folder dir with mode 0755, or sets a folder
+// already there to 0755. The folder must belong to the account the process
+// runs as and must not be writable by any other account; a link, a file, a
+// folder of another account or one others can write is refused with
+// ErrUntrusted and left as it is. The mode is set through an open descriptor
+// of the folder, never by path, so a link swapped in cannot redirect it.
+// The folders above dir are checked by Listen.
+func MakeFolder(dir string) error {
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return fmt.Errorf("the folder above %s: %w", dir, err)
+	}
+	defer parent.Close()
+	name := filepath.Base(dir)
+	if err := parent.Mkdir(name, folderMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("making %s: %w", dir, err)
+	}
+	// Lstat first: os.Root follows a link that stays inside the parent.
+	fi, err := parent.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("the socket folder %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("the socket folder %s is not a folder (a link or a file): %w", dir, ErrUntrusted)
+	}
+	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return fmt.Errorf("opening the socket folder %s: %w", dir, err)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("the socket folder %s: %w", dir, err)
+	}
+	if !os.SameFile(fi, opened) {
+		return fmt.Errorf("the socket folder %s changed while it was opened: %w", dir, ErrUntrusted)
+	}
+	uid := uint32(os.Geteuid())
+	if owner, ok := ownerOf(opened); !ok || owner != uid {
+		return fmt.Errorf("the socket folder %s is owned by account %d, not %d: %w", dir, owner, uid, ErrUntrusted)
+	}
+	if perm := opened.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("the socket folder %s is writable by other accounts (mode %#o); zoyyad does not repair it: %w", dir, perm, ErrUntrusted)
+	}
+	if err := f.Chmod(folderMode); err != nil {
+		return fmt.Errorf("setting the mode of %s: %w", dir, err)
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("the socket folder %s: %w", dir, err)
+	}
+	if after.Mode().Perm() != folderMode {
+		return fmt.Errorf("the socket folder %s has mode %#o after it was set, not %#o", dir, after.Mode().Perm(), folderMode)
+	}
+	return nil
 }
 
 // Accept waits for the next connection.
@@ -72,6 +159,18 @@ func (l *Listener) Addr() net.Addr { return l.ln.Addr() }
 // writable by no other account, and the path must be a socket, not a link.
 // After it connects, the server process must run as cfg.ServerUID.
 func Dial(ctx context.Context, path string, cfg DialConfig) (net.Conn, error) {
+	return dialVia(ctx, path, cfg, connect)
+}
+
+// connect opens a connection to the socket at path.
+func connect(ctx context.Context, path string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "unix", path)
+}
+
+// dialVia is Dial with its connect step given, so a test can fix the order
+// of the server's close and the client's checks.
+func dialVia(ctx context.Context, path string, cfg DialConfig, connect func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
 	if err := checkFolder(filepath.Dir(path), cfg.ServerUID); err != nil {
 		return nil, err
 	}
@@ -82,8 +181,7 @@ func Dial(ctx context.Context, path string, cfg DialConfig) (net.Conn, error) {
 	if err := isOwnedSocket(path, fi, cfg.ServerUID); err != nil {
 		return nil, err
 	}
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", path)
+	c, err := connect(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +303,8 @@ type folderFacts struct {
 }
 
 // systemGroups are the groups of the system, per GOOS, that may write a
-// folder above the socket: only root is in them on a stock system.
+// folder above the socket. On a stock system root is their only member; on
+// macOS the account daemon has the group daemon as its primary group.
 func systemGroups(goos string) []uint32 {
 	if goos == "darwin" {
 		return []uint32{0, 1} // wheel, daemon

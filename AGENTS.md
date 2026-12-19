@@ -21,7 +21,7 @@ Rules for AI coding agents working in this repository.
 | `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
 | `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. The account comes from the kernel, never from a request; the caller kind comes from `internal/caller`, and an unknown caller is stopped like an agent. A handler above read tier cannot be registered until the person check exists |
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
-| `internal/daemon/transport` | The local socket and the peer's identity from the kernel, per system (build tags). Other systems answer `PLATFORM_UNSUPPORTED` |
+| `internal/daemon/transport` | The local socket, its folder and the peer's identity from the kernel, per system (build tags). Modes are set as a file is made or through an open descriptor, never by path. Other systems answer `PLATFORM_UNSUPPORTED` |
 
 ## Commands
 
