@@ -293,8 +293,9 @@ func TestKeysListsEveryRowOnceInOrder(t *testing.T) {
 	}
 }
 
-// A key without a row has no tier, no confirm rows and needs no admin: a
-// lookup that cannot find the command says so, and the caller stops there.
+// A key without a row has no tier and no confirm rows, and needs admin: a
+// lookup that cannot find the command says so, and a caller that asks only
+// whether admin is needed gets the safe answer.
 func TestAKeyWithoutARowIsNotFound(t *testing.T) {
 	for _, k := range []Key{
 		{}, {Verb: "no-such-command"}, {Scope: "rule", Verb: "frobnicate"},
@@ -303,8 +304,8 @@ func TestAKeyWithoutARowIsNotFound(t *testing.T) {
 		if got, ok := TierOf(k); ok || got != 0 {
 			t.Errorf("TierOf(%+v) = %v, %v; want no tier and not found", k, got, ok)
 		}
-		if AdminOf(k) {
-			t.Errorf("AdminOf(%+v) = true for a key without a row", k)
+		if !AdminOf(k) {
+			t.Errorf("AdminOf(%+v) = false for a key without a row; want admin needed", k)
 		}
 		if cs := ConfirmsOf(k); len(cs) != 0 {
 			t.Errorf("ConfirmsOf(%+v) = %v for a key without a row", k, cs)
@@ -317,6 +318,9 @@ func TestAKeyWithoutARowIsNotFound(t *testing.T) {
 	}
 	if !AdminOf(Key{Scope: "rule", Verb: "create"}) {
 		t.Error("AdminOf(rule create) = false; a change needs admin")
+	}
+	if AdminOf(Key{Scope: "rule", Verb: "list"}) {
+		t.Error("AdminOf(rule list) = true; reading needs no admin")
 	}
 }
 

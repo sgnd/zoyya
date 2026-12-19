@@ -64,10 +64,15 @@ func TierOf(k Key) (Tier, bool) {
 func ConfirmsOf(k Key) []Confirm { return slices.Clone(confirmRows[k]) }
 
 // AdminOf says whether the command needs admin rights. Reading needs none;
-// every change does, apart from the commands in noAdmin.
+// every change does, apart from the commands in noAdmin. A key without a row
+// needs admin: when the command is not known, the safe answer is the strict
+// one.
 func AdminOf(k Key) bool {
 	t, ok := TierOf(k)
-	if !ok || t == TierRead {
+	if !ok {
+		return true
+	}
+	if t == TierRead {
 		return false
 	}
 	for _, e := range noAdmin {
