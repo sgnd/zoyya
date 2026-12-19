@@ -14,7 +14,7 @@ zoyya shows which program talks to which host, and lets you allow, deny or ask f
 
 ## Commands
 
-A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya VERB`. The command table has 66 commands under 18 top names. Only `zoyya version` and `zoyya schema` run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `zoyya schema` lists every command with its flags, safety tier, admin need and release.
+A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya VERB`, apart from the settings, which take a verb after `config` (`zoyya config get mode`). The command table has 66 commands under 18 top names. Only `zoyya version` and `zoyya schema` run today. Every other command answers `NOT_BUILT` (exit 1) until its work lands. `zoyya schema` lists every command with its flags, safety tier, admin need and release.
 
 | Group | Names |
 |---|---|
@@ -24,8 +24,8 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 
 - Ask any level for its next words with `--help`, for example `zoyya rule --help`. `zoyya --help` starts with five commands in order of first use.
 - The output is plain text at a terminal and one JSON envelope when piped. `-o json` or `-o text` decides either way.
-- Plain synonyms: `ls` for `list`, `rm` for `remove`, and the plural of a noun such as `rules`.
-- An agent may read and may tighten (create a deny rule). A command that loosens is for a person: an agent gets `NEEDS_PERSON` and the command to run.
+- Plain synonyms: `ls` for `list`, `rm` for `remove`, and the plurals of five nouns: `rules`, `profiles`, `connections`, `requests`, `hostlists`.
+- The tier table marks what an AI agent may do: read, and tighten (create a deny rule). It marks every command that loosens as person-only: no flag opens it for an agent. Nothing checks a tier yet, so until that check lands every command above read tier answers `NOT_BUILT`.
 
 ## Build
 

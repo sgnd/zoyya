@@ -259,7 +259,7 @@ var tierSentence = map[Tier]string{
 	TierProtected: "It changes a protected target. It needs a person's yes.",
 	TierDangerous: "It cannot be undone. It needs a person's yes.",
 	TierSafety:    "It turns off a check of zoyya. It needs a person's yes.",
-	TierPerson:    "Only a person runs it. An agent gets NEEDS_PERSON.",
+	TierPerson:    "Only a person runs it. No flag opens it for an agent.",
 }
 
 // safetyLine is the Safety line of help, generated from the tier table: the

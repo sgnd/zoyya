@@ -217,3 +217,38 @@ func TestAgentsLayoutNamesEveryPackageFolder(t *testing.T) {
 		}
 	}
 }
+
+// The README's line on synonyms names every synonym the table has, and the
+// official word each one stands for: a reader learns which plurals work.
+func TestReadmeNamesEverySynonym(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "- Plain synonyms:") {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatal("README.md has no line on synonyms")
+	}
+	var spans []string
+	for _, m := range inlineSpan.FindAllStringSubmatch(line, -1) {
+		spans = append(spans, m[1])
+	}
+	for syn, word := range synonyms {
+		if !slices.Contains(spans, syn) {
+			t.Errorf("the README line on synonyms does not name `%s`", syn)
+		}
+		if len(syn) == 2 && !slices.Contains(spans, word) {
+			t.Errorf("the README line on synonyms does not name `%s`, which `%s` stands for", word, syn)
+		}
+	}
+	for _, s := range spans {
+		if _, ok := synonyms[s]; !ok && s != "list" && s != "remove" {
+			t.Errorf("the README line on synonyms names `%s`, which is no synonym", s)
+		}
+	}
+}
