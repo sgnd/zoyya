@@ -422,31 +422,40 @@ func TestParseTooManyRegexRules(t *testing.T) {
 	}
 }
 
-// Deep nesting must be refused before the TOML library recurses on it.
+// wantGuard checks that the guard in front of the TOML library refused the
+// file with its own error. Without the guard the same files still fail, as a
+// TOML syntax error or as an unknown field, so ErrInvalid alone proves nothing.
+func wantGuard(t *testing.T, err error, msg string) {
+	t.Helper()
+	var se *SyntaxError
+	if !errors.As(err, &se) || !contains(se.Msg, msg) {
+		t.Fatalf("error = %v, want the guard's own error naming %q", err, msg)
+	}
+}
+
+// Deep nesting must be refused by the guard before the TOML library recurses
+// on it. The inputs are small on purpose: they stay harmless when the guard is
+// switched off to see these tests fail.
 func TestParseRefusesDeepNesting(t *testing.T) {
-	deep := "a = " + strings.Repeat("[", 1<<20) + strings.Repeat("]", 1<<20) + "\n"
+	over := maxNesting + 1
 	for name, src := range map[string]string{
-		"arrays":       deep,
-		"inline table": "a = " + strings.Repeat("{b=", 1<<18) + "1" + strings.Repeat("}", 1<<18) + "\n",
-		"unclosed":     strings.Repeat("[", 1<<20),
+		"arrays":                    "a = " + strings.Repeat("[", over) + strings.Repeat("]", over) + "\n",
+		"an inline table in arrays": "a = " + strings.Repeat("[", maxNesting) + "{}" + strings.Repeat("]", maxNesting) + "\n",
+		"unclosed":                  strings.Repeat("[", 1000),
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
 			_, err := Parse([]byte(src))
-			if !errors.Is(err, ErrInvalid) {
-				t.Fatalf("error = %v, want ErrInvalid", err)
-			}
-			if time.Since(start) > 5*time.Second {
-				t.Fatalf("took %v", time.Since(start))
-			}
+			wantGuard(t, err, "nest deeper than 8")
 		})
 	}
 }
 
 // TOML lets a multi-line string close with up to two more quotes. The guard
-// must close it the same way, or the brackets after it go uncounted.
+// must close it the same way, or the brackets after it go uncounted: a guard
+// that closes the string early reads the extra quote as the start of another
+// string and skips the brackets.
 func TestParseRefusesNestingBehindExtraQuotes(t *testing.T) {
-	deep := strings.Repeat("[", 1<<20)
+	deep := strings.Repeat("[", maxNesting+1)
 	for name, src := range map[string]string{
 		"basic, one extra quote":    "x = [\"\"\"a\"\"\"\", " + deep,
 		"basic, two extra quotes":   "x = [\"\"\"a\"\"\"\"\", " + deep,
@@ -454,9 +463,8 @@ func TestParseRefusesNestingBehindExtraQuotes(t *testing.T) {
 		"literal, two extra quotes": "x = ['''a''''', " + deep,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Parse([]byte(src)); !errors.Is(err, ErrInvalid) {
-				t.Fatalf("error = %v, want ErrInvalid", err)
-			}
+			_, err := Parse([]byte(src))
+			wantGuard(t, err, "nest deeper than 8")
 		})
 	}
 }
