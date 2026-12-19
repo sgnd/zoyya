@@ -60,8 +60,8 @@ func TierOf(k Key) (Tier, bool) {
 }
 
 // ConfirmsOf returns the cases in which the command needs more than its base
-// tier, loosest first.
-func ConfirmsOf(k Key) []Confirm { return confirmRows[k] }
+// tier, loosest first. The result is a copy: a caller may change it.
+func ConfirmsOf(k Key) []Confirm { return slices.Clone(confirmRows[k]) }
 
 // AdminOf says whether the command needs admin rights. Reading needs none;
 // every change does, apart from the commands in noAdmin.
@@ -76,20 +76,6 @@ func AdminOf(k Key) bool {
 		}
 	}
 	return true
-}
-
-// HasPersonRow reports whether a command is person-only for an agent: its
-// base tier is person, or one of its cases is.
-func HasPersonRow(k Key) bool {
-	if t, _ := TierOf(k); t == TierPerson {
-		return true
-	}
-	for _, c := range ConfirmsOf(k) {
-		if c.Tier == TierPerson {
-			return true
-		}
-	}
-	return false
 }
 
 // Keys returns every key that has a tier row, in the order of noun, area
