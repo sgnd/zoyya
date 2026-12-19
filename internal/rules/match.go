@@ -1,0 +1,546 @@
+package rules
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Matcher decides connections against one or two sets of rules, a managed set
+// above the person's own. It holds no state that a match changes, so any
+// number of goroutines may call Match.
+type Matcher struct {
+	rules []compiled // managed rules first, then local, each in file order
+}
+
+// The kinds of destination, as a rule can name them. How specific each kind is
+// comes from destClass, not from the order here.
+const (
+	destIP = iota
+	destExact
+	destRange
+	destDomain
+	destGlob
+	destRegex
+	destDNS
+	destBroadcast
+	destMulticast
+	destBonjour
+	destLocal
+	destAny
+)
+
+// destClass ranks the kinds of destination, the lower the more specific: an
+// exact address or an exact host (one level), then a domain (the deeper
+// first), a glob, a regular expression, an address range (the narrower
+// first), DNS servers, broadcast, multicast, Bonjour, the local network, any.
+// A range as wide as the whole address space is any.
+var destClass = [...]int{
+	destIP: 0, destExact: 0, destDomain: 1, destGlob: 2, destRegex: 3, destRange: 4,
+	destDNS: 5, destBroadcast: 6, destMulticast: 7, destBonjour: 8, destLocal: 9, destAny: 10,
+}
+
+// Positions in a rank. A rank is compared from the first to the last place;
+// the first place that differs decides, the lower number winning. This is the
+// order of the rule precedence: priority, destination, port, protocol, program,
+// via, owner, direction, action.
+const (
+	rkPriority = iota
+	rkDest
+	rkDestSub1
+	rkDestSub2
+	rkPort
+	rkProtocol
+	rkProgram
+	rkVia
+	rkOwner
+	rkDirection
+	rkAction
+	rankLen
+)
+
+type rank [rankLen]int
+
+type compiled struct {
+	ref  RuleRef
+	rank rank
+
+	kind   int // the kind of destination, for matching
+	spec   ipSpec
+	name   string // exact name, or the domain
+	suffix string // "." + domain
+	strict bool   // *.domain: below the domain, not the domain itself
+	glob   string
+	re     *regexp.Regexp
+
+	anyProgram bool
+	idKind     byte // 0 none, 's' signer, 'h' sha256
+	idValue    string
+}
+
+// NewMatcher checks the sets and compiles their rules. A rule carries its own
+// origin, every rule of a set must have the same one, and two sets may not have
+// the same one.
+func NewMatcher(sets ...Set) (*Matcher, error) {
+	var managed, local []compiled
+	seen := map[Origin]bool{}
+	for _, s := range sets {
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		if len(s.Rules) == 0 {
+			continue
+		}
+		origin := s.Rules[0].Origin
+		for i := range s.Rules {
+			if s.Rules[i].Origin != origin {
+				return nil, fmt.Errorf("rules: rule %d has another origin than rule 1: a set holds one origin", i+1)
+			}
+		}
+		if seen[origin] {
+			return nil, fmt.Errorf("rules: two sets have the origin %s", origin)
+		}
+		seen[origin] = true
+		for i := range s.Rules {
+			c, err := compile(i+1, s.Rules[i])
+			if err != nil {
+				return nil, err
+			}
+			if origin == OriginManaged {
+				managed = append(managed, c)
+			} else {
+				local = append(local, c)
+			}
+		}
+	}
+	return &Matcher{rules: append(managed, local...)}, nil
+}
+
+func compile(num int, r Rule) (compiled, error) {
+	c := compiled{ref: RuleRef{Origin: r.Origin, Number: num, Rule: r}}
+	c.anyProgram = r.Program == "" || r.Program == "*"
+	if r.Identity != "" {
+		if rest, ok := strings.CutPrefix(r.Identity, "signer:"); ok {
+			c.idKind, c.idValue = 's', rest
+		} else if rest, ok := strings.CutPrefix(r.Identity, "sha256:"); ok {
+			c.idKind, c.idValue = 'h', strings.ToLower(rest)
+		}
+	}
+
+	rk := &c.rank
+	rk[rkPriority] = b2i(!r.Priority)
+	rk[rkDest] = destAny
+	switch {
+	case r.IP != "":
+		spec, msg := parseIPSpec(r.IP)
+		if msg != "" {
+			return c, fmt.Errorf("rules: rule %d: ip: %s", num, msg)
+		}
+		c.spec = spec
+		if spec.lo == spec.hi {
+			rk[rkDest] = destIP
+		} else {
+			rk[rkDest] = destRange
+			rk[rkDestSub1] = addrWidth(spec.lo, spec.hi)
+		}
+	case r.Net != NetNone:
+		rk[rkDest] = map[NetClass]int{NetDNS: destDNS, NetBroadcast: destBroadcast, NetMulticast: destMulticast, NetBonjour: destBonjour, NetLocal: destLocal}[r.Net]
+	case r.Host != "" && r.Host != "*":
+		host := strings.ToLower(r.Host)
+		switch r.Match {
+		case MatchExact:
+			rk[rkDest] = destExact
+			c.name = host
+		case MatchGlob:
+			rk[rkDest] = destGlob
+			c.glob = host
+			rk[rkDestSub1] = maxHostBytes + 1 - globLiterals(host)
+		case MatchRegex:
+			re, msg := compileRegex(r.Host)
+			if msg != "" {
+				return c, fmt.Errorf("rules: rule %d: host: %s", num, msg)
+			}
+			rk[rkDest] = destRegex
+			c.re = re
+		default:
+			rk[rkDest] = destDomain
+			name, strict := strings.CutPrefix(host, "*.")
+			c.name, c.suffix, c.strict = name, "."+name, strict
+			rk[rkDestSub1] = 128 - (strings.Count(name, ".") + 1)
+			rk[rkDestSub2] = b2i(!strict)
+		}
+	}
+
+	c.kind = rk[rkDest]
+	rk[rkDest] = destClass[c.kind]
+	if c.kind == destRange && wholeSpace(c.spec) {
+		rk[rkDest], rk[rkDestSub1] = destClass[destAny], 0
+	}
+
+	if r.Port.IsAny() {
+		rk[rkPort] = 65536
+	} else {
+		rk[rkPort] = int(r.Port.Hi) - int(r.Port.Lo) + 1
+	}
+	rk[rkProtocol] = b2i(!r.Protocol.Set)
+	switch {
+	case !c.anyProgram:
+		rk[rkProgram] = 0
+	case r.Group != "":
+		rk[rkProgram] = 1
+	case r.Signed:
+		rk[rkProgram] = 2
+	default:
+		rk[rkProgram] = 3
+	}
+	rk[rkVia] = b2i(r.Via == "")
+	rk[rkOwner] = b2i(r.Owner == OwnerAnyone)
+	rk[rkDirection] = b2i(r.Direction == DirectionAny)
+	switch r.Action {
+	case ActionDeny:
+		rk[rkAction] = 0
+	case ActionAllow:
+		rk[rkAction] = 1
+	case ActionAsk:
+		rk[rkAction] = 2
+	default:
+		rk[rkAction] = 3
+	}
+	return c, nil
+}
+
+// wholeSpace reports whether a range covers every address of its family. It
+// says nothing about the destination, so it ranks as any destination.
+func wholeSpace(s ipSpec) bool {
+	bits := 128
+	if s.lo.Is4() {
+		bits = 32
+	}
+	return s.lo.IsUnspecified() && addrWidth(s.lo, s.hi) == bits
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// less reports whether a takes precedence over b.
+func (a *compiled) less(b *compiled) bool {
+	for i := 0; i < rankLen; i++ {
+		if a.rank[i] != b.rank[i] {
+			return a.rank[i] < b.rank[i]
+		}
+	}
+	return a.ref.Number < b.ref.Number
+}
+
+// Ordered lists every rule in the order of precedence: the managed rules first,
+// then the person's, each from the rule that wins down. The slice is a copy.
+func (m *Matcher) Ordered() []RuleRef {
+	if m == nil {
+		return nil
+	}
+	idx := make([]int, len(m.rules))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(x, y int) bool {
+		a, b := &m.rules[idx[x]], &m.rules[idx[y]]
+		if a.ref.Origin != b.ref.Origin {
+			return a.ref.Origin > b.ref.Origin
+		}
+		return a.less(b)
+	})
+	out := make([]RuleRef, len(idx))
+	for i, j := range idx {
+		out[i] = m.rules[j].ref
+	}
+	return out
+}
+
+// facts are the parts of a connection every rule reads, worked out once.
+type facts struct {
+	host    string
+	hostOK  bool
+	ip      netip.Addr
+	ipOK    bool
+	parents []Program
+	// cut tells that the chain of parents is longer than the engine reads.
+	cut bool
+
+	broadcast, multicast, bonjour bool
+	// private tells that the address is in a private or link-local range,
+	// which a local rule falls back on when the platform does not say.
+	private bool
+}
+
+var (
+	bonjourV4 = netip.MustParseAddr("224.0.0.251")
+	bonjourV6 = netip.MustParseAddr("ff02::fb")
+	limitedV4 = netip.MustParseAddr("255.255.255.255")
+)
+
+func newFacts(c *Connection) facts {
+	f := facts{broadcast: c.Broadcast}
+	host := strings.TrimSuffix(strings.ToLower(c.Host), ".")
+	if host != "" && len(host) <= maxHostBytes {
+		f.host, f.hostOK = host, true
+	}
+	if c.IP.IsValid() {
+		ip := c.IP.WithZone("").Unmap()
+		f.ip, f.ipOK = ip, true
+		f.broadcast = f.broadcast || ip == limitedV4
+		f.multicast = ip.IsMulticast()
+		f.bonjour = ip == bonjourV4 || ip == bonjourV6
+		f.private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	f.parents = c.Parents
+	if len(f.parents) > maxParents {
+		f.parents, f.cut = f.parents[:maxParents], true
+	}
+	return f
+}
+
+// Match decides a connection. It never panics, whatever the connection holds.
+//
+// Within one set the rule that wins is the one that comes first by the
+// precedence of Ordered. A managed rule that denies is final. Otherwise a rule
+// of the person's own may only tighten a managed verdict: it wins when it is
+// stricter (deny over ask over allow), and loses when it is not.
+func (m *Matcher) Match(q Query, c Connection) Decision {
+	var d Decision
+	if m == nil {
+		return d
+	}
+	f := newFacts(&c)
+	var bestManaged, bestLocal *compiled
+	for i := range m.rules {
+		r := &m.rules[i]
+		rule := &r.ref.Rule
+		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) || r.ended(&q) {
+			continue
+		}
+		if !r.matches(&c, &f) {
+			continue
+		}
+		if q.Inactive != nil && q.Inactive(r.ref) {
+			continue
+		}
+		switch rule.Action {
+		case ActionHide:
+			d.Hide = true
+		case ActionNotify:
+			d.Notify = true
+		default:
+			best := &bestLocal
+			if r.ref.Origin == OriginManaged {
+				best = &bestManaged
+			}
+			if *best == nil || r.less(*best) {
+				*best = r
+			}
+		}
+	}
+	win := bestManaged
+	switch {
+	case bestManaged == nil:
+		win = bestLocal
+	case bestLocal != nil && bestLocal.ref.Rule.Action.strictness() > bestManaged.ref.Rule.Action.strictness():
+		win = bestLocal
+	}
+	if win != nil {
+		d.Matched = true
+		d.Verdict = win.ref.Rule.Action
+		d.Origin = win.ref.Origin
+		d.Number = win.ref.Number
+		d.Rule = win.ref.Rule
+	}
+	return d
+}
+
+// ended reports whether the rule's life is over, or cannot be shown to be
+// still going. When the life cannot be shown (no clock, a span with no start,
+// an event nobody can confirm) the rule fails closed: an allow is skipped, and
+// a deny or an ask still holds the connection back. A rule with an end time
+// that is known to have passed has ended whatever it does.
+func (r *compiled) ended(q *Query) bool {
+	rule := &r.ref.Rule
+	switch e := rule.Expires; e.Kind {
+	case ExpiresAt:
+		if q.Now.IsZero() {
+			return !holdsBack(rule.Action)
+		}
+		return !q.Now.Before(e.End)
+	case ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
+		return q.Inactive == nil && rule.Action == ActionAllow
+	case ExpiresAfter:
+		// A span has no start. NewMatcher refuses it; this is a second lock.
+		return !holdsBack(rule.Action)
+	}
+	return false
+}
+
+func (r *compiled) matches(c *Connection, f *facts) bool {
+	rule := &r.ref.Rule
+	if rule.Direction != DirectionAny && rule.Direction != c.Direction {
+		return false
+	}
+	switch rule.Owner {
+	case OwnerMe:
+		if c.Account != AccountMe {
+			return false
+		}
+	case OwnerSystem:
+		if c.Account != AccountSystem {
+			return false
+		}
+	}
+	if !rule.Protocol.matches(c.Protocol) {
+		return false
+	}
+	if !rule.Port.IsAny() && !rule.Port.Contains(c.Port) {
+		return false
+	}
+	return r.programMatches(c, f) && r.destMatches(c, f)
+}
+
+func (r *compiled) programMatches(c *Connection, f *facts) bool {
+	rule := &r.ref.Rule
+	switch {
+	case rule.Via != "":
+		if !sameProgram(rule.Via, &c.Program) {
+			return false
+		}
+		for i := range f.parents {
+			if r.namedOrGrouped(&f.parents[i]) {
+				return true
+			}
+		}
+		return f.cut && holdsBack(rule.Action)
+	case !r.anyProgram:
+		if r.namedAndPinned(&c.Program) {
+			return true
+		}
+		if rule.Children {
+			for i := range f.parents {
+				if r.namedAndPinned(&f.parents[i]) {
+					return true
+				}
+			}
+			return f.cut && holdsBack(rule.Action)
+		}
+		return false
+	case rule.Group != "":
+		return hasGroup(&c.Program, rule.Group)
+	case rule.Signed:
+		return c.Program.Signed
+	}
+	return true
+}
+
+// holdsBack reports whether the action stops or asks about a connection. When
+// the chain of parents is too long to read, a rule that holds back matches
+// whatever the unread parents are: a program must not escape a deny by
+// starting itself through a long chain of shells. A rule that lets a
+// connection pass does not match what it cannot see.
+func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
+
+// namedOrGrouped is the program side of a via rule: the program or the group
+// of the rule, read against one program of the parent chain.
+func (r *compiled) namedOrGrouped(p *Program) bool {
+	if !r.anyProgram {
+		return sameProgram(r.ref.Rule.Program, p)
+	}
+	return hasGroup(p, r.ref.Rule.Group)
+}
+
+func (r *compiled) namedAndPinned(p *Program) bool {
+	if !sameProgram(r.ref.Rule.Program, p) {
+		return false
+	}
+	switch r.idKind {
+	case 's':
+		return p.Signed && p.Signer == r.idValue
+	case 'h':
+		return p.Hash != "" && strings.EqualFold(p.Hash, r.idValue)
+	}
+	return true
+}
+
+func hasGroup(p *Program, group string) bool {
+	for _, g := range p.Groups {
+		if g == group {
+			return true
+		}
+	}
+	return false
+}
+
+// sameProgram compares the program of a rule with a program: a path, or an
+// identifier. A Windows path is compared without regard to case or to the
+// kind of slash.
+func sameProgram(rule string, p *Program) bool {
+	if strings.ContainsAny(rule, `/\`) {
+		if p.Path == "" {
+			return false
+		}
+		if isWindowsPath(rule) {
+			return strings.EqualFold(windowsSlashes(rule), windowsSlashes(p.Path))
+		}
+		return rule == p.Path
+	}
+	return p.ID != "" && rule == p.ID
+}
+
+func isWindowsPath(s string) bool {
+	return strings.HasPrefix(s, `\\`) || (len(s) >= 3 && isASCIILetter(s[0]) && s[1] == ':' && (s[2] == '\\' || s[2] == '/'))
+}
+
+func windowsSlashes(s string) string { return strings.ReplaceAll(s, "/", `\`) }
+
+func (r *compiled) destMatches(c *Connection, f *facts) bool {
+	switch r.kind {
+	case destIP, destRange:
+		if !f.ipOK || f.ip.Is4() != r.spec.lo.Is4() {
+			return false
+		}
+		if r.spec.isCIDR {
+			return r.spec.prefix.Contains(f.ip)
+		}
+		return f.ip.Compare(r.spec.lo) >= 0 && f.ip.Compare(r.spec.hi) <= 0
+	case destExact:
+		return f.hostOK && f.host == r.name
+	case destDomain:
+		if !f.hostOK {
+			return false
+		}
+		return (!r.strict && f.host == r.name) || strings.HasSuffix(f.host, r.suffix)
+	case destGlob:
+		return f.hostOK && globMatch(r.glob, f.host)
+	case destRegex:
+		return f.hostOK && r.re.MatchString(f.host)
+	case destDNS:
+		return c.DNS
+	case destBroadcast:
+		return f.broadcast
+	case destMulticast:
+		return f.multicast
+	case destBonjour:
+		return f.bonjour
+	case destLocal:
+		switch c.Locality {
+		case LocalityLocal:
+			return true
+		case LocalityRemote:
+			return false
+		}
+		// The platform did not say: a rule that holds back falls back on the
+		// private and link-local ranges, a rule that lets pass does not match.
+		return f.private && holdsBack(r.ref.Rule.Action)
+	}
+	return true
+}
