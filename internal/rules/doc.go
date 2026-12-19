@@ -29,10 +29,10 @@
 // a limit, is refused at the first such fault.
 //
 // Before the TOML library reads a file, Parse refuses a file larger than
-// MaxFileBytes (4 MiB), arrays and inline tables nested deeper than 8 levels,
-// and a key of more than 8 parts or 128 bytes, counted with its table and the
-// inline tables it sits in; a table name has the same limits. A rules file
-// needs far less. The library stores the whole path of every key, so these
+// MaxFileBytes (4 MiB), one whose arrays and inline tables nest deeper than 8
+// levels, and one with a key of more than 8 parts or 128 bytes, counted with
+// its table and the inline tables it sits in; a table name has the same
+// limits. A rules file needs far less. The library stores the whole path of every key, so these
 // limits keep the work of reading a file in step with its size. Such a file
 // is refused whole with a LimitError, which matches ErrTooLarge.
 //
@@ -73,12 +73,13 @@
 // whatever they match: a pattern that matches every name (?* or .+) still
 // ranks above every address range, so such an allow beats a deny on a range.
 // Write a pattern as narrow as you mean it.
+//
 // Regular expressions are RE2, which runs in time linear in the host, are
 // anchored at both ends, blind to case, and at most 256 bytes and 500 program
 // steps; at most 64 rules of a file (MaxRegexRules) may use one. A glob is at
 // most 128 bytes with at most 8 stars; at most 256 rules of a file
-// (MaxGlobRules) may use one. Both counts are checked before any pattern is
-// read, so a rule past a count is refused without being compiled.
+// (MaxGlobRules) may use one. Both counts come before the pattern of a rule is
+// checked, so a rule past a count is refused without being compiled.
 //
 // # Networks
 //
