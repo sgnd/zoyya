@@ -202,8 +202,9 @@ func TestThereIsNoHelpCommand(t *testing.T) {
 	}
 }
 
-// The Safety line of a person-only command says so, and the person-only
-// Short is generated, not typed twice.
+// The help of a person-only command says so twice: its Short, typed in the
+// table, ends with (person only), and the Safety line is generated from the
+// tier. A table test ties the Short to the tier.
 func TestPersonOnlyHelp(t *testing.T) {
 	r := run(t, true, "request", "allow", "--help")
 	if !strings.Contains(r.stdout, "(person only)") || !strings.Contains(r.stdout, "Safety: person.") {
