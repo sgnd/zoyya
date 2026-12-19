@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Lstat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o755&^umask(t) {
+	if fi, err := os.Lstat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Fatalf("socket folder: %v %v", fi, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -85,21 +86,28 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	}
 }
 
-// umask reads the process's umask from a fresh file's mode.
-func umask(t *testing.T) os.FileMode {
-	t.Helper()
-	d, err := os.MkdirTemp("", "zm")
+// A service manager may start zoyyad with a strict umask. The socket folder
+// zoyyad makes must still be 0755, or no account but root reaches the socket.
+func TestTheSocketFolderIs0755UnderAStrictUmask(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(d)
-	p := filepath.Join(d, "probe")
-	if err := os.Mkdir(p, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(p)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "run", "zoyyad.sock")
+
+	old := syscall.Umask(0o077)
+	ln, _, err := listen(path)
+	syscall.Umask(old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return 0o777 &^ fi.Mode().Perm()
+	_ = ln.Close()
+	fi, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("socket folder mode = %v; want a folder with 0755", fi.Mode())
+	}
 }

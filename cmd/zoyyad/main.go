@@ -46,7 +46,7 @@ func listen(path string) (*transport.Listener, *daemon.Server, error) {
 		return nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
 	}
-	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := makeFolder(filepath.Dir(path)); err != nil {
 		return nil, nil, fmt.Errorf("making the socket folder: %w", err)
 	}
 	ln, err := transport.Listen(path, transport.ListenConfig{})
@@ -61,4 +61,39 @@ func listen(path string) (*transport.Listener, *daemon.Server, error) {
 		return nil, nil, err
 	}
 	return ln, srv, nil
+}
+
+// folderMode is the mode of the socket folder: every account may reach the
+// socket, only root may change what is in the folder.
+const folderMode fs.FileMode = 0o755
+
+// makeFolder makes the socket folder dir with folderMode when it is missing.
+// Mkdir takes the process umask, so the mode is set again after it. The work
+// runs inside the parent folder (os.Root), so a link put in place of the new
+// folder cannot aim the chmod outside it. A folder that is there already is
+// left as it is; Listen checks it.
+func makeFolder(dir string) error {
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	name := filepath.Base(dir)
+	if err := parent.Mkdir(name, folderMode); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	if err := parent.Chmod(name, folderMode); err != nil {
+		return err
+	}
+	fi, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || fi.Mode().Perm() != folderMode {
+		return fmt.Errorf("%s is %v after it was made, not a folder with mode %#o", dir, fi.Mode(), folderMode)
+	}
+	return nil
 }
