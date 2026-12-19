@@ -1,19 +1,47 @@
-// Command zoyya is a per-program firewall and network monitor for the
-// command line. This is the bootstrap: the command grammar lands next.
+// Command zoyya is the entry point of the zoyya command line, a per-program
+// firewall and network monitor. It hands the arguments to the command table
+// in internal/cli.
 package main
 
 import (
-	"fmt"
 	"io"
 	"os"
+	"sync"
+
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/cli"
 )
 
-// notBuilt is what every command answers until its work lands.
-const notBuilt = "zoyya: not built yet\n"
+// version is set at release time with -ldflags "-X main.version=...".
+var version = "dev"
 
-func run(stderr io.Writer) int {
-	fmt.Fprint(stderr, notBuilt)
-	return 1
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func main() { os.Exit(run(os.Stderr)) }
+func run(args []string, stdout, stderr io.Writer) int {
+	return cli.Run(args, cli.Env{
+		Stdout:           stdout,
+		Stderr:           stderr,
+		Version:          version,
+		StdoutIsTerminal: isTerminal(stdout),
+		Caller:           detectCaller,
+	})
+}
+
+// isTerminal reports whether w is a terminal. Anything else (a pipe, a file,
+// /dev/null, a program that reads the output) gets the JSON envelope, unless
+// -o says text.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && fdIsTerminal(f.Fd())
+}
+
+// detectCaller says who runs this command: a person, an AI agent or a script.
+// A terminal alone does not make a person (see package caller). The look at
+// the processes above this one costs a few reads, so it runs once, and only
+// when something asks.
+var detectCaller = sync.OnceValue(func() caller.Caller {
+	terminal := isTerminal(os.Stdin) && isTerminal(os.Stderr)
+	return caller.Detect(os.LookupEnv, terminal, caller.ParentAgent)
+})

@@ -1,0 +1,570 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/out"
+)
+
+type result struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+// run calls Run as a person at a terminal (terminal true) or as a program
+// that reads a pipe (terminal false).
+func run(t *testing.T, terminal bool, args ...string) result {
+	t.Helper()
+	var o, e bytes.Buffer
+	code := Run(args, Env{Stdout: &o, Stderr: &e, Version: "9.9.9", StdoutIsTerminal: terminal})
+	return result{code, o.String(), e.String()}
+}
+
+type envelope struct {
+	OK      bool            `json:"ok"`
+	Command string          `json:"command"`
+	Data    json.RawMessage `json:"data"`
+	Error   *struct {
+		Code       string `json:"code"`
+		Message    string `json:"message"`
+		Hint       string `json:"hint"`
+		Suggestion string `json:"suggestion"`
+	} `json:"error"`
+	Meta struct {
+		Contract int    `json:"contract"`
+		Version  string `json:"version"`
+	} `json:"meta"`
+}
+
+func decode(t *testing.T, s string) envelope {
+	t.Helper()
+	var e envelope
+	if err := json.Unmarshal([]byte(s), &e); err != nil {
+		t.Fatalf("stdout is not one JSON envelope: %v: %q", err, s)
+	}
+	return e
+}
+
+// Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
+// with the envelope of the command the caller typed.
+func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
+	built := map[string]bool{"version": true, "schema": true}
+	n := 0
+	for _, l := range Leaves() {
+		if built[l.Command()] {
+			continue
+		}
+		n++
+		r := run(t, false, append(append([]string{}, l.Path...), "somename")...)
+		if r.code != 1 {
+			t.Errorf("%q exit = %d, want 1", l.Command(), r.code)
+		}
+		e := decode(t, r.stdout)
+		if e.OK || e.Error == nil || e.Error.Code != "NOT_BUILT" {
+			t.Errorf("%q envelope = %+v, want error NOT_BUILT", l.Command(), e)
+			continue
+		}
+		if e.Command != l.Command() {
+			t.Errorf("%q command = %q", l.Command(), e.Command)
+		}
+		if !strings.Contains(e.Error.Hint, "not built yet") {
+			t.Errorf("%q hint = %q, want it to say the command is not built yet", l.Command(), e.Error.Hint)
+		}
+		if e.Meta.Contract != 1 || e.Meta.Version != "9.9.9" {
+			t.Errorf("%q meta = %+v", l.Command(), e.Meta)
+		}
+		if r.stderr != "" {
+			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
+		}
+	}
+	if n != 64 {
+		t.Fatalf("%d unbuilt leaves ran, want 64", n)
+	}
+}
+
+func TestNotBuiltForAPerson(t *testing.T) {
+	r := run(t, true, "rule", "list")
+	if r.code != 1 || r.stdout != "" {
+		t.Fatalf("got %+v", r)
+	}
+	for _, want := range []string{"NOT_BUILT", "not built yet", "hint:"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr %q does not contain %q", r.stderr, want)
+		}
+	}
+}
+
+// A real invocation with flags and a name still reaches the command.
+func TestARealCommandLineReachesTheCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"rule", "create", "--program", "Spotify", "--action", "deny"},
+		{"run", "--allow", "github.com", "--", "npm", "install"},
+		{"connection", "list", "--follow", "--since", "1h", "-n", "5"},
+		{"rule", "remove", "3", "4", "5", "6", "--yes"},
+	} {
+		e := decode(t, run(t, false, args...).stdout)
+		if e.Error == nil || e.Error.Code != "NOT_BUILT" {
+			t.Errorf("%v: envelope = %+v, want NOT_BUILT", args, e)
+		}
+	}
+}
+
+// -o picks the output. JSON by default when piped, text at a terminal.
+func TestOutputFlagAndDefault(t *testing.T) {
+	// Piped: the envelope.
+	if e := decode(t, run(t, false, "version").stdout); !e.OK {
+		t.Errorf("piped version = %+v", e)
+	}
+	// Terminal: plain text.
+	r := run(t, true, "version")
+	if r.code != 0 || r.stdout != "zoyya 9.9.9\n" || r.stderr != "" {
+		t.Errorf("terminal version = %+v", r)
+	}
+	// -o json at a terminal.
+	for _, args := range [][]string{{"-o", "json", "version"}, {"version", "-o", "json"}, {"version", "--output", "json"}, {"version", "--output=json"}, {"version", "-o=json"}} {
+		if e := decode(t, run(t, true, args...).stdout); !e.OK || e.Command != "version" {
+			t.Errorf("%v: %+v", args, e)
+		}
+	}
+	// -o text when piped.
+	if r := run(t, false, "version", "-o", "text"); r.stdout != "zoyya 9.9.9\n" {
+		t.Errorf("piped -o text = %+v", r)
+	}
+}
+
+func TestBadOutputValueIsAUsageError(t *testing.T) {
+	for _, args := range [][]string{{"version", "-o", "yaml"}, {"version", "--output=xml"}, {"version", "-o"}} {
+		for _, terminal := range []bool{true, false} {
+			r := run(t, terminal, args...)
+			if r.code != 2 {
+				t.Errorf("%v terminal=%v: exit = %d, want 2", args, terminal, r.code)
+			}
+			if !terminal {
+				if e := decode(t, r.stdout); e.Error == nil || e.Error.Code != "USAGE" {
+					t.Errorf("%v: %+v", args, e)
+				}
+			} else if !strings.Contains(r.stderr, "USAGE") {
+				t.Errorf("%v: stderr = %q", args, r.stderr)
+			}
+		}
+	}
+}
+
+// There is no --json and no --quiet.
+func TestNoJSONFlagAndNoQuietFlag(t *testing.T) {
+	for _, flag := range []string{"--json", "--quiet", "-q"} {
+		r := run(t, false, "rule", "list", flag)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("%s: %+v %+v", flag, r, e)
+		}
+	}
+}
+
+// After "--" every word belongs to the program command: -o there is not the output flag.
+func TestWordsAfterDoubleDashAreNotFlags(t *testing.T) {
+	r := run(t, false, "run", "--allow", "example.com", "--", "curl", "-o", "yaml", "-h")
+	e := decode(t, r.stdout)
+	if e.Command != "run" || e.Error == nil || e.Error.Code != "NOT_BUILT" {
+		t.Errorf("got %+v %+v", r, e)
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	e := decode(t, run(t, false, "version").stdout)
+	var d struct{ Version string }
+	if err := json.Unmarshal(e.Data, &d); err != nil || !e.OK || d.Version != "9.9.9" || e.Command != "version" {
+		t.Fatalf("envelope = %+v data = %s", e, e.Data)
+	}
+}
+
+// There is no --version flag: one job, one command.
+func TestThereIsNoVersionFlag(t *testing.T) {
+	r := run(t, false, "--version")
+	if r.code != 2 {
+		t.Errorf("exit = %d, want 2", r.code)
+	}
+}
+
+func TestSchemaListsEveryCommand(t *testing.T) {
+	r := run(t, false, "schema")
+	if r.code != 0 {
+		t.Fatalf("exit = %d: %s", r.code, r.stdout)
+	}
+	e := decode(t, r.stdout)
+	var d struct {
+		GlobalFlags []string `json:"global_flags"`
+		Commands    []struct {
+			Command string   `json:"command"`
+			Noun    string   `json:"noun"`
+			Area    string   `json:"area"`
+			Verb    string   `json:"verb"`
+			Flags   []string `json:"flags"`
+			Tier    string   `json:"tier"`
+			Admin   bool     `json:"admin"`
+			Release string   `json:"release"`
+			Confirm []struct {
+				Tier string `json:"tier"`
+				Flag string `json:"flag"`
+				When string `json:"when"`
+			} `json:"confirm"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(e.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Commands) != len(Leaves()) || len(d.Commands) != 66 {
+		t.Fatalf("schema has %d commands, table has %d", len(d.Commands), len(Leaves()))
+	}
+	if !slices.Equal(d.GlobalFlags, globalFlags) {
+		t.Errorf("global flags = %v, want %v", d.GlobalFlags, globalFlags)
+	}
+	byCommand := map[string]int{}
+	for i, c := range d.Commands {
+		byCommand[c.Command] = i
+	}
+	for _, l := range Leaves() {
+		i, ok := byCommand[l.Command()]
+		if !ok {
+			t.Errorf("schema lacks %q", l.Command())
+			continue
+		}
+		c := d.Commands[i]
+		tier, _ := TierOf(l.Key)
+		if c.Tier != tier.String() || c.Admin != AdminOf(l.Key) || c.Release != l.Release ||
+			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb {
+			t.Errorf("schema row of %q = %+v", l.Command(), c)
+		}
+		if !slices.Equal(c.Flags, l.Flags) {
+			t.Errorf("schema flags of %q = %v, table = %v", l.Command(), c.Flags, l.Flags)
+		}
+		if len(c.Confirm) != len(ConfirmsOf(l.Key)) {
+			t.Errorf("schema confirm of %q has %d rows, table %d", l.Command(), len(c.Confirm), len(ConfirmsOf(l.Key)))
+		}
+	}
+	// Spot checks by hand, one per field.
+	c := d.Commands[byCommand["rule group create"]]
+	if c.Noun != "rule" || c.Area != "group" || c.Verb != "create" || c.Release != "v0.5.0" || c.Tier != "change" || !c.Admin {
+		t.Errorf("rule group create = %+v", c)
+	}
+	c = d.Commands[byCommand["status"]]
+	if c.Noun != "" || c.Verb != "status" || c.Release != "v0.1.0" || c.Tier != "read" || c.Admin {
+		t.Errorf("status = %+v", c)
+	}
+	c = d.Commands[byCommand["rule create"]]
+	if len(c.Confirm) == 0 || c.Confirm[0].Tier != "person" || c.Confirm[0].When == "" {
+		t.Errorf("rule create confirm = %+v", c.Confirm)
+	}
+}
+
+func TestSchemaForAPerson(t *testing.T) {
+	r := run(t, true, "schema")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("got %+v", r)
+	}
+	if lines := strings.Count(r.stdout, "\n"); lines != 66 {
+		t.Errorf("%d lines, want one per command (66)", lines)
+	}
+	if !strings.Contains(r.stdout, "rule group create") {
+		t.Errorf("text schema lacks rule group create: %q", r.stdout)
+	}
+}
+
+func TestUnknownCommandIsAUsageError(t *testing.T) {
+	r := run(t, false, "nope")
+	e := decode(t, r.stdout)
+	if r.code != 2 || e.OK || e.Error == nil || e.Error.Code != "USAGE" {
+		t.Fatalf("got %+v %+v", r, e)
+	}
+	r = run(t, true, "nope")
+	if r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, "unknown command") || !strings.Contains(r.stderr, "hint:") {
+		t.Fatalf("person: %+v", r)
+	}
+}
+
+func TestUnknownWordAnswersWithTheSuggestion(t *testing.T) {
+	e := decode(t, run(t, false, "block").stdout)
+	if e.Error == nil || e.Error.Suggestion != "zoyya rule create --action deny" || !strings.Contains(e.Error.Hint, "`zoyya rule create --action deny`") {
+		t.Fatalf("block: %+v", e.Error)
+	}
+	r := run(t, true, "watch")
+	if r.code != 2 || !strings.Contains(r.stderr, "`zoyya connection list --follow`") {
+		t.Errorf("person watch: %+v", r)
+	}
+}
+
+// -h after "--", or as the value of a flag, is a word for the command, not
+// a request for help: the command runs.
+func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
+	for _, args := range [][]string{{"rule", "create", "--note", "-h"}, {"rule", "create", "--", "-h"}, {"rule", "create", "--note=x", "--", "--help"}} {
+		e := decode(t, run(t, false, args...).stdout)
+		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "rule create" {
+			t.Errorf("%v: envelope = %+v, want the command to run (NOT_BUILT)", args, e)
+		}
+	}
+	// The positive case: help as its own flag is help.
+	if e := decode(t, run(t, false, "rule", "create", "--note=x", "-h").stdout); !e.OK {
+		t.Errorf("rule create --note=x -h: %+v, want help", e)
+	}
+}
+
+// A flag the command does not have is a usage error that never echoes what
+// was typed.
+func TestUnknownFlagIsAUsageErrorAndIsNotEchoed(t *testing.T) {
+	const secret = "ghp_k3EpTh1sS3cretOut0fTheOutput"
+	for _, args := range [][]string{
+		{"rule", "list", "--" + secret},
+		{"rule", "list", "--token=" + secret},
+		{"rule", "list", "-" + secret[:3]},
+		{"service", "start", "--limit", "3"}, // a real flag, but not of this command
+	} {
+		for _, terminal := range []bool{true, false} {
+			r := run(t, terminal, args...)
+			if r.code != 2 {
+				t.Errorf("%v: exit = %d, want 2", args, r.code)
+			}
+			if strings.Contains(r.stdout+r.stderr, secret) {
+				t.Errorf("%v: the typed flag is echoed: %+v", args, r)
+			}
+			if strings.Contains(r.stdout+r.stderr, "--limit") && args[len(args)-2] != "--limit" {
+				t.Errorf("%v: names a flag that was not typed: %+v", args, r)
+			}
+		}
+	}
+}
+
+func TestUnknownFlagGetsASuggestion(t *testing.T) {
+	e := decode(t, run(t, false, "rule", "list", "--limt").stdout)
+	if e.Error == nil || e.Error.Code != "USAGE" || e.Error.Suggestion != "--limit" || !strings.Contains(e.Error.Hint, "`--limit`") {
+		t.Fatalf("rule list --limt: %+v", e.Error)
+	}
+}
+
+func TestAFlagThatNeedsAValueSaysSo(t *testing.T) {
+	r := run(t, false, "rule", "list", "--find")
+	e := decode(t, r.stdout)
+	if r.code != 2 || e.Error == nil || e.Error.Code != "USAGE" || !strings.Contains(e.Error.Message, "needs a value") {
+		t.Fatalf("got %+v %+v", r, e)
+	}
+}
+
+func TestHelpForAnUnknownCommandIsAUsageError(t *testing.T) {
+	for _, args := range [][]string{{"nope", "--help"}, {"rule", "nope", "-h"}, {"-h", "rule", "group", "nope"}} {
+		r := run(t, true, args...)
+		if r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, "USAGE") {
+			t.Errorf("person %v: %+v", args, r)
+		}
+		r = run(t, false, args...)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.OK || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("agent %v: %+v %+v", args, r, e)
+		}
+	}
+}
+
+// A word that is not in the table may be a secret typed in the wrong place.
+// It is never printed back, on stdout or stderr, in either mode; the
+// envelope names only the words that were found in the table.
+func TestTypedWordsThatAreNotInTheTableAreNeverEchoed(t *testing.T) {
+	const secret = "ghp_k3EpTh1sS3cretOut0fTheOutput"
+	tests := []struct {
+		args    []string
+		command string
+	}{
+		{[]string{secret}, ""},
+		{[]string{"rule", secret}, "rule"},
+		{[]string{"rule", "group", secret, "streaming"}, "rule group"},
+		{[]string{secret, "--help"}, ""},
+		{[]string{"rule", secret, "-h"}, "rule"},
+		{[]string{"--token=" + secret}, ""},
+		{[]string{"rule", "show", "--note", secret}, ""}, // a flag the command does not have
+	}
+	for _, tt := range tests {
+		for _, terminal := range []bool{false, true} {
+			r := run(t, terminal, tt.args...)
+			if r.code == 0 {
+				t.Errorf("terminal=%v %v: exit 0, want an error", terminal, tt.args)
+			}
+			if strings.Contains(r.stdout+r.stderr, secret) {
+				t.Errorf("terminal=%v %v: the typed word is echoed: %+v", terminal, tt.args, r)
+			}
+			if !terminal && tt.command != "" {
+				if e := decode(t, r.stdout); e.Command != tt.command {
+					t.Errorf("%v: command = %q, want %q", tt.args, e.Command, tt.command)
+				}
+			}
+		}
+	}
+}
+
+// zoyya with no words (spec 2.5): at a terminal it shows the help, where the
+// picker will be; for an agent or a pipe it runs status. An agent has a
+// terminal too, so a detected agent gets status at a terminal.
+func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
+	r := run(t, true)
+	if r.code != 0 || !strings.Contains(r.stdout, "Start here") {
+		t.Errorf("terminal: %+v", r)
+	}
+	r = run(t, false)
+	e := decode(t, r.stdout)
+	if e.Command != "status" || e.Error == nil || e.Error.Code != "NOT_BUILT" {
+		t.Errorf("piped: %+v %+v", r, e)
+	}
+	e = decode(t, run(t, true, "-o", "json").stdout)
+	if e.Command != "status" {
+		t.Errorf("terminal with -o json: %+v", e)
+	}
+	for _, k := range []caller.Kind{caller.Agent, caller.Person, caller.Script, caller.Unknown} {
+		var o, errOut bytes.Buffer
+		env := Env{Stdout: &o, Stderr: &errOut, StdoutIsTerminal: true, Caller: func() caller.Caller { return caller.Caller{Kind: k} }}
+		code := Run(nil, env)
+		gotStatus := strings.Contains(errOut.String(), "status is not built yet")
+		if wantStatus := k == caller.Agent; gotStatus != wantStatus || (!wantStatus && (code != 0 || !strings.Contains(o.String(), "Start here"))) {
+			t.Errorf("caller kind %v at a terminal: exit %d, stdout %q, stderr %q; want status %v", k, code, o.String(), errOut.String(), wantStatus)
+		}
+	}
+}
+
+// A leaf without a tier would run with no protection, so Run stops it before
+// any code behind it runs.
+func TestRunStopsALeafWithoutATier(t *testing.T) {
+	fake := Key{Verb: "fake"}
+	ran := 0
+	rt := router{
+		tree: buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
+		handlers: map[Key]handler{fake: func(call) (Result, *out.Error) {
+			ran++
+			return Result{Text: "ran\n"}, nil
+		}},
+	}
+	for _, terminal := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		rt.tierOf = func(Key) (Tier, bool) { return 0, false }
+		code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
+		if code != out.ExitError || ran != 0 {
+			t.Fatalf("terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", terminal, code, ran, out.ExitError)
+		}
+		if !terminal {
+			if e := decode(t, stdout.String()); e.OK || e.Error == nil || e.Error.Code != "TIER_MISSING" || e.Command != "fake" {
+				t.Errorf("envelope = %+v", e)
+			}
+		} else if !strings.Contains(stderr.String(), "TIER_MISSING") {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+
+		// The same leaf with a tier runs.
+		stdout.Reset()
+		rt.tierOf = func(Key) (Tier, bool) { return TierRead, true }
+		if code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, StdoutIsTerminal: terminal}); code != 0 || ran != 1 {
+			t.Fatalf("terminal=%v: with a tier exit = %d, ran = %d; want 0 and 1", terminal, code, ran)
+		}
+		ran = 0
+	}
+}
+
+// Nothing enforces a tier above read yet. A handler added for a command above
+// read tier is not reached: the router refuses the command first.
+func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
+	fake := Key{Verb: "fake"}
+	for _, tier := range []Tier{TierChange, TierProtected, TierDangerous, TierSafety, TierPerson} {
+		ran := 0
+		rt := router{
+			tree:   buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
+			tierOf: func(Key) (Tier, bool) { return tier, true },
+			handlers: map[Key]handler{fake: func(call) (Result, *out.Error) {
+				ran++
+				return Result{Text: "ran\n"}, nil
+			}},
+		}
+		for _, terminal := range []bool{false, true} {
+			var stdout, stderr bytes.Buffer
+			code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
+			if code != out.ExitError || ran != 0 {
+				t.Fatalf("tier %v terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", tier, terminal, code, ran, out.ExitError)
+			}
+			if !terminal {
+				if e := decode(t, stdout.String()); e.OK || e.Error == nil || e.Error.Code != "TIER_MISSING" || e.Command != "fake" {
+					t.Errorf("tier %v: envelope = %+v", tier, e)
+				}
+			}
+		}
+	}
+}
+
+// Every command that is built is read tier, until the tier is enforced.
+func TestEveryHandlerIsReadTier(t *testing.T) {
+	if len(handlers) == 0 {
+		t.Fatal("no handlers")
+	}
+	for k := range handlers {
+		if tier, ok := TierOf(k); !ok || tier != TierRead {
+			t.Errorf("handler %+v has tier %v (row %v), want read", k, tier, ok)
+		}
+	}
+}
+
+// A leading "--" names no command: zoyya alone would run status, but this is
+// not zoyya alone. The words after it must not be dropped for a status run.
+func TestALeadingDoubleDashDoesNotRunStatus(t *testing.T) {
+	for _, args := range [][]string{{"--", "request", "allow", "1"}, {"--", "status"}, {"--"}} {
+		r := run(t, false, args...)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.Command == "status" || e.Error == nil || e.Error.Code != "USAGE" {
+			t.Errorf("%v: %+v %+v, want a usage error and no status run", args, r, e)
+		}
+	}
+}
+
+// A person's yes is the flag alone: a value would turn "--yes=false" into a yes
+// for a check that only looks whether the flag is there.
+func TestApprovalFlagsTakeNoValue(t *testing.T) {
+	for _, flag := range []string{"--yes=false", "--yes=true", "-y=false", "--allow-dangerous=false", "--reveal=0"} {
+		r := run(t, false, "rule", "remove", "3", "4", "5", "6", flag)
+		e := decode(t, r.stdout)
+		if r.code != 2 || e.Error == nil || e.Error.Code != "USAGE" || !strings.Contains(e.Error.Message, "takes no value") {
+			t.Errorf("%s: %+v %+v", flag, r, e)
+		}
+	}
+	// The flag alone is accepted, and --off=false still switches a rule on.
+	for _, args := range [][]string{
+		{"rule", "remove", "3", "4", "5", "6", "--yes"},
+		{"rule", "remove", "3", "-y"},
+		{"rule", "edit", "12", "--off=false"},
+	} {
+		if e := decode(t, run(t, false, args...).stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
+			t.Errorf("%v: %+v, want the command to run (NOT_BUILT)", args, e)
+		}
+	}
+}
+
+// A terminal says how to print, not who is calling. A person is a caller that
+// was detected as one, so a terminal alone never lifts a person row.
+func TestATerminalAloneIsNeverAPerson(t *testing.T) {
+	as := func(k caller.Kind) func() caller.Caller {
+		return func() caller.Caller { return caller.Caller{Kind: k} }
+	}
+	tests := []struct {
+		name string
+		env  Env
+		want bool
+	}{
+		{"a terminal and nobody detected", Env{StdoutIsTerminal: true}, false},
+		{"a terminal and an agent", Env{StdoutIsTerminal: true, Caller: as(caller.Agent)}, false},
+		{"a terminal and a script", Env{StdoutIsTerminal: true, Caller: as(caller.Script)}, false},
+		{"a terminal and a caller whose look did not finish", Env{StdoutIsTerminal: true, Caller: as(caller.Unknown)}, false},
+		{"no terminal and nobody detected", Env{}, false},
+		{"a person, output piped", Env{Caller: as(caller.Person)}, true},
+		{"a person at a terminal", Env{StdoutIsTerminal: true, Caller: as(caller.Person)}, true},
+	}
+	for _, tt := range tests {
+		if got := tt.env.IsPerson(); got != tt.want {
+			t.Errorf("%s: IsPerson = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

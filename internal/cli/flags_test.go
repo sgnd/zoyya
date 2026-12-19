@@ -1,0 +1,172 @@
+package cli
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Every flag a command has is in the dictionary: one name, one meaning, one type.
+func TestEveryFlagIsInTheDictionary(t *testing.T) {
+	seen := map[string]bool{}
+	for _, f := range flagDefs {
+		if seen[f.Name] {
+			t.Errorf("flag --%s is in the dictionary twice", f.Name)
+		}
+		seen[f.Name] = true
+		if f.Meaning == "" {
+			t.Errorf("flag --%s has no meaning", f.Name)
+		}
+		if !slices.Contains([]string{"bool", "int", "string", "list", "word", "when", "span"}, f.Type) {
+			t.Errorf("flag --%s has type %q", f.Name, f.Type)
+		}
+	}
+	for _, l := range Leaves() {
+		for _, name := range l.Flags {
+			if _, ok := flagByName(name); !ok {
+				t.Errorf("%q has the flag --%s, which is not in the dictionary", l.Command(), name)
+			}
+		}
+	}
+	for _, name := range globalFlags {
+		if _, ok := flagByName(name); !ok {
+			t.Errorf("global flag --%s is not in the dictionary", name)
+		}
+	}
+}
+
+func TestEveryDictionaryFlagIsUsed(t *testing.T) {
+	used := map[string]bool{}
+	for _, name := range globalFlags {
+		used[name] = true
+	}
+	for _, l := range Leaves() {
+		for _, name := range l.Flags {
+			used[name] = true
+		}
+	}
+	for _, f := range flagDefs {
+		if !used[f.Name] {
+			t.Errorf("flag --%s is in the dictionary and no command has it", f.Name)
+		}
+	}
+}
+
+// A short letter keeps one meaning (-o, -y, -h, -f, -n) and is never a
+// shorthand for an approval, --dry-run, --port or --user.
+func TestShortLettersKeepOneMeaning(t *testing.T) {
+	want := map[string]string{"o": "output", "y": "yes", "h": "help", "f": "follow", "n": "limit"}
+	got := map[string]string{}
+	for _, f := range flagDefs {
+		if f.Short == "" {
+			continue
+		}
+		if prev, dup := got[f.Short]; dup {
+			t.Errorf("short -%s is %s and %s", f.Short, prev, f.Name)
+		}
+		got[f.Short] = f.Name
+	}
+	for s, name := range want {
+		if got[s] != name {
+			t.Errorf("-%s = %q, want --%s", s, got[s], name)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("shorts = %v, want %v", got, want)
+	}
+	for _, never := range []string{"allow-dangerous", "reveal", "dry-run", "port", "user"} {
+		if f, ok := flagByName(never); ok && f.Short != "" {
+			t.Errorf("--%s has the short -%s", never, f.Short)
+		}
+	}
+}
+
+// No --json and no --quiet: the output is chosen with -o.
+func TestThereIsNoJSONOrQuietFlag(t *testing.T) {
+	for _, name := range []string{"json", "quiet", "from", "for", "until-logout", "on", "no-rule", "verbose"} {
+		if _, ok := flagByName(name); ok {
+			t.Errorf("--%s must not exist", name)
+		}
+	}
+	f, _ := flagByName("output")
+	if f.Short != "o" || f.Type != "word" {
+		t.Errorf("--output = %+v", f)
+	}
+}
+
+// Every list command has --limit; every command that changes has --dry-run;
+// no command that only looks has it.
+func TestDerivedFlags(t *testing.T) {
+	for _, l := range Leaves() {
+		tier, _ := TierOf(l.Key)
+		if l.Key.Verb == "list" && !l.HasFlag("limit") {
+			t.Errorf("%q is a list and has no --limit", l.Command())
+		}
+		if l.Key.Verb != "list" && l.HasFlag("limit") {
+			t.Errorf("%q has --limit and is not a list", l.Command())
+		}
+		changes := tier != TierRead && l.Key.Verb != "shell"
+		if changes != l.HasFlag("dry-run") {
+			t.Errorf("%q: tier %v, has --dry-run = %v", l.Command(), tier, l.HasFlag("dry-run"))
+		}
+	}
+}
+
+// Edits change a list with --add-X and --rm-X, in pairs.
+func TestListFlagsOnEditComeInPairs(t *testing.T) {
+	for _, l := range Leaves() {
+		for _, name := range l.Flags {
+			if rest, ok := strings.CutPrefix(name, "add-"); ok {
+				if !l.HasFlag("rm-" + rest) {
+					t.Errorf("%q has --add-%s and no --rm-%s", l.Command(), rest, rest)
+				}
+				if l.Key.Verb != "edit" {
+					t.Errorf("%q has --add-%s but is not an edit", l.Command(), rest)
+				}
+			}
+			if rest, ok := strings.CutPrefix(name, "rm-"); ok && !l.HasFlag("add-"+rest) {
+				t.Errorf("%q has --rm-%s and no --add-%s", l.Command(), rest, rest)
+			}
+		}
+	}
+}
+
+// A switch for a rule or group is --off, and --off=false switches it on.
+func TestOffIsABoolAndThereIsNoOn(t *testing.T) {
+	f, ok := flagByName("off")
+	if !ok || f.Type != "bool" {
+		t.Fatalf("--off = %+v", f)
+	}
+	if _, ok := flagByName("on"); ok {
+		t.Error("--on must not exist")
+	}
+}
+
+// The life of a rule is one flag that takes a span or a word.
+func TestExpiresIsTheOnlyLifetimeFlag(t *testing.T) {
+	f, ok := flagByName("expires")
+	if !ok || f.Type != "span" {
+		t.Fatalf("--expires = %+v", f)
+	}
+	for _, l := range Leaves() {
+		if (l.Command() == "rule create" || l.Command() == "request allow" || l.Command() == "request deny") && !l.HasFlag("expires") {
+			t.Errorf("%q has no --expires", l.Command())
+		}
+	}
+}
+
+// Only the filters take --since and --until (points in time).
+func TestSinceAndUntilAreWhen(t *testing.T) {
+	for _, name := range []string{"since", "until"} {
+		if f, _ := flagByName(name); f.Type != "when" {
+			t.Errorf("--%s has type %q, want when", name, f.Type)
+		}
+	}
+}
+
+func TestRuleCreateTakesAConnectionNotAFile(t *testing.T) {
+	l, _ := leafByCommand("rule create")
+	if !l.HasFlag("connection") {
+		t.Error("rule create has no --connection")
+	}
+}

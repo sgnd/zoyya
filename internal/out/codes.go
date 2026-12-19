@@ -1,0 +1,106 @@
+package out
+
+// Code is an error code: a stable string an agent can branch on. Every code
+// has one meaning and one exit code, and the catalog below is the only place
+// that says which.
+type Code string
+
+// The codes. A new code is <SUBJECT>_<OUTCOME>; the outcome word fixes the
+// exit code (see codes_test.go).
+const (
+	// Exit 1: a local failure.
+	Cancelled   Code = "CANCELLED"
+	NotBuilt    Code = "NOT_BUILT"    // the command is in the table and has no code behind it yet
+	TierMissing Code = "TIER_MISSING" // no tier check can run: no tier row, or above read tier with nothing that enforces the tier yet
+
+	// Exit 2: usage, invalid, unsupported.
+	CodeUsage               Code = "USAGE"
+	RuleInvalid             Code = "RULE_INVALID"
+	ListInvalid             Code = "LIST_INVALID"
+	ProgramInvalid          Code = "PROGRAM_INVALID" // several programs match; the hint lists them
+	PlatformUnsupported     Code = "PLATFORM_UNSUPPORTED"
+	NotificationUnsupported Code = "NOTIFICATION_UNSUPPORTED"
+
+	// Exit 3: not found, missing.
+	RuleNotFound       Code = "RULE_NOT_FOUND"
+	ProfileNotFound    Code = "PROFILE_NOT_FOUND"
+	RequestNotFound    Code = "REQUEST_NOT_FOUND"
+	ConnectionNotFound Code = "CONNECTION_NOT_FOUND"
+	HostlistNotFound   Code = "HOSTLIST_NOT_FOUND"
+	GroupNotFound      Code = "GROUP_NOT_FOUND"
+	SensorMissing      Code = "SENSOR_MISSING"
+
+	// Exit 4: auth, unreachable, tls.
+	ServiceUnreachable Code = "SERVICE_UNREACHABLE" // the daemon does not answer
+	ListUnreachable    Code = "LIST_UNREACHABLE"
+
+	// Exit 5: denied, failed.
+	ServiceDenied Code = "SERVICE_DENIED"
+	ListFailed    Code = "LIST_FAILED"
+
+	// Exit 6: an approval is needed.
+	AdminRequired   Code = "ADMIN_REQUIRED"
+	NeedsPerson     Code = "NEEDS_PERSON"
+	ProtectedTarget Code = "PROTECTED_TARGET"
+	PolicyBlocked   Code = "POLICY_BLOCKED"
+	SafetySetting   Code = "SAFETY_SETTING"
+	ConfirmRequired Code = "CONFIRM_REQUIRED"
+
+	// Exit 7: timeout.
+	ServiceTimeout  Code = "SERVICE_TIMEOUT"
+	RollbackTimeout Code = "ROLLBACK_TIMEOUT" // block-all was not confirmed in 60 seconds
+
+	// Exit 8: conflict.
+	RuleExists    Code = "RULE_EXISTS"
+	ProfileExists Code = "PROFILE_EXISTS"
+	RuleInUse     Code = "RULE_IN_USE"
+	RuleChanged   Code = "RULE_CHANGED"
+)
+
+// CodeInfo is one row of the catalog.
+type CodeInfo struct {
+	Code Code
+	Exit int
+}
+
+var catalog = []CodeInfo{
+	{Cancelled, ExitError}, {NotBuilt, ExitError}, {TierMissing, ExitError},
+
+	{CodeUsage, ExitUsage}, {RuleInvalid, ExitUsage}, {ListInvalid, ExitUsage},
+	{ProgramInvalid, ExitUsage}, {PlatformUnsupported, ExitUsage}, {NotificationUnsupported, ExitUsage},
+
+	{RuleNotFound, ExitNotFound}, {ProfileNotFound, ExitNotFound}, {RequestNotFound, ExitNotFound},
+	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},
+	{SensorMissing, ExitNotFound},
+
+	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable},
+
+	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied},
+
+	{AdminRequired, ExitApproval}, {NeedsPerson, ExitApproval}, {ProtectedTarget, ExitApproval},
+	{PolicyBlocked, ExitApproval}, {SafetySetting, ExitApproval}, {ConfirmRequired, ExitApproval},
+
+	{ServiceTimeout, ExitTimeout}, {RollbackTimeout, ExitTimeout},
+
+	{RuleExists, ExitConflict}, {ProfileExists, ExitConflict}, {RuleInUse, ExitConflict}, {RuleChanged, ExitConflict},
+}
+
+var exitOf = func() map[Code]int {
+	m := make(map[Code]int, len(catalog))
+	for _, ci := range catalog {
+		m[ci.Code] = ci.Exit
+	}
+	return m
+}()
+
+// Catalog returns every error code with its exit code.
+func Catalog() []CodeInfo { return append([]CodeInfo(nil), catalog...) }
+
+// ExitFor returns the exit code of a code, or ExitError for a code that is
+// not in the catalog.
+func ExitFor(c Code) int {
+	if n, ok := exitOf[c]; ok {
+		return n
+	}
+	return ExitError
+}
