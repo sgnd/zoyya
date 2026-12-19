@@ -244,6 +244,23 @@ func TestPrecedenceWidestRangeRanksAsAnyDestination(t *testing.T) {
 	}
 }
 
+// A * in a glob crosses dots, and a glob or a regular expression ranks above
+// every address range whatever it matches. This pins how the engine works
+// today, as doc.go says, so that a change to it is made on purpose.
+func TestWideHostPatternsAsTheyAreToday(t *testing.T) {
+	c := baseConn()
+	c.Host = "example.attacker.net"
+	if got := winner(t, rulesFile("host = \"example.*\"\nmatch = \"glob\"\naction = \"allow\""), c); got != 1 {
+		t.Errorf("example.* does not match example.attacker.net")
+	}
+	for _, wide := range []string{"host = \"?*\"\nmatch = \"glob\"", "host = \"*.*\"\nmatch = \"glob\"", "host = \".+\"\nmatch = \"regex\""} {
+		src := rulesFile("ip = \"203.0.113.0/24\"\naction = \"deny\"", wide+"\naction = \"allow\"")
+		if got := winner(t, src, baseConn()); got != 2 {
+			t.Errorf("%q: winner = %d, want 2: the pattern that matches every name ranks above the range", wide, got)
+		}
+	}
+}
+
 func TestPrecedenceTieGoesToTheEarlierRule(t *testing.T) {
 	src := rulesFile("host = \"example.com\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"")
 	if got := winner(t, src, baseConn()); got != 1 {

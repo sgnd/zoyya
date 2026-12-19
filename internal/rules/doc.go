@@ -65,8 +65,14 @@
 // # Hosts
 //
 // A host is read as a domain (example.com is that name and every name below
-// it; *.example.com is every name below it), as an exact name, as a glob
-// (* is any run of characters, ? one character) or as a regular expression.
+// it; *.example.com is every name below it), as an exact name, as a glob or as
+// a regular expression. A glob is matched against the whole name, blind to
+// case: * is any run of characters, dots included, and ? is any one
+// character, so example.* matches example.com and also example.attacker.net.
+// A glob ranks as a glob and a regular expression as a regular expression,
+// whatever they match: a pattern that matches every name (?* or .+) still
+// ranks above every address range, so such an allow beats a deny on a range.
+// Write a pattern as narrow as you mean it.
 // Regular expressions are RE2, which runs in time linear in the host, are
 // anchored at both ends, blind to case, and at most 256 bytes and 500 program
 // steps; at most 64 rules of a file (MaxRegexRules) may use one. A glob is at
