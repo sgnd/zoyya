@@ -1,6 +1,9 @@
 package cli
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Tier says what an agent may do with a command. The tiers are ordered from
 // the loosest to the strictest.
@@ -176,6 +179,25 @@ var tierTable = map[Key]Tier{
 
 func tierRows() map[Key]Tier { return tierTable }
 
+// ruleEditAgentFlags are the flags of rule edit an agent may use: they change
+// nothing a rule matches or does. Every other flag can loosen (a field changed
+// on a deny rule can narrow it, on an allow rule can widen it, and --off can
+// switch either kind), so the person row of rule edit names it.
+var ruleEditAgentFlags = []string{"note", "protected", "dry-run"}
+
+// ruleEditPerson is the person row of rule edit: every flag but those an
+// agent may use. A new rule field lands in it without a change here.
+func ruleEditPerson() Confirm {
+	var fs []string
+	for _, f := range ruleEditFlags {
+		if !slices.Contains(ruleEditAgentFlags, f) {
+			fs = append(fs, "--"+f)
+		}
+	}
+	return Confirm{TierPerson, "", "the edit changes what the rule matches or does, moves it to another group or profile, " +
+		"or switches it off or on, so it can narrow a deny rule or widen an allow rule (" + strings.Join(fs, ", ") + ")"}
+}
+
 const yes = "--yes"
 
 var (
@@ -189,17 +211,20 @@ var (
 var confirmRows = map[Key][]Confirm{
 	{Scope: "config", Verb: "set"}: {
 		{TierSafety, yes, "retention is set below the shown minimum"},
-		{TierPerson, "", "the key loosens (mode silent-allow, profile, an allow-* key, agent-read on) or mode is block-all"},
+		{TierPerson, "", "the key loosens (mode silent-allow, profile, an allow-* key, agent-read on, make-rules on) or mode is block-all"},
+	},
+	{Verb: "run"}: {
+		{TierPerson, "", "hosts are named with --allow, which the command may reach where a rule denies or asks"},
 	},
 	{Verb: "update"}: {
 		{TierSafety, yes, "the version is older than the one installed"},
 	},
 	{Scope: "rule", Verb: "create"}: {
-		{TierPerson, "", "the action is allow, or a deny covers any program and any host"},
+		{TierPerson, "", "the action is allow (--action allow), or a deny covers any program and any host"},
 	},
 	{Scope: "rule", Verb: "edit"}: {
 		ruleProtected,
-		{TierPerson, "", "a deny becomes an allow, a deny rule is switched off, or a deny rule is narrowed (--host, --program, --expires, --priority=false)"},
+		ruleEditPerson(),
 	},
 	{Scope: "rule", Verb: "remove"}: {
 		ruleProtected,
@@ -207,8 +232,10 @@ var confirmRows = map[Key][]Confirm{
 		{TierPerson, "", "the rule is a deny rule"},
 	},
 	{Scope: "rule", Area: "group", Verb: "edit"}: {
-		{TierPerson, "", "a group that holds deny rules is switched off"},
+		{TierPerson, "", "a group that holds deny rules is switched off (--off)"},
+		{TierPerson, "", "a group is switched on (--off=false), so the allow rules in it apply again"},
 		{TierPerson, "", "a profile is taken off the group (--rm-profile)"},
+		{TierPerson, "", "the group is put in a profile (--add-profile), so the allow rules in it apply there"},
 	},
 	{Scope: "profile", Verb: "edit"}: {
 		profileProtected,
@@ -219,7 +246,7 @@ var confirmRows = map[Key][]Confirm{
 	},
 	{Scope: "profile", Verb: "rename"}: {profileProtected},
 	{Scope: "hostlist", Verb: "add"}: {
-		{TierPerson, "", "the kind is allow"},
+		{TierPerson, "", "the kind is allow (--kind allow)"},
 	},
 	{Scope: "hostlist", Verb: "remove"}: {
 		{TierPerson, "", "the list is a block list"},

@@ -62,6 +62,9 @@ var ruleFields = []string{
 	"match", "port", "protocol", "action", "expires", "priority", "protected", "profile", "group", "note",
 }
 
+// ruleEditFlags are the flags of rule edit: every field, and --off.
+var ruleEditFlags = append([]string{"off"}, ruleFields...)
+
 var rows = []row{
 	// Built-ins: about zoyya or the whole machine.
 	{"status", v010, "", "Show the state of zoyya now", nil,
@@ -131,7 +134,7 @@ var rows = []row{
 			"zoyya rule create --program curl --host example.com --action deny --dry-run",
 			"zoyya rule create --connection 12 --action deny",
 		}},
-	{"rule edit", v020, "NAME", "Change a rule, or switch it off or on", append([]string{"off"}, ruleFields...),
+	{"rule edit", v020, "NAME", "Change a rule, or switch it off or on", ruleEditFlags,
 		[]string{"zoyya rule edit 12 --port 443", "zoyya rule edit 12 --off --dry-run"}},
 	{"rule list", v020, "", "List the rules in the order in which they win", []string{"kind", "find", "usage"},
 		[]string{"zoyya rule list", "zoyya rule list --kind user --find Spotify"}},
