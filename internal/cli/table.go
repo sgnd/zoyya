@@ -254,7 +254,7 @@ func buildLeaves() []Leaf {
 	ls := make([]Leaf, 0, len(rows))
 	for _, r := range rows {
 		path := strings.Fields(r.path)
-		key := keyOf(path)
+		key := tier.KeyOfPath(path)
 		flags := slices.Clone(r.flags)
 		if key.Verb == "list" {
 			flags = append(flags, "limit")
@@ -268,20 +268,6 @@ func buildLeaves() []Leaf {
 		})
 	}
 	return ls
-}
-
-// keyOf is the key of a path: the first word is the noun, the last the verb,
-// and a word between them the area. A built-in has only a verb.
-func keyOf(path []string) tier.Key {
-	n := len(path)
-	k := tier.Key{Verb: path[n-1]}
-	if n >= 2 {
-		k.Scope = path[0]
-	}
-	if n == 3 {
-		k.Area = path[1]
-	}
-	return k
 }
 
 // Leaves returns every command in the table, in table order.

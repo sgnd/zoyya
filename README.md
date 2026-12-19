@@ -2,7 +2,7 @@
 
 A per-program firewall and network monitor from the command line. Open source, for your own Mac, Linux or Windows machine, for people and AI agents.
 
-> **Status: design stage.** The command table is in place and no firewall command is built yet. The planned work is in the [issues](https://github.com/sgnd/zoyya/issues).
+> **Status: design stage.** The command table and the first part of the daemon are in place, and no firewall command is built yet. The planned work is in the [issues](https://github.com/sgnd/zoyya/issues).
 
 ## What it will do
 
@@ -25,7 +25,16 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 - Ask any level for its next words with `--help`, for example `zoyya rule --help`. `zoyya --help` starts with five commands in order of first use.
 - The output is plain text at a terminal and one JSON envelope when piped. `-o json` or `-o text` decides either way.
 - Plain synonyms: `ls` for `list`, `rm` for `remove`, and the plurals of five nouns: `rules`, `profiles`, `connections`, `requests`, `hostlists`.
-- The tier table marks what an AI agent may do: read, and tighten (create a deny rule). It marks every command that loosens as person-only: no flag opens it for an agent. Nothing checks a tier yet, so until that check lands every command above read tier answers `NOT_BUILT`.
+- The tier table marks what an AI agent may do: read, and tighten (create a deny rule). It marks every command that loosens as person-only: no flag opens it for an agent. The command line does not check a tier yet, so until that check lands every command above read tier answers `NOT_BUILT` there.
+
+## Daemon
+
+`zoyyad` is the one process that will decide, enforce and record. Today it listens on a local socket (`/run/zoyya/zoyyad.sock` on Linux, `/var/run/zoyya/zoyyad.sock` on macOS) and answers `status`. On other systems it stops with `PLATFORM_UNSUPPORTED`.
+
+- The socket's folder belongs to root and only root may write it. Every folder above it belongs to root and is not writable by other accounts, unless it is sticky (as `/tmp` is). Write by its group is accepted only for a system group: `wheel` or `daemon` on macOS (macOS ships `/var/run` as `root:daemon`, mode `0775`), `root` on Linux. On a stock system only root is in those groups. Otherwise `zoyyad` does not start and `zoyya` does not connect.
+- It reads the caller's account and process from the kernel, never from the request. A request can mark its caller as an AI agent; it cannot say it is a person or an admin.
+- It checks the tier of each request itself and runs read-tier commands only. It refuses every request above read tier, and stops a person-tier request at once when it cannot rule out an AI agent as the caller.
+- It is not installed as a service yet, and the command line does not call it yet.
 
 ## Build
 
@@ -33,7 +42,7 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 make gate
 ```
 
-Needs Go (see `go.mod`).
+Needs Go (see `go.mod`). `make gate` builds the command line; `go build ./cmd/zoyyad` builds the daemon.
 
 ## Licence
 

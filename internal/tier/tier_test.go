@@ -1,6 +1,7 @@
 package tier
 
 import (
+	"go/build"
 	"go/parser"
 	"go/token"
 	"os"
@@ -10,19 +11,25 @@ import (
 	"testing"
 )
 
-// keyOf is the key of a command written as its words: the first word is the
-// noun, the last the verb, and a word between them the area. A built-in has
-// only a verb.
-func keyOf(path string) Key {
-	w := strings.Fields(path)
-	k := Key{Verb: w[len(w)-1]}
-	if len(w) >= 2 {
-		k.Scope = w[0]
+// keyOf is the key of a command written as one string of words.
+func keyOf(path string) Key { return KeyOfPath(strings.Fields(path)) }
+
+// The words of a command give its key by position, written out by hand.
+func TestKeyOfPathIsNounAreaVerb(t *testing.T) {
+	for _, tc := range []struct {
+		path []string
+		want Key
+	}{
+		{[]string{"status"}, Key{Verb: "status"}},
+		{[]string{"rule", "create"}, Key{Scope: "rule", Verb: "create"}},
+		{[]string{"rule", "group", "add"}, Key{Scope: "rule", Area: "group", Verb: "add"}},
+		{nil, Key{}},
+		{[]string{"rule", "group", "add", "extra"}, Key{}},
+	} {
+		if got := KeyOfPath(tc.path); got != tc.want {
+			t.Errorf("KeyOfPath(%q) = %+v, want %+v", tc.path, got, tc.want)
+		}
 	}
-	if len(w) == 3 {
-		k.Area = w[1]
-	}
-	return k
 }
 
 func tierOf(t *testing.T, path string) Tier {
@@ -34,12 +41,28 @@ func tierOf(t *testing.T, path string) Tier {
 	return got
 }
 
+// goPlatforms is every system and chip Go builds for: the output of
+// `go tool dist list` of Go 1.27.
+var goPlatforms = []string{
+	"aix/ppc64", "android/386", "android/amd64", "android/arm", "android/arm64",
+	"darwin/amd64", "darwin/arm64", "dragonfly/amd64",
+	"freebsd/386", "freebsd/amd64", "freebsd/arm", "freebsd/arm64",
+	"illumos/amd64", "ios/amd64", "ios/arm64", "js/wasm",
+	"linux/386", "linux/amd64", "linux/arm", "linux/arm64", "linux/loong64",
+	"linux/mips", "linux/mips64", "linux/mips64le", "linux/mipsle",
+	"linux/ppc64", "linux/ppc64le", "linux/riscv64", "linux/s390x",
+	"netbsd/386", "netbsd/amd64", "netbsd/arm", "netbsd/arm64",
+	"openbsd/386", "openbsd/amd64", "openbsd/arm", "openbsd/arm64", "openbsd/ppc64", "openbsd/riscv64",
+	"plan9/386", "plan9/amd64", "plan9/arm", "solaris/amd64", "wasip1/wasm",
+	"windows/386", "windows/amd64", "windows/arm64",
+}
+
 // The package is shared with the daemon, so it must not pull in the command
-// line or code that builds only on one platform. It imports no package of
-// zoyya at all, so it cannot reach the command line through another one.
+// line or code that builds or behaves differently on one platform. It imports
+// no package of zoyya at all, so it cannot reach the command line through
+// another one.
 func TestTierImportsNoCliAndNoPlatformPackage(t *testing.T) {
-	forbidden := map[string]bool{"os": true, "os/exec": true, "os/user": true, "os/signal": true, "syscall": true, "unsafe": true, "C": true, "plugin": true}
-	platformSuffixes := []string{"linux", "darwin", "windows", "freebsd", "openbsd", "netbsd", "unix", "amd64", "arm64", "arm", "386", "cgo"}
+	forbidden := map[string]bool{"os": true, "os/exec": true, "os/user": true, "os/signal": true, "syscall": true, "unsafe": true, "C": true, "plugin": true, "runtime": true}
 
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -51,10 +74,20 @@ func TestTierImportsNoCliAndNoPlatformPackage(t *testing.T) {
 			continue
 		}
 		checked++
-		stem := strings.TrimSuffix(name, ".go")
-		for _, suffix := range platformSuffixes {
-			if strings.HasSuffix(stem, "_"+suffix) {
-				t.Errorf("%s: a file for one platform", name)
+		// The toolchain decides which files a platform builds, from the file
+		// name and the build lines. Every file must be built on every one.
+		for _, p := range goPlatforms {
+			ctxt := build.Default
+			ctxt.GOOS, ctxt.GOARCH, _ = strings.Cut(p, "/")
+			for _, cgo := range []bool{false, true} {
+				ctxt.CgoEnabled = cgo
+				ok, err := ctxt.MatchFile(".", name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !ok {
+					t.Errorf("%s: not built on %s (cgo %v)", name, p, cgo)
+				}
 			}
 		}
 		src, err := os.ReadFile(name)
@@ -62,6 +95,7 @@ func TestTierImportsNoCliAndNoPlatformPackage(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, line := range strings.Split(string(src), "\n") {
+			line = strings.TrimSpace(line)
 			if strings.HasPrefix(line, "//go:build") || strings.HasPrefix(line, "// +build") || strings.HasPrefix(line, "//go:linkname") {
 				t.Errorf("%s: %q makes the file depend on the platform", name, line)
 			}
@@ -73,7 +107,8 @@ func TestTierImportsNoCliAndNoPlatformPackage(t *testing.T) {
 		for _, imp := range f.Imports {
 			imports++
 			path := strings.Trim(imp.Path.Value, `"`)
-			if forbidden[path] || strings.HasPrefix(path, "golang.org/x/sys") || strings.HasPrefix(path, "github.com/sgnd/zoyya/") {
+			if forbidden[path] || path == "net" || strings.HasPrefix(path, "net/") ||
+				strings.HasPrefix(path, "golang.org/x/sys") || strings.HasPrefix(path, "github.com/sgnd/zoyya/") {
 				t.Errorf("%s imports %s", name, path)
 			}
 		}
@@ -237,31 +272,6 @@ func TestRuleEditAgentFlagsAreThoseThatCannotLoosen(t *testing.T) {
 	}
 }
 
-// A command that loosens has a person row, whether its base tier is person
-// or one of its cases is.
-func TestHasPersonRowIsTrueForACommandThatLoosens(t *testing.T) {
-	for _, path := range []string{
-		"request allow", "service stop", "import", "profile network remove", // base tier person
-		"rule create", "rule edit", "rule remove", "config set", "run", "hostlist add", // a case is person
-	} {
-		if !HasPersonRow(keyOf(path)) {
-			t.Errorf("%q has no person row", path)
-		}
-	}
-}
-
-// A command that only reads or only tightens has no person row.
-func TestHasPersonRowIsFalseForACommandAnAgentMayRun(t *testing.T) {
-	for _, path := range []string{"status", "rule list", "rule group create", "connection capture start", "update"} {
-		if HasPersonRow(keyOf(path)) {
-			t.Errorf("%q has a person row", path)
-		}
-	}
-	if HasPersonRow(Key{Verb: "no-such-command"}) {
-		t.Error("a key without a row has a person row")
-	}
-}
-
 func TestKeysListsEveryRowOnceInOrder(t *testing.T) {
 	ks := Keys()
 	if len(ks) != len(tierTable) {
@@ -283,6 +293,54 @@ func TestKeysListsEveryRowOnceInOrder(t *testing.T) {
 	}
 }
 
+// A key without a row has no tier and no confirm rows, and needs admin: a
+// lookup that cannot find the command says so, and a caller that asks only
+// whether admin is needed gets the safe answer.
+func TestAKeyWithoutARowIsNotFound(t *testing.T) {
+	for _, k := range []Key{
+		{}, {Verb: "no-such-command"}, {Scope: "rule", Verb: "frobnicate"},
+		{Scope: "rule", Verb: "group"}, {Scope: "Rule", Verb: "create"}, {Area: "group", Verb: "create"},
+	} {
+		if got, ok := TierOf(k); ok || got != 0 {
+			t.Errorf("TierOf(%+v) = %v, %v; want no tier and not found", k, got, ok)
+		}
+		if !AdminOf(k) {
+			t.Errorf("AdminOf(%+v) = false for a key without a row; want admin needed", k)
+		}
+		if cs := ConfirmsOf(k); len(cs) != 0 {
+			t.Errorf("ConfirmsOf(%+v) = %v for a key without a row", k, cs)
+		}
+	}
+	// The same lookups find a key that has a row, so the cases above fail
+	// for the missing row and not for a broken lookup.
+	if got, ok := TierOf(Key{Scope: "rule", Verb: "create"}); !ok || got != TierChange {
+		t.Errorf("TierOf(rule create) = %v, %v; want change, found", got, ok)
+	}
+	if !AdminOf(Key{Scope: "rule", Verb: "create"}) {
+		t.Error("AdminOf(rule create) = false; a change needs admin")
+	}
+	if AdminOf(Key{Scope: "rule", Verb: "list"}) {
+		t.Error("AdminOf(rule list) = true; reading needs no admin")
+	}
+}
+
+// ConfirmsOf hands out a copy: a caller that changes or sorts its result
+// does not change the cases of the command for every later reader.
+func TestConfirmsOfHandsOutACopy(t *testing.T) {
+	k := Key{Scope: "rule", Verb: "edit"}
+	before := slices.Clone(confirmRows[k])
+	if len(before) < 2 {
+		t.Fatalf("rule edit has %d confirm rows; the test needs two", len(before))
+	}
+	got := ConfirmsOf(k)
+	got[0] = Confirm{Tier: TierChange, Flag: "", When: "changed"}
+	got[1].Tier = TierChange
+	slices.Reverse(got)
+	if !slices.Equal(confirmRows[k], before) || !slices.Equal(ConfirmsOf(k), before) {
+		t.Errorf("a change to the result of ConfirmsOf reached the table: %v, want %v", confirmRows[k], before)
+	}
+}
+
 // The field lists are handed out as copies: a caller that changes its copy
 // does not change the person row of rule edit.
 func TestRuleFieldListsAreCopies(t *testing.T) {
@@ -296,5 +354,23 @@ func TestRuleFieldListsAreCopies(t *testing.T) {
 	RuleEditFlags()[0] = "changed"
 	if RuleFields()[0] != "program" || RuleEditFlags()[0] != "off" || ruleEditFlags[0] != "off" {
 		t.Error("a change to a returned list reached the table")
+	}
+}
+
+// The daemon names a command by its words; every key must read back to itself.
+func TestKeyOfReadsEveryCommandBack(t *testing.T) {
+	for _, k := range Keys() {
+		got, ok := KeyOf(k.Command())
+		if !ok || got != k {
+			t.Errorf("KeyOf(%q) = %+v, %v; want %+v", k.Command(), got, ok, k)
+		}
+	}
+}
+
+func TestKeyOfRefusesWordsWithNoRow(t *testing.T) {
+	for _, c := range []string{"", " ", "status ", " status", "rule  create", "frobnicate", "rule", "rule group add extra", "Rule create", "rule\tcreate"} {
+		if k, ok := KeyOf(c); ok {
+			t.Errorf("KeyOf(%q) = %+v, true; want no key", c, k)
+		}
 	}
 }
