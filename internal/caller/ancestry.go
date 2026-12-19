@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +30,8 @@ type ProcTable interface {
 	Proc(pid int) (Proc, bool)
 }
 
-// maxAncestors bounds the walk up the process tree.
+// maxAncestors bounds the walk up the process tree. A longer chain is not
+// looked at to its end, so its caller is unknown.
 const maxAncestors = 64
 
 // maxArgScan bounds how many entries after argv[0] are read.
@@ -113,39 +115,56 @@ func programAgent(p Proc) string {
 	return ""
 }
 
-// AncestorAgent is the AI agent among the processes above pid (pid included),
-// or "". An agent's harness sets its variables in the shell it runs commands
-// in, and a program that strips them from its own environment does not change
-// the processes above it. Only a process that leaves the tree (it forks and
-// lets its parent exit) is out of reach.
-func AncestorAgent(t ProcTable, pid int) string {
+// AncestorAgent looks at the processes above pid (pid included) for an AI
+// agent. agent names the one it found. done says the look reached the first
+// process of the system (pid 1) without finding one; it is false when the look
+// stopped before: more than maxAncestors processes, a process it could not
+// read, a parent outside the visible table (id 0), a loop, or no table.
+//
+// An agent's harness sets its variables in the shell it runs commands in, and
+// a program that strips them from its own environment does not change the
+// processes above it. Only a process that leaves the tree (it forks and lets
+// its parent exit) is out of reach.
+func AncestorAgent(t ProcTable, pid int) (agent string, done bool) {
+	if t == nil {
+		return "", false
+	}
 	seen := map[int]bool{}
-	for i := 0; i < maxAncestors && pid > 1 && !seen[pid]; i++ {
+	for read := 0; ; read++ {
+		if pid == 1 {
+			return "", true
+		}
+		if read == maxAncestors || pid < 1 || seen[pid] {
+			return "", false
+		}
 		seen[pid] = true
 		p, ok := t.Proc(pid)
 		if !ok {
-			return ""
+			return "", false
 		}
 		if p.Env != nil {
 			if a := AgentName(p.Env); a != "" {
-				return a
+				return a, false
 			}
 		}
 		if a := programAgent(p); a != "" {
-			return a
+			return a, false
 		}
 		pid = p.PPID
 	}
-	return ""
 }
 
 // ParentAgent is AncestorAgent for the running program, with the process
-// table of this system. It is "" where the system lists no processes.
-func ParentAgent() string { return AncestorAgent(osProcs(), os.Getpid()) }
+// table of this system. The look is not done where the system lists no
+// processes.
+func ParentAgent() (agent string, done bool) { return AncestorAgent(osProcs(), os.Getpid()) }
 
 // osProcs is the process table of this system: /proc where there is one,
-// otherwise the ps program.
+// the ps program on the other systems that have it, and none on Windows.
 func osProcs() ProcTable {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	if _, err := os.Stat("/proc/self/stat"); err == nil {
 		return procFS{root: "/proc"}
 	}

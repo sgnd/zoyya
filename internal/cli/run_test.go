@@ -547,6 +547,7 @@ func TestATerminalAloneIsNeverAPerson(t *testing.T) {
 		{"a terminal and nobody detected", Env{StdoutIsTerminal: true}, false},
 		{"a terminal and an agent", Env{StdoutIsTerminal: true, Caller: as(caller.Agent)}, false},
 		{"a terminal and a script", Env{StdoutIsTerminal: true, Caller: as(caller.Script)}, false},
+		{"a terminal and a caller whose look did not finish", Env{StdoutIsTerminal: true, Caller: as(caller.Unknown)}, false},
 		{"no terminal and nobody detected", Env{}, false},
 		{"a person, output piped", Env{Caller: as(caller.Person)}, true},
 		{"a person at a terminal", Env{StdoutIsTerminal: true, Caller: as(caller.Person)}, true},
