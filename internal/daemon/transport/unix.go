@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -160,9 +162,11 @@ func checkFolder(dir string, uid uint32) error {
 // checkParents walks every folder above dir up to the root, both as written
 // and with links resolved (on macOS /var is a link to /private/var). Each
 // must belong to root or uid, and no other account may rename what is in it:
-// not writable by group or others, unless the sticky bit is set, as on /tmp.
-// A link on the way may belong to root or uid; its target is in the
-// resolved walk.
+// not writable by others, and not writable by its group, unless the sticky
+// bit is set, as on /tmp. One exception for the group: a folder of root may
+// be writable by a system group (systemGroups), as macOS ships
+// /private/var/run, root:daemon 0775. A link on the way may belong to root or
+// uid; its target is in the resolved walk.
 func checkParents(dir string, uid uint32) error {
 	parent := filepath.Dir(dir)
 	resolved, err := filepath.EvalSymlinks(parent)
@@ -187,16 +191,47 @@ func checkParent(p string, uid uint32) error {
 	if err != nil {
 		return fmt.Errorf("a folder above the socket: %w", err)
 	}
-	if owner, ok := ownerOf(fi); !ok || (owner != 0 && owner != uid) {
-		return fmt.Errorf("%s, above the socket, is owned by account %d: %w", p, owner, ErrUntrusted)
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s, above the socket, has no owner the system reports: %w", p, ErrUntrusted)
 	}
+	return trustParent(p, folderFacts{mode: fi.Mode(), owner: st.Uid, group: st.Gid}, uid, systemGroups(runtime.GOOS))
+}
+
+// folderFacts is what the check of a folder above the socket reads.
+type folderFacts struct {
+	mode         fs.FileMode
+	owner, group uint32
+}
+
+// systemGroups are the groups of the system, per GOOS, that may write a
+// folder above the socket: only root is in them on a stock system.
+func systemGroups(goos string) []uint32 {
+	if goos == "darwin" {
+		return []uint32{0, 1} // wheel, daemon
+	}
+	return []uint32{0} // root
+}
+
+// trustParent decides on one folder above the socket, p, that has facts f.
+// uid is the account the socket must belong to; groups are systemGroups.
+func trustParent(p string, f folderFacts, uid uint32, groups []uint32) error {
+	if f.owner != 0 && f.owner != uid {
+		return fmt.Errorf("%s, above the socket, is owned by account %d: %w", p, f.owner, ErrUntrusted)
+	}
+	perm := f.mode.Perm()
 	switch {
-	case fi.Mode().Type() == fs.ModeSymlink:
+	case f.mode.Type() == fs.ModeSymlink:
 		return nil
-	case !fi.IsDir():
+	case !f.mode.IsDir():
 		return fmt.Errorf("%s, above the socket, is not a folder: %w", p, ErrUntrusted)
-	case fi.Mode().Perm()&0o022 != 0 && fi.Mode()&fs.ModeSticky == 0:
-		return fmt.Errorf("%s, above the socket, is writable by other accounts (mode %#o): %w", p, fi.Mode().Perm(), ErrUntrusted)
+	case f.mode&fs.ModeSticky != 0:
+		return nil
+	case perm&0o002 != 0:
+		return fmt.Errorf("%s, above the socket, is writable by every account (mode %#o): %w", p, perm, ErrUntrusted)
+	case perm&0o020 != 0 && (f.owner != 0 || !slices.Contains(groups, f.group)):
+		return fmt.Errorf("%s, above the socket, is writable by group %d (mode %#o), which is not a system group of a folder of root: %w",
+			p, f.group, perm, ErrUntrusted)
 	}
 	return nil
 }

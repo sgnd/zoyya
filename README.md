@@ -31,6 +31,7 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 
 `zoyyad` is the one process that will decide, enforce and record. Today it listens on a local socket (`/run/zoyya/zoyyad.sock` on Linux, `/var/run/zoyya/zoyyad.sock` on macOS) and answers `status`. On other systems it stops with `PLATFORM_UNSUPPORTED`.
 
+- The socket's folder belongs to root and only root may write it. Every folder above it belongs to root and is not writable by other accounts, unless it is sticky (as `/tmp` is). Write by its group is accepted only for a system group: `wheel` or `daemon` on macOS (macOS ships `/var/run` as `root:daemon`, mode `0775`), `root` on Linux. On a stock system only root is in those groups. Otherwise `zoyyad` does not start and `zoyya` does not connect.
 - It reads the caller's account and process from the kernel, never from the request. A request can mark its caller as an AI agent; it cannot say it is a person or an admin.
 - It checks the tier of each request itself and runs read-tier commands only. It refuses every request above read tier, and stops a person-tier request at once when it cannot rule out an AI agent as the caller.
 - It is not installed as a service yet, and the command line does not call it yet.

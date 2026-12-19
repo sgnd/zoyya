@@ -6,6 +6,15 @@
 // from the kernel at accept, and the client refuses a socket, a folder or a
 // server process that does not belong to the account zoyyad runs as.
 //
+// The folders are checked so that no other account can put its own socket in
+// place. The folder of the socket belongs to the account zoyyad runs as and is
+// writable by no one else. Every folder above it, as written and with links
+// resolved, belongs to root or that account, is not writable by others
+// unless it is sticky (as /tmp is), and is not writable by its group unless
+// it is sticky or it belongs to root and its group is a system group: wheel
+// (0) or daemon (1) on macOS, root (0) on Linux. Only root is in those groups
+// on a stock system; macOS ships /private/var/run as root:daemon 0775.
+//
 // Linux and macOS use a unix socket (unix.go). Other systems, Windows among
 // them, get PLATFORM_UNSUPPORTED until their transport is built
 // (unsupported.go).
