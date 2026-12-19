@@ -352,3 +352,21 @@ func TestRuleFieldListsAreCopies(t *testing.T) {
 		t.Error("a change to a returned list reached the table")
 	}
 }
+
+// The daemon names a command by its words; every key must read back to itself.
+func TestKeyOfReadsEveryCommandBack(t *testing.T) {
+	for _, k := range Keys() {
+		got, ok := KeyOf(k.Command())
+		if !ok || got != k {
+			t.Errorf("KeyOf(%q) = %+v, %v; want %+v", k.Command(), got, ok, k)
+		}
+	}
+}
+
+func TestKeyOfRefusesWordsWithNoRow(t *testing.T) {
+	for _, c := range []string{"", " ", "status ", " status", "rule  create", "frobnicate", "rule", "rule group add extra", "Rule create", "rule\tcreate"} {
+		if k, ok := KeyOf(c); ok {
+			t.Errorf("KeyOf(%q) = %+v, true; want no key", c, k)
+		}
+	}
+}

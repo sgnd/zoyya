@@ -4,7 +4,7 @@ Rules for AI coding agents working in this repository.
 
 ## Build and check
 
-- Go module `github.com/sgnd/zoyya`. Entry point `cmd/zoyya`.
+- Go module `github.com/sgnd/zoyya`. Entry points `cmd/zoyya` (the command line) and `cmd/zoyyad` (the daemon).
 - `make gate` runs the gofmt check, `go vet`, `go test -race`, and the build. Run it before you say a change is ready.
 
 ## Layout
@@ -12,12 +12,16 @@ Rules for AI coding agents working in this repository.
 | Folder | Holds |
 |---|---|
 | `cmd/zoyya` | The command line entry point |
+| `cmd/zoyyad` | The daemon entry point: service wiring only |
 | `internal/cli` | The command table, flags, help, word resolution and the built-in `version` and `schema` |
 | `internal/tier` | The tier of each command, the cases that need more, the person rows and the admin need, keyed by noun, area and verb. It imports no package of zoyya and no platform package, so the daemon can use it |
 | `internal/caller` | Who runs a command: a person, an AI agent, a script, or unknown when the look at the processes above did not finish. A terminal alone never makes a person, and neither does unknown |
 | `internal/out` | The JSON envelope, the exit codes and the error code catalog |
 | `internal/` | Packages that are not public. A package with no platform code (the rule engine) never imports a platform package |
 | `internal/rules` | The rule engine: `rules.toml` parse and write, validation, matching, precedence, expiry. No platform code, no cgo |
+| `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. The account comes from the kernel, never from a request; the caller kind comes from `internal/caller`, and an unknown caller is stopped like an agent. A handler above read tier cannot be registered until the person check exists |
+| `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
+| `internal/daemon/transport` | The local socket and the peer's identity from the kernel, per system (build tags). Other systems answer `PLATFORM_UNSUPPORTED` |
 
 ## Commands
 
