@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -8,27 +9,34 @@ import (
 
 func TestResolve(t *testing.T) {
 	tests := []struct {
-		name     string
-		args     []string
-		wantPath string
-		wantRest []string
+		name        string
+		args        []string
+		wantPath    string
+		wantNames   []string
+		wantFlags   map[string]string
+		wantCommand []string
 	}{
-		{"built-in", []string{"status"}, "status", nil},
-		{"noun and verb", []string{"rule", "list", "--kind", "user"}, "rule list", []string{"--kind", "user"}},
-		{"area", []string{"connection", "capture", "start", "Spotify"}, "connection capture start", []string{"Spotify"}},
-		{"group of rules", []string{"rule", "group", "create", "streaming"}, "rule group create", []string{"streaming"}},
-		{"kinds with their own verbs", []string{"agent", "skill", "install"}, "agent skill install", nil},
-		{"name after the command", []string{"rule", "show", "12"}, "rule show", []string{"12"}},
-		{"run keeps its words after --", []string{"run", "--allow", "github.com", "--", "npm", "install"}, "run", []string{"--allow", "github.com", "--", "npm", "install"}},
-		{"flag first", []string{"-o", "json", "rule", "list"}, "rule list", nil},
-		{"ls is list", []string{"rule", "ls"}, "rule list", nil},
-		{"rm is remove", []string{"profile", "rm", "office"}, "profile remove", []string{"office"}},
-		{"plural noun", []string{"rules", "list"}, "rule list", nil},
-		{"plural noun and ls", []string{"profiles", "ls"}, "profile list", nil},
-		{"plural connections", []string{"connections", "ls"}, "connection list", nil},
-		{"plural requests", []string{"requests", "ls"}, "request list", nil},
-		{"plural hostlists", []string{"hostlists", "ls"}, "hostlist list", nil},
-		{"synonym inside an area", []string{"rule", "group", "ls"}, "rule group list", nil},
+		{"built-in", []string{"status"}, "status", nil, nil, nil},
+		{"noun and verb", []string{"rule", "list", "--kind", "user"}, "rule list", nil, map[string]string{"kind": "user"}, nil},
+		{"area", []string{"connection", "capture", "start", "Spotify"}, "connection capture start", []string{"Spotify"}, nil, nil},
+		{"group of rules", []string{"rule", "group", "create", "streaming"}, "rule group create", []string{"streaming"}, nil, nil},
+		{"kinds with their own verbs", []string{"agent", "skill", "install"}, "agent skill install", nil, nil, nil},
+		{"name after the command", []string{"rule", "show", "12"}, "rule show", []string{"12"}, nil, nil},
+		{"run keeps its words after --", []string{"run", "--allow", "github.com", "--", "npm", "install", "--yes"}, "run",
+			nil, map[string]string{"allow": "github.com"}, []string{"npm", "install", "--yes"}},
+		{"flag first", []string{"-o", "json", "rule", "list"}, "rule list", nil, nil, nil},
+		{"ls is list", []string{"rule", "ls"}, "rule list", nil, nil, nil},
+		{"rm is remove", []string{"profile", "rm", "office"}, "profile remove", []string{"office"}, nil, nil},
+		{"plural noun", []string{"rules", "list"}, "rule list", nil, nil, nil},
+		{"plural noun and ls", []string{"profiles", "ls"}, "profile list", nil, nil, nil},
+		{"plural connections", []string{"connections", "ls"}, "connection list", nil, nil, nil},
+		{"plural requests", []string{"requests", "ls"}, "request list", nil, nil, nil},
+		{"plural hostlists", []string{"hostlists", "ls"}, "hostlist list", nil, nil, nil},
+		{"synonym inside an area", []string{"rule", "group", "ls"}, "rule group list", nil, nil, nil},
+		{"short flags and = values by their names", []string{"rule", "edit", "12", "--off=false", "--port=443", "-y"}, "rule edit",
+			[]string{"12"}, map[string]string{"off": "false", "port": "443", "yes": "true"}, nil},
+		{"a switch alone is true", []string{"rule", "edit", "12", "--off"}, "rule edit", []string{"12"}, map[string]string{"off": "true"}, nil},
+		{"a value that starts with a dash", []string{"rule", "create", "--note", "-h"}, "rule create", nil, map[string]string{"note": "-h"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,18 +47,17 @@ func TestResolve(t *testing.T) {
 			if s.leaf.Command() != tt.wantPath {
 				t.Errorf("leaf = %q, want %q", s.leaf.Command(), tt.wantPath)
 			}
-			if !slices.Equal(stripGlobals(s.rest), tt.wantRest) {
-				t.Errorf("rest = %v, want %v", s.rest, tt.wantRest)
+			if !slices.Equal(s.in.names, tt.wantNames) {
+				t.Errorf("names = %q, want %q", s.in.names, tt.wantNames)
+			}
+			if !maps.Equal(s.in.flags, tt.wantFlags) {
+				t.Errorf("flags = %v, want %v", s.in.flags, tt.wantFlags)
+			}
+			if !slices.Equal(s.in.command, tt.wantCommand) {
+				t.Errorf("command = %q, want %q", s.in.command, tt.wantCommand)
 			}
 		})
 	}
-}
-
-func stripGlobals(rest []string) []string {
-	if len(rest) == 0 {
-		return nil
-	}
-	return rest
 }
 
 // Synonyms are plain words, not aliases of retired names: only the ones the

@@ -14,9 +14,11 @@ type Result struct {
 	Text string
 }
 
+// call is what a handler gets: the command, the values the scan read for it,
+// and the version.
 type call struct {
 	leaf    Leaf
-	rest    []string
+	in      input
 	version string
 }
 

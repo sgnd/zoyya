@@ -78,7 +78,7 @@ func (r router) run(args []string, env Env) int {
 		// not run, so a handler added without that check cannot be reached.
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
-	res, herr := h(call{leaf: leaf, rest: s.rest, version: env.Version})
+	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version})
 	return o.emit(leaf.Command(), res, herr)
 }
 
