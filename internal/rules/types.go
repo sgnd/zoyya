@@ -17,6 +17,7 @@ const (
 	MaxFaults = 100
 
 	maxNesting      = 8
+	maxKeyBytes     = 128
 	maxProgramBytes = 4096
 	maxHostBytes    = 253
 	maxLabelBytes   = 63

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -427,9 +428,79 @@ func TestParseTooManyRegexRules(t *testing.T) {
 // TOML syntax error or as an unknown field, so ErrInvalid alone proves nothing.
 func wantGuard(t *testing.T, err error, msg string) {
 	t.Helper()
-	var se *SyntaxError
-	if !errors.As(err, &se) || !contains(se.Msg, msg) {
+	var le *LimitError
+	if !errors.Is(err, ErrTooLarge) || !errors.As(err, &le) || !contains(le.Msg, msg) {
 		t.Fatalf("error = %v, want the guard's own error naming %q", err, msg)
+	}
+}
+
+// The TOML library stores the whole path of every key: its table, the inline
+// tables it sits in and its own parts. The guard bounds that path in parts and
+// in bytes, in every form a key can take. Each file here passes the guard if
+// the guard stops counting one form of key.
+func TestParseRefusesLongKeys(t *testing.T) {
+	nine := "a.b.c.d.e.f.g.h.i"
+	cases := []struct {
+		name, src, msg string
+	}{
+		{"dotted key", nine + " = 1\n", "key, counted with its table, has more than 8 parts"},
+		{"spaces around the dots", "a . b\t. c . d . e . f . g . h . i = 1\n", "more than 8 parts"},
+		{"quoted and mixed parts", "a.\"b\".'c'.d.\"e f\".g.'h.h'.i.j = 1\n", "more than 8 parts"},
+		{"dotted key in an inline table", "x = {a.b.c.d.e.f.g.h = 1}\n", "more than 8 parts"},
+		{"inline tables in inline tables", "a = {b = {c = {d = {e = {f = {g = {h = {i = 1}}}}}}}}\n", "more than 8 parts"},
+		{"inline table in an array", "a = [{b.c.d.e.f.g.h.i = 1}]\n", "more than 8 parts"},
+		{"inline table in arrays of arrays", "a = [[{b.c.d.e.f.g.h.i = 1}]]\n", "more than 8 parts"},
+		{"key below a dotted table name", "[a.b.c.d.e]\nf.g.h.i = 1\n", "more than 8 parts"},
+		{"key below an array of tables", "[[a.b.c.d.e]]\nf.g.h.i = 1\n", "more than 8 parts"},
+		{"dotted table name", "[" + nine + "]\n", "table name has more than 8 parts"},
+		{"dotted array of tables name", "[[" + nine + "]]\n", "table name has more than 8 parts"},
+		{"quoted table name parts", "[ a . \"b\" . 'c' . d.e.f.g.h.i ]\n", "table name has more than 8 parts"},
+		{"long key", strings.Repeat("k", 129) + " = 1\n", "key, counted with its table, is longer than 128 bytes"},
+		{"long quoted key", "\"" + strings.Repeat("k", 127) + "\" = 1\n", "longer than 128 bytes"},
+		{"long literal key", "'" + strings.Repeat("k", 127) + "' = 1\n", "longer than 128 bytes"},
+		{"long key below a long table name", "[" + strings.Repeat("t", 100) + "]\n" + strings.Repeat("k", 29) + " = 1\n", "longer than 128 bytes"},
+		{"long key in an inline table", "x = {" + strings.Repeat("k", 128) + " = 1}\n", "longer than 128 bytes"},
+		{"long table name", "[" + strings.Repeat("t", 129) + "]\n", "table name is longer than 128 bytes"},
+		{"long table name after a byte order mark", "\xef\xbb\xbf[" + strings.Repeat("t", 129) + "]\n", "table name is longer than 128 bytes"},
+		{"long table name after a rule", ruleDoc(`action = "deny"`) + "[" + strings.Repeat("t", 129) + "]\n", "table name is longer than 128 bytes"},
+		{"long key after a multi-line string", "a = \"\"\"\nx\n\"\"\"\n" + strings.Repeat("k", 129) + " = 1\n", "longer than 128 bytes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.src))
+			wantGuard(t, err, tc.msg)
+		})
+	}
+}
+
+// A key at the limits passes the guard and is then refused as an unknown
+// field. Dots inside a quoted part do not separate parts.
+func TestParseKeysAtTheLimitsPassTheGuard(t *testing.T) {
+	for name, src := range map[string]string{
+		"eight parts":            "a.b.c.d.e.f.g.h = 1\n",
+		"eight parts with table": "[a.b.c.d]\ne.f.g.h = 1\n",
+		"128 bytes":              strings.Repeat("k", 128) + " = 1\n",
+		"128 bytes with table":   "[" + strings.Repeat("t", 100) + "]\n" + strings.Repeat("k", 28) + " = 1\n",
+		"dots inside quotes":     "\"a.b.c.d.e.f.g.h.i\" = 1\n",
+		"dots inside a value":    "a = \"b.c.d.e.f.g.h.i.j\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(src))
+			var ve *ValidationError
+			if !errors.As(err, &ve) || !contains(err.Error(), "unknown field") {
+				t.Fatalf("error = %v, want an unknown field, not the guard", err)
+			}
+		})
+	}
+}
+
+// The guard names the line of the key it refuses.
+func TestParseLongKeyNamesItsLine(t *testing.T) {
+	src := ruleDoc(`action = "deny"`) + "a.b.c.d.e.f.g.h.i = 1\n"
+	_, err := Parse([]byte(src))
+	var le *LimitError
+	if !errors.As(err, &le) || le.Line != 3 || !strings.HasPrefix(err.Error(), "line 3: ") {
+		t.Fatalf("error = %#v, want a limit on line 3", err)
 	}
 }
 
@@ -466,6 +537,36 @@ func TestParseRefusesNestingBehindExtraQuotes(t *testing.T) {
 			_, err := Parse([]byte(src))
 			wantGuard(t, err, "nest deeper than 8")
 		})
+	}
+}
+
+// BenchmarkParseLongKeys measures a long dotted key, a long table name
+// followed by many keys, and a file whose keys are as long as the guard lets
+// them be, at three file sizes. The TOML library stores the whole path of
+// every key, so without a bound on keys its work grows with the square of the
+// file; with the bound it grows in step with the file.
+func BenchmarkParseLongKeys(b *testing.B) {
+	keys := func(head string, size int) string {
+		var s strings.Builder
+		s.WriteString(head)
+		for i := 0; s.Len() < size; i++ {
+			fmt.Fprintf(&s, "k%d = 1\n", i)
+		}
+		return s.String()
+	}
+	for _, size := range []int{1 << 10, 2 << 10, 4 << 10} {
+		for name, src := range map[string]string{
+			"dotted key":         strings.Repeat("a.", size/2) + "a = 1\n",
+			"long table name":    keys("["+strings.Repeat("a", size/2)+"]\n", size),
+			"keys at the limits": keys("["+strings.Repeat("a", 120)+"]\n", size),
+		} {
+			b.Run(fmt.Sprintf("%s/%dKB", name, size>>10), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					_, _ = Parse([]byte(src))
+				}
+			})
+		}
 	}
 }
 

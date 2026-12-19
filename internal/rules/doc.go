@@ -25,6 +25,14 @@
 // default, so a rule names only what it limits. Parse says every fault of a
 // file at once, each naming the rule and the key (see ValidationError).
 //
+// Before the TOML library reads a file, Parse refuses a file larger than
+// MaxFileBytes (4 MiB), arrays and inline tables nested deeper than 8 levels,
+// and a key of more than 8 parts or 128 bytes, counted with its table and the
+// inline tables it sits in; a table name has the same limits. A rules file
+// needs far less. The library stores the whole path of every key, so these
+// limits keep the work of reading a file in step with its size. Such a file
+// is refused whole with a LimitError, which matches ErrTooLarge.
+//
 // # Matching and precedence
 //
 // NewMatcher compiles a set, and Matcher.Match decides a Connection. When

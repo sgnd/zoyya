@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sort"
@@ -27,7 +28,7 @@ func ParseAs(data []byte, origin Origin) (Set, error) {
 	if !utf8.Valid(data) {
 		return Set{}, &SyntaxError{Msg: "the file is not valid UTF-8"}
 	}
-	if err := checkNesting(data); err != nil {
+	if err := checkShape(data); err != nil {
 		return Set{}, err
 	}
 	var raw map[string]any
@@ -337,10 +338,25 @@ func readProtocol(v any) (Protocol, string) {
 	return Protocol{}, "must be a name or a number (" + names + ")"
 }
 
-// checkNesting refuses a file whose brackets go deeper than a rules file ever
-// does, before the TOML library recurses on it. It follows strings and
-// comments, so brackets inside them do not count.
-func checkNesting(data []byte) error {
+// keyPath is the size of a TOML key path: its parts and its bytes as written.
+type keyPath struct{ parts, size int }
+
+func (p keyPath) add(q keyPath) keyPath { return keyPath{p.parts + q.parts, p.size + q.size} }
+
+// checkShape refuses a file that would make the TOML library do far more work
+// than a rules file ever needs, before the library reads it. It walks the file
+// the way the library lexes it (strings, comments, table names, keys, arrays
+// and inline tables) and holds two limits:
+//
+//   - arrays and inline tables nest at most maxNesting deep, because the
+//     library recurses on them;
+//   - a key, counted with its table and the inline tables it sits in, has at
+//     most maxNesting parts and maxKeyBytes bytes, and so has a table name,
+//     because the library stores that whole path for every key and for every
+//     table a dotted key implies.
+//
+// With both, the work of reading a file grows in step with its size.
+func checkShape(data []byte) error {
 	const (
 		code = iota
 		comment
@@ -349,18 +365,105 @@ func checkNesting(data []byte) error {
 		mlBasic
 		mlLiteral
 	)
-	state, depth, line := code, 0, 1
+	var (
+		state  = code
+		table  keyPath   // the path of the last table name
+		frames []keyPath // the path inside each open array or inline table
+		header bool      // reading a table name
+		// The key being read: its dots and bytes since the last separator, and
+		// that separator. A key ends at "=", a table name at "]".
+		dots, size int
+		after      byte    = '\n'
+		last       keyPath // the key before the last "="
+	)
+	fail := func(i int, format string, args ...any) error {
+		line := 1 + bytes.Count(data[:i], []byte{'\n'})
+		return &LimitError{Line: line, Msg: fmt.Sprintf(format, args...)}
+	}
+	tooLong := func(i int, p keyPath, what string) error {
+		switch {
+		case p.parts > maxNesting:
+			return fail(i, "%s has more than %d parts", what, maxNesting)
+		case p.size > maxKeyBytes:
+			return fail(i, "%s is longer than %d bytes", what, maxKeyBytes)
+		}
+		return nil
+	}
+	cut := func(c byte) { dots, size, after = 0, 0, c }
+	here := func() keyPath { return keyPath{parts: dots + 1, size: size} }
+	inside := func() keyPath {
+		if len(frames) > 0 {
+			return frames[len(frames)-1]
+		}
+		return table
+	}
+	// A bracket right after "=" opens the value of the key before it. Any
+	// other bracket in a value opens an element of the array around it.
+	isValue := func() bool { return after == '=' && dots == 0 && size == 0 }
+	open := func(i int) error {
+		p := inside()
+		if isValue() {
+			p = p.add(last)
+		}
+		frames = append(frames, p)
+		if len(frames) > maxNesting {
+			return fail(i, "brackets nest deeper than %d levels", maxNesting)
+		}
+		return nil
+	}
+
 	for i := 0; i < len(data); i++ {
 		c := data[i]
-		if c == '\n' {
-			line++
-		}
 		switch state {
 		case code:
 			switch c {
+			case ' ', '\t', '\r':
+			case '\n':
+				cut('\n')
 			case '#':
 				state = comment
+			case '.':
+				dots++
+				size++
+			case '=':
+				last = here()
+				if err := tooLong(i, inside().add(last), "a key, counted with its table,"); err != nil {
+					return err
+				}
+				cut('=')
+			case ',':
+				cut(',')
+			case '{':
+				if err := open(i); err != nil {
+					return err
+				}
+				cut('{')
+			case '[':
+				// Outside every array and inline table, a bracket that is not a
+				// value starts a table name, [name] or [[name]].
+				if len(frames) == 0 && !header && !isValue() {
+					header = true
+					if i+1 < len(data) && data[i+1] == '[' {
+						i++
+					}
+				} else if err := open(i); err != nil {
+					return err
+				}
+				cut('[')
+			case ']', '}':
+				switch {
+				case len(frames) > 0:
+					frames = frames[:len(frames)-1]
+				case header && c == ']':
+					header = false
+					table = here()
+					if err := tooLong(i, table, "a table name"); err != nil {
+						return err
+					}
+				}
+				cut(c)
 			case '"':
+				size++
 				if i+2 < len(data) && data[i+1] == '"' && data[i+2] == '"' {
 					state = mlBasic
 					i += 2
@@ -368,46 +471,45 @@ func checkNesting(data []byte) error {
 					state = basic
 				}
 			case '\'':
+				size++
 				if i+2 < len(data) && data[i+1] == '\'' && data[i+2] == '\'' {
 					state = mlLiteral
 					i += 2
 				} else {
 					state = literal
 				}
-			case '[', '{':
-				depth++
-				if depth > maxNesting {
-					return &SyntaxError{Line: line, Msg: fmt.Sprintf("brackets nest deeper than %d levels", maxNesting)}
-				}
-			case ']', '}':
-				if depth > 0 {
-					depth--
-				}
+			default:
+				size++
 			}
 		case comment:
 			if c == '\n' {
 				state = code
+				cut('\n')
 			}
 		case basic:
+			size++
 			switch c {
 			case '\\':
-				if i+1 < len(data) && data[i+1] == '\n' {
-					line++
-				}
+				size++
 				i++
-			case '"', '\n':
+			case '"':
 				state = code
+			case '\n':
+				state = code
+				cut('\n')
 			}
 		case literal:
-			if c == '\'' || c == '\n' {
+			size++
+			switch c {
+			case '\'':
 				state = code
+			case '\n':
+				state = code
+				cut('\n')
 			}
 		case mlBasic:
 			switch {
 			case c == '\\':
-				if i+1 < len(data) && data[i+1] == '\n' {
-					line++
-				}
 				i++
 			case c == '"' && i+2 < len(data) && data[i+1] == '"' && data[i+2] == '"':
 				state = code

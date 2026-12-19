@@ -86,9 +86,19 @@ func (e *SyntaxError) Error() string {
 func (e *SyntaxError) Is(target error) bool { return target == ErrInvalid }
 
 // LimitError is a file that goes over a limit.
-type LimitError struct{ Msg string }
+type LimitError struct {
+	// Line is the line where the file goes over the limit, counted from 1; 0
+	// when the limit is about the whole file.
+	Line int
+	Msg  string
+}
 
-func (e *LimitError) Error() string { return e.Msg }
+func (e *LimitError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("line %d: %s", e.Line, e.Msg)
+	}
+	return e.Msg
+}
 
 // Is makes a LimitError match ErrTooLarge and ErrInvalid.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge || target == ErrInvalid }
