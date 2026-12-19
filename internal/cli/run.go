@@ -1,0 +1,146 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/out"
+)
+
+// Env is what Run needs from the process around it.
+type Env struct {
+	Stdout, Stderr io.Writer
+	Version        string
+	// StdoutIsTerminal: stdout is a terminal. It picks text or the JSON
+	// envelope for the output (-o decides either way) and nothing else. It
+	// does not say who is calling: an agent has a terminal too.
+	StdoutIsTerminal bool
+	// Caller says who runs the command; nil means nobody was detected. It is
+	// a function because the look at the processes above costs a few reads.
+	Caller func() caller.Caller
+}
+
+// IsPerson reports whether a person runs the command. Only Caller says so;
+// a terminal never does.
+func (e Env) IsPerson() bool { return e.Caller != nil && e.Caller().IsPerson() }
+
+// router is the command tree, the tier of each command and the code behind
+// it. Run uses the table's; a test can build its own.
+type router struct {
+	tree     *node
+	tierOf   func(Key) (Tier, bool)
+	handlers map[Key]handler
+}
+
+var tableRouter = router{tree: root, tierOf: TierOf, handlers: handlers}
+
+// Run routes args to a command, prints its result and returns the exit code.
+func Run(args []string, env Env) int { return tableRouter.run(args, env) }
+
+func (r router) run(args []string, env Env) int {
+	start := time.Now()
+	s := r.tree.scan(args)
+	o := output{env: env, format: s.format, start: start}
+
+	switch {
+	case s.wordErr:
+		// A word that is not in the table is an error, also with --help.
+		return o.emit(commandOf(s), Result{}, s.err)
+	case s.help:
+		return o.emit(commandOf(s), s.helpResult(), nil)
+	case s.err != nil && !s.incomplete:
+		return o.emit(commandOf(s), Result{}, s.err)
+	case s.leaf == nil && !s.bare:
+		return o.emit(commandOf(s), Result{}, s.err)
+	case s.leaf == nil:
+		// zoyya alone: a person at a terminal sees the help, a program or a
+		// pipe gets the state of zoyya.
+		st := r.tree.kids["status"]
+		if (env.StdoutIsTerminal && s.format == "") || st == nil || st.leaf == nil {
+			return o.emit("", s.helpResult(), nil)
+		}
+		s.leaf = st.leaf
+	}
+	leaf := *s.leaf
+	tier, ok := r.tierOf(leaf.Key)
+	if !ok {
+		return o.emit(leaf.Command(), Result{}, noTier(leaf))
+	}
+	h, ok := r.handlers[leaf.Key]
+	if !ok {
+		h = notBuilt
+	} else if tier != TierRead {
+		// Nothing enforces a tier above read yet (a person's yes, a caller
+		// that is not an agent). Until it does, a command above read tier does
+		// not run, so a handler added without that check cannot be reached.
+		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
+	}
+	res, herr := h(call{leaf: leaf, rest: s.rest, version: env.Version})
+	return o.emit(leaf.Command(), res, herr)
+}
+
+// commandOf is the table's words that were reached, also on an error, so the
+// output names the command without repeating what was typed.
+func commandOf(s scanned) string { return strings.Join(s.words, " ") }
+
+// notEnforced stops a leaf above read tier that has a handler: the tier is
+// not enforced yet, so the handler must not run.
+func notEnforced(l Leaf) *out.Error {
+	return out.Errf(out.TierMissing,
+		"this is a bug in zoyya: no check of the safety tier runs yet; report it, no flag lifts this stop",
+		"%s is above read tier and has no tier check, so it does not run", l.Command())
+}
+
+// noTier stops a leaf that has no tier row: without one zoyya cannot tell
+// what an agent may do with it, so it does not run.
+func noTier(l Leaf) *out.Error {
+	return out.Errf(out.TierMissing,
+		"this is a bug in zoyya: the command has no safety tier; report it, no flag lifts this stop",
+		"%s has no safety tier, so it does not run", l.Command())
+}
+
+// output prints a result the way the caller asked.
+type output struct {
+	env    Env
+	format string // from -o; empty when not given
+	start  time.Time
+}
+
+func (o output) json() bool {
+	switch o.format {
+	case "json":
+		return true
+	case "text":
+		return false
+	}
+	return !o.env.StdoutIsTerminal
+}
+
+func (o output) emit(command string, res Result, err *out.Error) int {
+	env := o.env
+	if o.json() {
+		e := out.Envelope{
+			OK: err == nil, Command: command, Data: res.Data, Error: err,
+			Meta: out.Meta{Version: env.Version, DurationMS: time.Since(o.start).Milliseconds()},
+		}
+		if werr := out.Write(env.Stdout, e, false); werr != nil {
+			fmt.Fprintf(env.Stderr, "zoyya: writing the result: %v\n", werr)
+			return out.ExitError
+		}
+	} else if err != nil {
+		hint := err.Hint
+		if hint == "" {
+			hint = out.DefaultHint(err.Exit)
+		}
+		fmt.Fprintf(env.Stderr, "zoyya: %s: %s\nhint: %s\n", err.Code, err.Message, hint)
+	} else {
+		fmt.Fprint(env.Stdout, res.Text)
+	}
+	if err != nil {
+		return err.Exit
+	}
+	return out.ExitOK
+}
