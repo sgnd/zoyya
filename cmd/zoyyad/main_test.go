@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -83,6 +84,18 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if ln, _, err := listen(filepath.Join(dir, "zoyyad.sock")); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
+	}
+}
+
+// zoyyad exits with the exit code the catalog gives an error's code, as
+// zoyya does: PLATFORM_UNSUPPORTED is 2, an error without a code is 1.
+func TestZoyyadExitsWithTheCodesExit(t *testing.T) {
+	_, _, err := listen("")
+	if got := exitCode(err); got != 2 {
+		t.Errorf("PLATFORM_UNSUPPORTED: exit %d; want 2 (err %v)", got, err)
+	}
+	if got := exitCode(errors.New("listening failed")); got != 1 {
+		t.Errorf("an error without a code: exit %d; want 1", got)
 	}
 }
 

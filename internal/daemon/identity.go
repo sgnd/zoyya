@@ -84,7 +84,7 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 		return nil
 	case t == tier.TierPerson && !mayAskPerson(id.Caller):
 		return out.Errf(out.NeedsPerson,
-			"stop and ask the person to run `zoyya "+req.Command+"` themselves; no flag lifts this stop",
+			"stop and ask the person to run `zoyya "+req.Command+"` with the same arguments in their own terminal; no flag lifts this stop",
 			"%s is for a person only, and zoyyad could not rule out an AI agent as the caller", req.Command)
 	case tier.AdminOf(k) && !id.Admin:
 		return out.Errf(out.AdminRequired, "run it again with sudo",

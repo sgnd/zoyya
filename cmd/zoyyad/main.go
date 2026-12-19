@@ -26,8 +26,18 @@ func main() {
 	defer stop()
 	if err := run(ctx, transport.DefaultPath()); err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+// exitCode is the exit code of err: the one the catalog gives its code, or 1
+// for an error without a code.
+func exitCode(err error) int {
+	var oe *out.Error
+	if errors.As(err, &oe) {
+		return oe.Exit
+	}
+	return out.ExitError
 }
 
 // run listens on path and serves until ctx ends.

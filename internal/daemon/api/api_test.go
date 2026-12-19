@@ -90,6 +90,19 @@ func TestReadRequestRefusesBadRequests(t *testing.T) {
 	}
 }
 
+// A client of another socket API is told how to bring the two in line, with
+// a command that is built: zoyya doctor is not, yet.
+func TestAnotherAPIVersionGetsAHintThatCanBeRun(t *testing.T) {
+	_, err := ReadRequest(line(`{"api":2,"id":"` + goodID + `","command":"status"}`))
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != string(out.CodeUsage) {
+		t.Fatalf("err = %v; want %s", err, out.CodeUsage)
+	}
+	if strings.Contains(oe.Hint, "doctor") || !strings.Contains(oe.Hint, "`zoyya version`") {
+		t.Fatalf("hint %q; want `zoyya version` and no command that is not built", oe.Hint)
+	}
+}
+
 func TestReadRequestAllowsDepthUpToTheLimit(t *testing.T) {
 	// The request object is depth 1 and args depth 2.
 	n := MaxDepth - 2

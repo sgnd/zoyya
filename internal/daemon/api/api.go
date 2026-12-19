@@ -120,7 +120,7 @@ func parseRequest(b []byte) (Request, error) {
 	}
 	switch {
 	case req.API != Version:
-		return Request{}, out.Errf(out.CodeUsage, "zoyya and zoyyad do not match: run `zoyya doctor`",
+		return Request{}, out.Errf(out.CodeUsage, "zoyya and zoyyad do not match: install the same version of both; `zoyya version` shows the version of zoyya",
 			"socket API %d is not spoken here; this zoyyad speaks %d", req.API, Version)
 	case !validID(req.ID):
 		return Request{}, out.Usage("the request id must be 32 lower-case hex digits")

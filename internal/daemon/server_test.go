@@ -355,6 +355,19 @@ func TestTierAboveReadIsRefused(t *testing.T) {
 	}
 }
 
+// An agent stopped at person tier is told the command a person runs, and
+// that the person runs it with the request's arguments.
+func TestNeedsPersonNamesTheCommandWithItsArguments(t *testing.T) {
+	h := start(t, Config{Ancestors: noAgent}, nil)
+	req := request("import", true)
+	req.Args = json.RawMessage(`{"file":"backup.json"}`)
+	resp := h.mustCall(req)
+	wantCode(t, resp, out.NeedsPerson)
+	if !strings.Contains(resp.Error.Hint, "`zoyya import`") || !strings.Contains(resp.Error.Hint, "same arguments") {
+		t.Fatalf("hint %q; want the command and its arguments", resp.Error.Hint)
+	}
+}
+
 func TestHandleRefusesAHandlerAboveRead(t *testing.T) {
 	s, err := New(Config{})
 	if err != nil {
