@@ -9,6 +9,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 type result struct {
@@ -236,16 +237,16 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 			continue
 		}
 		c := d.Commands[i]
-		tier, _ := TierOf(l.Key)
-		if c.Tier != tier.String() || c.Admin != AdminOf(l.Key) || c.Release != l.Release ||
+		want, _ := tier.TierOf(l.Key)
+		if c.Tier != want.String() || c.Admin != tier.AdminOf(l.Key) || c.Release != l.Release ||
 			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb {
 			t.Errorf("schema row of %q = %+v", l.Command(), c)
 		}
 		if !slices.Equal(c.Flags, l.Flags) {
 			t.Errorf("schema flags of %q = %v, table = %v", l.Command(), c.Flags, l.Flags)
 		}
-		if len(c.Confirm) != len(ConfirmsOf(l.Key)) {
-			t.Errorf("schema confirm of %q has %d rows, table %d", l.Command(), len(c.Confirm), len(ConfirmsOf(l.Key)))
+		if len(c.Confirm) != len(tier.ConfirmsOf(l.Key)) {
+			t.Errorf("schema confirm of %q has %d rows, table %d", l.Command(), len(c.Confirm), len(tier.ConfirmsOf(l.Key)))
 		}
 	}
 	// Spot checks by hand, one per field.
@@ -434,18 +435,18 @@ func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
 // A leaf without a tier would run with no protection, so Run stops it before
 // any code behind it runs.
 func TestRunStopsALeafWithoutATier(t *testing.T) {
-	fake := Key{Verb: "fake"}
+	fake := tier.Key{Verb: "fake"}
 	ran := 0
 	rt := router{
 		tree: buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
-		handlers: map[Key]handler{fake: func(call) (Result, *out.Error) {
+		handlers: map[tier.Key]handler{fake: func(call) (Result, *out.Error) {
 			ran++
 			return Result{Text: "ran\n"}, nil
 		}},
 	}
 	for _, terminal := range []bool{false, true} {
 		var stdout, stderr bytes.Buffer
-		rt.tierOf = func(Key) (Tier, bool) { return 0, false }
+		rt.tierOf = func(tier.Key) (tier.Tier, bool) { return 0, false }
 		code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
 		if code != out.ExitError || ran != 0 {
 			t.Fatalf("terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", terminal, code, ran, out.ExitError)
@@ -460,7 +461,7 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 
 		// The same leaf with a tier runs.
 		stdout.Reset()
-		rt.tierOf = func(Key) (Tier, bool) { return TierRead, true }
+		rt.tierOf = func(tier.Key) (tier.Tier, bool) { return tier.TierRead, true }
 		if code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, StdoutIsTerminal: terminal}); code != 0 || ran != 1 {
 			t.Fatalf("terminal=%v: with a tier exit = %d, ran = %d; want 0 and 1", terminal, code, ran)
 		}
@@ -471,13 +472,13 @@ func TestRunStopsALeafWithoutATier(t *testing.T) {
 // Nothing enforces a tier above read yet. A handler added for a command above
 // read tier is not reached: the router refuses the command first.
 func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
-	fake := Key{Verb: "fake"}
-	for _, tier := range []Tier{TierChange, TierProtected, TierDangerous, TierSafety, TierPerson} {
+	fake := tier.Key{Verb: "fake"}
+	for _, tr := range []tier.Tier{tier.TierChange, tier.TierProtected, tier.TierDangerous, tier.TierSafety, tier.TierPerson} {
 		ran := 0
 		rt := router{
 			tree:   buildTree([]Leaf{{Path: []string{"fake"}, Key: fake}}),
-			tierOf: func(Key) (Tier, bool) { return tier, true },
-			handlers: map[Key]handler{fake: func(call) (Result, *out.Error) {
+			tierOf: func(tier.Key) (tier.Tier, bool) { return tr, true },
+			handlers: map[tier.Key]handler{fake: func(call) (Result, *out.Error) {
 				ran++
 				return Result{Text: "ran\n"}, nil
 			}},
@@ -486,11 +487,11 @@ func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := rt.run([]string{"fake"}, Env{Stdout: &stdout, Stderr: &stderr, Version: "9.9.9", StdoutIsTerminal: terminal})
 			if code != out.ExitError || ran != 0 {
-				t.Fatalf("tier %v terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", tier, terminal, code, ran, out.ExitError)
+				t.Fatalf("tier %v terminal=%v: exit = %d, handler ran %d times; want exit %d and no run", tr, terminal, code, ran, out.ExitError)
 			}
 			if !terminal {
 				if e := decode(t, stdout.String()); e.OK || e.Error == nil || e.Error.Code != "TIER_MISSING" || e.Command != "fake" {
-					t.Errorf("tier %v: envelope = %+v", tier, e)
+					t.Errorf("tier %v: envelope = %+v", tr, e)
 				}
 			}
 		}
@@ -503,8 +504,8 @@ func TestEveryHandlerIsReadTier(t *testing.T) {
 		t.Fatal("no handlers")
 	}
 	for k := range handlers {
-		if tier, ok := TierOf(k); !ok || tier != TierRead {
-			t.Errorf("handler %+v has tier %v (row %v), want read", k, tier, ok)
+		if got, ok := tier.TierOf(k); !ok || got != tier.TierRead {
+			t.Errorf("handler %+v has tier %v (row %v), want read", k, got, ok)
 		}
 	}
 }

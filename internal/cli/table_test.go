@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 // The top level is a closed list of 18 names. A new top name needs the owner's yes.
@@ -91,7 +93,7 @@ func TestEveryVerbIsInTheClosedVocabulary(t *testing.T) {
 func TestKeyIsNounAreaVerb(t *testing.T) {
 	for _, l := range Leaves() {
 		n := len(l.Path)
-		want := Key{Verb: l.Path[n-1]}
+		want := tier.Key{Verb: l.Path[n-1]}
 		if n >= 2 {
 			want.Scope = l.Path[0]
 		}
@@ -155,12 +157,12 @@ func leafByCommand(path string) (Leaf, bool) {
 func TestShortFollowsTheHelpRules(t *testing.T) {
 	for _, l := range Leaves() {
 		checkShort(t, l.Command(), l.Short, len(l.Path) == 1)
-		tier, _ := TierOf(l.Key)
-		if tier == TierPerson && !strings.HasSuffix(l.Short, "(person only)") {
+		got, _ := tier.TierOf(l.Key)
+		if got == tier.TierPerson && !strings.HasSuffix(l.Short, "(person only)") {
 			t.Errorf("%q is person-only, so its Short must end with (person only): %q", l.Command(), l.Short)
 		}
-		if tier != TierPerson && strings.Contains(l.Short, "person only") {
-			t.Errorf("%q says person only but its tier is %v", l.Command(), tier)
+		if got != tier.TierPerson && strings.Contains(l.Short, "person only") {
+			t.Errorf("%q says person only but its tier is %v", l.Command(), got)
 		}
 	}
 	for path, s := range groupShort {
@@ -336,6 +338,203 @@ func TestReleasesAreKnownVersions(t *testing.T) {
 		case "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "v0.6.0":
 		default:
 			t.Errorf("%q has release %q", l.Command(), l.Release)
+		}
+	}
+}
+
+// A leaf without a tier would run with no protection at all, so this test
+// makes adding a command and adding its tier one change.
+func TestEveryLeafHasATier(t *testing.T) {
+	for _, l := range Leaves() {
+		if _, ok := tier.TierOf(l.Key); !ok {
+			t.Errorf("%q has no tier row for key %+v", l.Command(), l.Key)
+		}
+	}
+}
+
+// A tier row that no leaf uses is a command that was removed or renamed
+// without its row.
+func TestEveryTierRowHasALeaf(t *testing.T) {
+	used := map[tier.Key]bool{}
+	for _, l := range Leaves() {
+		used[l.Key] = true
+	}
+	for _, k := range tier.Keys() {
+		if !used[k] {
+			t.Errorf("tier row %+v matches no leaf", k)
+		}
+	}
+}
+
+func tierOf(t *testing.T, l Leaf) tier.Tier {
+	t.Helper()
+	got, ok := tier.TierOf(l.Key)
+	if !ok {
+		t.Fatalf("%q has no tier", l.Command())
+	}
+	return got
+}
+
+// The verbs that only look are read tier, and nothing else is: an agent may
+// run a read command without asking anyone.
+func TestReadTierIsExactlyTheLookingVerbs(t *testing.T) {
+	looking := []string{"list", "show", "get", "status", "doctor", "version", "schema", "check", "read", "export"}
+	for _, l := range Leaves() {
+		got := tierOf(t, l)
+		if slices.Contains(looking, l.Key.Verb) && got != tier.TierRead {
+			t.Errorf("%q only looks but is %v tier", l.Command(), got)
+		}
+		if !slices.Contains(looking, l.Key.Verb) && got == tier.TierRead {
+			t.Errorf("%q writes but is read tier", l.Command())
+		}
+	}
+}
+
+// Written out by hand from the safety rules: each use of a command that
+// loosens, and the words its person row must name. Loosening means a
+// connection that was denied or asked can pass afterwards. An empty cue means
+// the command is person-only whatever its flags; a cue that starts with "--"
+// is a flag of the command.
+var loosening = []struct{ path, cue string }{
+	{"rule create", "--action allow"},
+	{"rule create", "any program and any host"}, // it cuts the network
+	{"rule remove", "a deny rule"},
+	{"request allow", ""},
+	{"request deny", ""},  // an agent never answers a question
+	{"request shell", ""}, // an agent never opens it
+	{"config set", "mode silent-allow"},
+	{"config set", "profile"},
+	{"config set", "allow-*"},
+	{"config set", "agent-read on"},
+	{"config set", "make-rules on"}, // a silent mode then writes rules that stay
+	{"config set", "block-all"},     // it cuts the network
+	{"hostlist add", "--kind allow"},
+	{"hostlist remove", "a block list"},
+	{"rule group edit", "--off"},         // a group that holds deny rules
+	{"rule group edit", "--off=false"},   // its allow rules apply again
+	{"rule group edit", "--rm-profile"},  // its deny rules stop applying there
+	{"rule group edit", "--add-profile"}, // its allow rules apply there
+	{"service stop", ""},
+	{"service uninstall", ""},
+	{"import", ""},            // it may add allow rules
+	{"rule group add", ""},    // the outside rules may allow, as an import does
+	{"rule group remove", ""}, // it takes out deny rules
+	{"profile edit", "--add-group"},
+	{"profile edit", "--rm-group"},
+	{"profile remove", ""}, // the machine may fall back to a looser profile
+	{"profile network edit", "--profile"},
+	{"profile network remove", ""},
+	{"run", "--allow"}, // the named hosts may pass where a rule denies or asks
+}
+
+// names reports whether text names cue as a whole: "--off" is not named by
+// "--off=false", and "profile" is not named by "--profile".
+func names(text, cue string) bool {
+	part := func(b byte) bool {
+		return b == '-' || b == '=' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+	}
+	for i := 0; ; {
+		j := strings.Index(text[i:], cue)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(cue)
+		if (start == 0 || !part(text[start-1])) && (end == len(text) || !part(text[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// personRowNaming is the When of the one person row of path that names cue.
+func personRowNaming(path, cue string) (string, int) {
+	l, _ := leafByCommand(path)
+	var found []string
+	for _, c := range tier.ConfirmsOf(l.Key) {
+		if c.Tier == tier.TierPerson && names(c.When, cue) {
+			found = append(found, c.When)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], 1
+	}
+	return "", len(found)
+}
+
+func TestLooseningCommandsArePersonOnlyForAnAgent(t *testing.T) {
+	for _, tt := range loosening {
+		l, ok := leafByCommand(tt.path)
+		if !ok {
+			t.Errorf("%q is not in the table", tt.path)
+			continue
+		}
+		if tt.cue == "" {
+			if got := tierOf(t, l); got != tier.TierPerson {
+				t.Errorf("%q loosens whatever its flags, so it is person tier, not %v", tt.path, got)
+			}
+			continue
+		}
+		if flag, isFlag := strings.CutPrefix(tt.cue, "--"); isFlag {
+			flag, _, _ = strings.Cut(flag, "=")
+			flag, _, _ = strings.Cut(flag, " ")
+			if !l.HasFlag(flag) {
+				t.Errorf("%q has no --%s", tt.path, flag)
+			}
+		}
+		if _, n := personRowNaming(tt.path, tt.cue); n != 1 {
+			t.Errorf("%q: %d person rows name %q, want exactly one", tt.path, n, tt.cue)
+		}
+	}
+}
+
+// Every flag of rule edit but the few that change nothing a rule matches or
+// does is in its person row: a field changed on a deny rule can narrow it, on
+// an allow rule can widen it, and --off can switch either kind. A new rule
+// field is person-only for an agent until someone shows it cannot loosen.
+// internal/tier pins the flags an agent may use.
+func TestEveryRuleEditFlagThatCanLoosenIsPersonOnly(t *testing.T) {
+	agentMay := []string{"dry-run", "note", "protected"}
+	l, _ := leafByCommand("rule edit")
+	for _, f := range tier.RuleFields() {
+		if !l.HasFlag(f) {
+			t.Errorf("rule edit has no --%s", f)
+		}
+	}
+	for _, f := range l.Flags {
+		if slices.Contains(agentMay, f) {
+			continue
+		}
+		if _, n := personRowNaming("rule edit", "--"+f); n != 1 {
+			t.Errorf("rule edit --%s can loosen: %d person rows name it, want exactly one", f, n)
+		}
+	}
+}
+
+// The agent never switches off the audit: there is no setting and no command for it.
+func TestTheAuditCannotBeSwitchedOff(t *testing.T) {
+	for _, l := range Leaves() {
+		if l.Key.Scope == "audit" && slices.Contains([]string{"set", "remove", "edit", "stop", "uninstall"}, l.Key.Verb) {
+			t.Errorf("%q could switch the audit off", l.Command())
+		}
+	}
+}
+
+func TestNames(t *testing.T) {
+	tests := []struct {
+		text, cue string
+		want      bool
+	}{
+		{"switched off (--off)", "--off", true},
+		{"switched on (--off=false)", "--off", false},
+		{"switched on (--off=false)", "--off=false", true},
+		{"a profile is chosen (--profile)", "profile", true},
+		{"(--profile)", "profile", false},
+		{"an allow-* key", "allow-*", true},
+		{"", "--off", false},
+	}
+	for _, tt := range tests {
+		if got := names(tt.text, tt.cue); got != tt.want {
+			t.Errorf("names(%q, %q) = %v, want %v", tt.text, tt.cue, got, tt.want)
 		}
 	}
 }
