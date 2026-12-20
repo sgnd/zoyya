@@ -37,10 +37,11 @@ type Change struct {
 // An error means the row was not written.
 type Recorder func(ctx context.Context, c Change) error
 
-// The problems a file state names when the row of its change was not written.
+// The starts of the problems a file state names when the row of its change
+// was not written.
 const (
-	problemUnrecorded = "in force without its audit row: "
-	problemHeld       = "not in force, its audit row was not written: "
+	ProblemUnrecorded = "in force without its audit row: "
+	ProblemHeld       = "not in force, its audit row was not written: "
 )
 
 // recordFile hands the change of one file, from before to what is in force
@@ -61,7 +62,7 @@ func recordFile[T any](ctx context.Context, s *Store, t *tracked[T], f format[T]
 	}
 	partial, more := f.split(before, after)
 	if len(more) == 0 {
-		addProblem(&t.state, problemUnrecorded+err.Error())
+		addProblem(&t.state, ProblemUnrecorded+err.Error())
 		return
 	}
 	if hold != nil {
@@ -71,7 +72,7 @@ func recordFile[T any](ctx context.Context, s *Store, t *tracked[T], f format[T]
 		t.state.Held = append(t.state.Held, more...)
 		t.state.Import = s.importHint(f.name, t.state.Held)
 	}
-	addProblem(&t.state, problemHeld+err.Error())
+	addProblem(&t.state, ProblemHeld+err.Error())
 }
 
 // recordManaged hands a new managed policy to the recorder. When its row is
@@ -87,7 +88,7 @@ func (s *Store) recordManaged(ctx context.Context, before Managed, beforeState F
 		return
 	}
 	if managedTightens(before, s.managed, s.settings.applied) {
-		addProblem(&s.manState, problemUnrecorded+err.Error())
+		addProblem(&s.manState, ProblemUnrecorded+err.Error())
 		return
 	}
 	s.managed = before
@@ -96,7 +97,7 @@ func (s *Store) recordManaged(ctx context.Context, before Managed, beforeState F
 	if s.manState.From == "" {
 		s.manState.From = FromDefault
 	}
-	addProblem(&s.manState, problemHeld+err.Error())
+	addProblem(&s.manState, ProblemHeld+err.Error())
 }
 
 // managedTightens reports whether the policy after holds back at least what

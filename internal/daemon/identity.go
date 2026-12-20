@@ -65,6 +65,9 @@ type Challenge struct {
 	ID      string
 	Command string
 	Args    json.RawMessage
+	// Text is the change in the daemon's words, never the client's: what the
+	// person check shows the person.
+	Text string
 }
 
 // mayAskPerson reports whether the person check may be offered for a call
@@ -75,31 +78,43 @@ func mayAskPerson(c caller.Caller) bool {
 }
 
 // authorise decides whether id may run the command with key k at tier t. It
-// runs before any handler. A tier above read runs nothing yet: a person-tier
-// call needs the person check, and the other tiers need the checks of their
-// confirm cases, which come later.
-func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Identity, req api.Request) *out.Error {
+// runs before any handler. need is what the evaluator of a change command
+// said, nil for any other command. A tier above read runs only for a change
+// command: a person-tier call needs the person check, a change-tier call
+// needs admin rights, and the other tiers need the checks of their confirm
+// cases, which come later.
+func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Identity, req api.Request, need *Need) *out.Error {
+	run := "`zoyya " + req.Command + "` with the same arguments"
+	var text string
+	if need != nil {
+		text = need.Text
+		if need.Command != "" {
+			run = "`" + need.Command + "`"
+		}
+	}
 	switch {
 	case t == tier.TierRead:
 		return nil
 	case t == tier.TierPerson && !mayAskPerson(id.Caller):
 		return out.Errf(out.NeedsPerson,
-			"stop and ask the person to run `zoyya "+req.Command+"` with the same arguments in their own terminal; no flag lifts this stop",
+			"stop and ask the person to run "+run+" in their own terminal; no flag lifts this stop",
 			"%s is for a person only, and zoyyad could not rule out an AI agent as the caller", req.Command)
 	case tier.AdminOf(k) && !id.Admin:
 		return out.Errf(out.AdminRequired, "run it again with sudo",
 			"%s changes the firewall and needs admin rights", req.Command)
 	case t == tier.TierPerson:
 		if s.cfg.Person == nil {
-			return out.Errf(out.NeedsPerson, "no flag lifts this stop",
+			return out.Errf(out.NeedsPerson, "there is no person check on this system yet, so "+run+" cannot be confirmed here; no flag lifts this stop",
 				"%s is for a person only, and this zoyyad has no person check yet", req.Command)
 		}
 		pctx, cancel := context.WithTimeout(ctx, personTimeout)
 		defer cancel()
-		if err := s.cfg.Person.Confirm(pctx, Challenge{ID: req.ID, Command: req.Command, Args: req.Args}); err != nil {
-			return out.Errf(out.NeedsPerson, "no flag lifts this stop",
+		if err := s.cfg.Person.Confirm(pctx, Challenge{ID: req.ID, Command: req.Command, Args: req.Args, Text: text}); err != nil {
+			return out.Errf(out.NeedsPerson, "run "+run+" again and confirm it; no flag lifts this stop",
 				"%s is for a person only, and no person confirmed it", req.Command)
 		}
+		return nil
+	case t == tier.TierChange && need != nil:
 		return nil
 	}
 	return out.Errf(out.TierMissing,

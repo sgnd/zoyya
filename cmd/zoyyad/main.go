@@ -1,7 +1,8 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
 // and records. This slice opens the log, loads the config store, serves the
-// local socket and answers `status`, `config show`, `audit list` and `audit
-// check`; it runs as root, under the system's service manager.
+// local socket and answers `status`, `doctor`, `config show`, `config get`,
+// `config set`, `audit list` and `audit check`; it runs as root, under the
+// system's service manager.
 package main
 
 import (
@@ -146,7 +147,8 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	}
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
-	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
+		Paths: opts.Paths, Owner: opts.Owner})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

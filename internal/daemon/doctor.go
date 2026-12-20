@@ -1,0 +1,132 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
+)
+
+// doctor answers `doctor` with the checks the daemon can make: the folders
+// and files it keeps, the record of changes, the last good copies and the
+// platform sensor. The checks of the socket and of the daemon answering are
+// the client's. A fault is a failed check with a fix; the command itself
+// succeeds.
+func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
+	checks := []api.Check{
+		s.checkStateFolder(),
+		s.checkConfigFile("rules file", config.RulesFile),
+		s.checkConfigFile("settings file", config.SettingsFile),
+		s.checkAudit(ctx),
+		s.checkLastGood(),
+		{Name: "sensor", Status: api.CheckNotInstalled,
+			Message: "the platform sensor is not installed yet: zoyya cannot see or hold connections until it is"},
+	}
+	return api.DoctorData{Healthy: api.Healthy(checks), Checks: checks}, nil
+}
+
+func fail(name, message, fix string) api.Check {
+	return api.Check{Name: name, Status: api.CheckFail, Message: message, Fix: fix}
+}
+
+func pass(name, message string) api.Check {
+	return api.Check{Name: name, Status: api.CheckOK, Message: message}
+}
+
+func (s *Server) checkStateFolder() api.Check {
+	const name = "state folder"
+	p := s.cfg.Paths.State
+	if p == "" {
+		return fail(name, "no state folder is set", "start zoyyad with its default folders")
+	}
+	if err := config.CheckFolder(p, s.cfg.Owner); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fail(name, fmt.Sprintf("%s is not there", p), "restart zoyyad: it makes the folder with mode 0700")
+		}
+		return fail(name, err.Error(), "make the folder and every folder above it owned by root and closed to other accounts")
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return fail(name, err.Error(), "restart zoyyad")
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		return fail(name, fmt.Sprintf("%s has mode %04o, not 0700", p, perm), "run `sudo chmod 700 "+shellQuote(p)+"`")
+	}
+	return pass(name, p+" is mode 0700 and owned by root")
+}
+
+// checkConfigFile looks at the trust of one config file and at what the
+// store made of it.
+func (s *Server) checkConfigFile(name, file string) api.Check {
+	path := filepath.Join(s.cfg.Paths.Dir, file)
+	fix := "run `sudo chown root " + shellQuote(path) + " && sudo chmod 644 " + shellQuote(path) + "`"
+	err := config.CheckFile(path, s.cfg.Owner)
+	absent := errors.Is(err, fs.ErrNotExist)
+	switch {
+	case absent:
+	case err != nil:
+		return fail(name, err.Error(), fix)
+	}
+	if snap := s.configSnapshot(context.Background()); snap != nil {
+		if st, ok := snap.File(file); ok {
+			for _, p := range st.Problems {
+				if strings.HasPrefix(p, config.ProblemUnrecorded) || strings.HasPrefix(p, config.ProblemHeld) {
+					return fail(name, p, "fix the log first: the audit chain check says why. Until it takes rows, only changes that tighten apply, and no command applies any")
+				}
+			}
+			if len(st.Problems) > 0 {
+				return fail(name, st.Problems[0], "fix the file, then run `zoyya doctor` again; the last good content stays in force until then")
+			}
+			if len(st.Held) > 0 {
+				return fail(name, fmt.Sprintf("%d part(s) of a hand edit are held because they loosen", len(st.Held)), "run `"+st.Import+"` to apply them, or edit the file again")
+			}
+		}
+	}
+	if absent {
+		return pass(name, "there is no "+file+": the install defaults are in force")
+	}
+	return pass(name, path+" is a regular file owned by root that others cannot write")
+}
+
+func (s *Server) checkAudit(ctx context.Context) api.Check {
+	const name = "audit chain"
+	if s.cfg.Audit == nil {
+		msg := "the log is not open"
+		if s.cfg.LogProblem != nil {
+			msg += ": " + s.cfg.LogProblem.Error()
+		}
+		return fail(name, msg, "zoyyad cannot record changes, so it refuses them: fix the cause named here, then restart zoyyad")
+	}
+	res, err := s.cfg.Audit.Check(ctx)
+	var ce *store.ChainError
+	switch {
+	case errors.As(err, &ce):
+		return fail(name, ce.Error(), "keep the database as it is for review, and run `zoyya audit check` to see the first row that does not check")
+	case err != nil:
+		return fail(name, "the log cannot be read", "read the log with `zoyya service read`")
+	}
+	return pass(name, fmt.Sprintf("%d rows check, up to row %d", res.Rows, res.Head.Seq))
+}
+
+func (s *Server) checkLastGood() api.Check {
+	const name = "last good copy"
+	dir := filepath.Join(s.cfg.Paths.State, config.LastGoodDir)
+	for _, file := range []string{config.RulesFile, config.SettingsFile} {
+		err := config.CheckFile(filepath.Join(dir, file), s.cfg.Owner)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fail(name, "there is no last good copy of "+file, "restart zoyyad: it keeps a copy after each good load")
+		case err != nil:
+			return fail(name, err.Error(), "restart zoyyad: it writes the copy again")
+		}
+	}
+	return pass(name, "zoyyad keeps a copy of the rules and the settings that last loaded")
+}
