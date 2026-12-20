@@ -1,0 +1,471 @@
+//go:build linux || darwin
+
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+func TestFilesAreMode0600AndTheFolder0700(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 3)
+	s.Observe(conn(time.Now(), "example.com"))
+	waitWritten(t, s, 1)
+	fi, err := os.Lstat(o.Dir)
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("folder: %v %v; want 0700", fi, err)
+	}
+	for _, name := range []string{FileName, FileName + "-wal", FileName + "-shm"} {
+		fi, err := os.Lstat(filepath.Join(o.Dir, name))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %04o; want 0600", name, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestExistsSaysWhetherZoyyadRanBefore(t *testing.T) {
+	o := options(t)
+	if Exists(o.Dir) {
+		t.Fatal("Exists before the first Open")
+	}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !Exists(o.Dir) {
+		t.Fatal("not Exists after Open")
+	}
+	// A link in its place is a doubt, and a doubt counts as yes.
+	other := t.TempDir()
+	if err := os.Symlink(filepath.Join(other, "gone"), filepath.Join(other, FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if !Exists(other) {
+		t.Fatal("a dangling link counts as no log")
+	}
+}
+
+func TestWrongFileModeIsRefused(t *testing.T) {
+	ctx := context.Background()
+	made := func(t *testing.T) Options {
+		o := options(t)
+		s := open(t, o)
+		write(t, s, 1)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	cases := map[string]struct {
+		spoil func(t *testing.T, o Options)
+		want  error
+	}{
+		"database readable by others": {func(t *testing.T, o Options) {
+			if err := os.Chmod(filepath.Join(o.Dir, FileName), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrFileMode},
+		"wal readable by others": {func(t *testing.T, o Options) {
+			if err := os.WriteFile(filepath.Join(o.Dir, FileName+"-wal"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(o.Dir, FileName+"-wal"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrFileMode},
+		"folder open to others": {func(t *testing.T, o Options) {
+			if err := os.Chmod(o.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrFileMode},
+		"folder above writable by others": {func(t *testing.T, o Options) {
+			if err := os.Chmod(filepath.Dir(o.Dir), 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrUntrusted},
+		"link in place of the database": {func(t *testing.T, o Options) {
+			p := filepath.Join(o.Dir, FileName)
+			if err := os.Rename(p, p+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(p+".real", p); err != nil {
+				t.Fatal(err)
+			}
+		}, ErrUntrusted},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			o := made(t)
+			c.spoil(t, o)
+			if s, err := Open(ctx, o); !errors.Is(err, c.want) {
+				if s != nil {
+					_ = s.Close()
+				}
+				t.Fatalf("Open = %v; want %v", err, c.want)
+			}
+		})
+	}
+	t.Run("new folder under an open one", func(t *testing.T) {
+		o := options(t)
+		if err := os.Chmod(filepath.Dir(o.Dir), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(ctx, o); !errors.Is(err, ErrUntrusted) {
+			t.Fatalf("Open = %v; want ErrUntrusted", err)
+		}
+		if _, err := os.Lstat(o.Dir); !os.IsNotExist(err) {
+			t.Fatalf("the folder was made: %v", err)
+		}
+	})
+}
+
+func TestOptionsAreChecked(t *testing.T) {
+	for name, mod := range map[string]func(*Options){
+		"retention over a year":   func(o *Options) { o.Retention = MaxRetention + time.Hour },
+		"negative retention":      func(o *Options) { o.Retention = -time.Hour },
+		"audit kept under a year": func(o *Options) { o.AuditKeep = 30 * 24 * time.Hour },
+		"negative size cap":       func(o *Options) { o.MaxBytes = -1 },
+		"queue over its limit":    func(o *Options) { o.QueueSize = MaxQueueSize + 1 },
+		"migrations out of order": func(o *Options) { o.migrations = []migration{{2, schemaV1}} },
+		"relative folder":         func(o *Options) { o.Dir = "state" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := options(t)
+			mod(&o)
+			if s, err := Open(context.Background(), o); err == nil {
+				_ = s.Close()
+				t.Fatal("Open took it")
+			}
+		})
+	}
+}
+
+func TestRetentionKeepsAudit(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	s := open(t, o)
+	db := raw(t, o.Dir)
+
+	write(t, s, 1) // row 1 at t0
+	s.Observe(conn(t0, "old.example"))
+	clk.Set(t0.Add(40 * 24 * time.Hour))
+	write(t, s, 1) // row 2 at t0 + 40 days
+	s.Observe(conn(clk.Now(), "new.example"))
+	waitWritten(t, s, 2)
+
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Connections != 1 || res.Audit != 0 || count(t, db, "connections") != 1 || count(t, db, "audit") != 2 {
+		t.Fatalf("after 40 days: %+v; want the old connection gone and both audit rows kept", res)
+	}
+	wantChecks(t, s, 2)
+
+	clk.Set(t0.Add(400 * 24 * time.Hour)) // row 1 is over a year old, row 2 is not
+	if res, err = s.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 1 || count(t, db, "audit") != 1 {
+		t.Fatalf("after 400 days: %+v; want only row 1 pruned", res)
+	}
+	got := wantChecks(t, s, 1)
+	if got.From.Seq != 1 || got.Head.Seq != 2 {
+		t.Fatalf("check %+v; want from row 1 to row 2", got)
+	}
+	write(t, s, 1)
+	wantChecks(t, s, 2)
+}
+
+func TestSizeCapRemovesConnectionsNeverAudit(t *testing.T) {
+	o := options(t)
+	o.MaxBytes = 1
+	s := open(t, o)
+	write(t, s, 20)
+	for range 50 {
+		s.Observe(conn(time.Now(), "example.com"))
+	}
+	waitWritten(t, s, 50)
+	res, err := s.Prune(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := raw(t, o.Dir)
+	if !res.OverCap || res.Connections != 50 || res.Audit != 0 || count(t, db, "connections") != 0 {
+		t.Fatalf("prune %+v; want every connection gone, the audit kept and still over the cap", res)
+	}
+	wantChecks(t, s, 20)
+}
+
+// hostile is outside text that tries to forge a log line, move the
+// terminal, reorder what is shown, break the SQL or fill the disk.
+const hostile = "/bin/evil\n\x1b[31mzoyya audit seq=1 hash=00\r\u202egpj.exe\x00\xff'); DROP TABLE audit; --"
+
+func TestHostileStringsAreEscapedAndBounded(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	long := strings.Repeat("a", 3*MaxPath)
+	if _, err := s.Audit(context.Background(), Entry{Who: WhoAgent, Account: hostile, Program: hostile + long,
+		AgentName: long, Command: hostile, Args: []Arg{{Name: hostile, Value: hostile + long}},
+		Outcome: "NEEDS_PERSON"}); err != nil {
+		t.Fatal(err)
+	}
+	c := conn(time.Now(), hostile+long)
+	c.Program.Path = hostile + long
+	c.Parents = []string{hostile, long}
+	s.Observe(c)
+	waitWritten(t, s, 1)
+	if st := s.Stats(); st.Written != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+	db := raw(t, o.Dir)
+	checkText := func(table, col string, max int) {
+		t.Helper()
+		var v string
+		if err := db.QueryRow("SELECT " + col + " FROM " + table + " LIMIT 1").Scan(&v); err != nil {
+			t.Fatalf("%s.%s: %v", table, col, err)
+		}
+		if len(v) > max || !utf8.ValidString(v) || strings.ContainsAny(v, "\n\r\x1b\x00\u202e") {
+			t.Errorf("%s.%s = %q (%d bytes); want escaped text of at most %d bytes", table, col, v, len(v), max)
+		}
+	}
+	checkText("audit", "account", MaxShort)
+	checkText("audit", "program", MaxPath)
+	checkText("audit", "agent_name", MaxShort)
+	checkText("audit", "command", MaxShort)
+	checkText("audit", "args", MaxArgs)
+	checkText("connections", "host", MaxHost)
+	checkText("connections", "parents", MaxArgs)
+	checkText("programs", "path", MaxPath)
+	if count(t, db, "audit") != 1 {
+		t.Fatal("the audit table lost its row")
+	}
+	var program string
+	if err := db.QueryRow("SELECT program FROM audit").Scan(&program); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(program, `/bin/evil\n\x1b[31mzoyya audit seq=1 hash=00\r\u202egpj.exe\x00\xff'); DROP TABLE audit; --`) ||
+		!strings.HasSuffix(program, cutMark) {
+		t.Fatalf("program %q; want the escaped text, cut and marked", program[:min(len(program), 200)])
+	}
+	wantChecks(t, s, 1)
+}
+
+func TestCleanEscapes(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		max  int
+		want string
+	}{
+		{"plain", 100, "plain"},
+		{"héllo 世界", 100, "héllo 世界"},
+		{"a\nb\rc\td", 100, `a\nb\rc\td`},
+		{"\x1b[31m", 100, `\x1b[31m`},
+		{"\x00\x7f", 100, `\x00\x7f`},
+		{"\xff", 100, `\xff`},
+		{"\u202e\u2066\u2028\ufeff\u0085", 100, `\u202e\u2066\u2028\ufeff\u0085`},
+		{`a\nb`, 100, `a\\nb`},
+		{"abcdefghij", 10, "abcdefghij"},
+		{"abcdefghijk", 10, "abcdefg..."},
+		{strings.Repeat("\n", 100), 10, `\n\n\n...`}, // never half an escape
+		{"世界世界世界", 10, "世界..."},                      // never half a character
+	} {
+		if got := clean(c.in, c.max); got != c.want {
+			t.Errorf("clean(%q, %d) = %q; want %q", c.in, c.max, got, c.want)
+		}
+	}
+}
+
+func TestSecretsNeverReachTheDatabase(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	marked, named := "hunter2-marked-secret-value", "tok-named-secret-value-123"
+	if _, err := s.Audit(context.Background(), Entry{Who: WhoBreakGlass, Command: "service management break-glass",
+		Args:    []Arg{{Name: "code", Value: marked, Secret: true}, {Name: "api-token", Value: named}},
+		Outcome: OutcomeOK}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := func(v string) string {
+		sum := sha256.Sum256([]byte(v))
+		return "[secret sha256:" + hex.EncodeToString(sum[:])[:8] + "]"
+	}
+	want := `{"api-token":"` + short(named) + `","code":"` + short(marked) + `"}`
+	if string(rows[0].Args) != want {
+		t.Fatalf("args %s; want %s", rows[0].Args, want)
+	}
+	grep := func() {
+		t.Helper()
+		for _, name := range []string{FileName, FileName + "-wal", FileName + "-shm"} {
+			b, err := os.ReadFile(filepath.Join(o.Dir, name))
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, v := range []string{marked, named} {
+				if bytes.Contains(b, []byte(v)) {
+					t.Errorf("%s holds a secret value", name)
+				}
+			}
+		}
+	}
+	grep()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	grep()
+}
+
+func TestQueueFullDropsConnectionRowsNeverAuditRows(t *testing.T) {
+	o := options(t)
+	o.QueueSize = 4
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	o.beforeFlush = func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	s := open(t, o)
+	s.Observe(conn(time.Now(), "first.example"))
+	<-entered // the writer holds one row and waits
+	for range 10 {
+		s.Observe(conn(time.Now(), "flood.example"))
+	}
+	if st := s.Stats(); st.Dropped != 6 {
+		t.Fatalf("stats %+v; want 6 dropped (4 queued)", st)
+	}
+	write(t, s, 20) // the queue is full: audit rows still go in
+	wantChecks(t, s, 20)
+	close(release)
+	waitWritten(t, s, 11)
+	if st := s.Stats(); st.Written != 5 || st.Dropped != 6 {
+		t.Fatalf("stats %+v; want 5 written, 6 dropped", st)
+	}
+	if n := count(t, raw(t, o.Dir), "connections"); n != 5 {
+		t.Fatalf("%d connection rows; want 5", n)
+	}
+}
+
+func TestInvalidConnectionRowsAreCountedNotWritten(t *testing.T) {
+	s := open(t, options(t))
+	bad := conn(time.Now(), "example.com")
+	bad.Verdict = "maybe"
+	s.Observe(bad)
+	s.Observe(conn(time.Now(), "example.com"))
+	waitWritten(t, s, 2)
+	if st := s.Stats(); st.Invalid != 1 || st.Written != 1 {
+		t.Fatalf("stats %+v; want 1 invalid, 1 written", st)
+	}
+}
+
+func TestCloseWritesQueuedRowsAndLeavesNoGoroutines(t *testing.T) {
+	before := runtime.NumGoroutine()
+	o := options(t)
+	s, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		s.Observe(conn(time.Now(), "example.com"))
+	}
+	write(t, s, 1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, err := s.Audit(context.Background(), entry(0)); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Audit after Close: %v; want ErrClosed", err)
+	}
+	if _, err := s.Check(context.Background()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Check after Close: %v; want ErrClosed", err)
+	}
+	s.Observe(conn(time.Now(), "late.example"))
+	if st := s.Stats(); st.Written != 3 || st.Dropped != 1 {
+		t.Fatalf("stats %+v; want 3 written, 1 dropped after Close", st)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d goroutines after Close; %d before Open", runtime.NumGoroutine(), before)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := count(t, raw(t, o.Dir), "connections"); n != 3 {
+		t.Fatalf("%d connection rows after reopening; want 3", n)
+	}
+}
+
+func TestNewerSchemaIsRefused(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 1)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := raw(t, o.Dir)
+	do(t, db, "PRAGMA user_version = 99")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(context.Background(), o); !errors.Is(err, ErrSchemaNewer) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("Open = %v; want ErrSchemaNewer", err)
+	}
+	var v int
+	if err := raw(t, o.Dir).QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 99 {
+		t.Fatalf("version %d %v; want 99 left as it was", v, err)
+	}
+}
+
+func TestMigrationHookRunsForwardWithABackup(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}}
+	s := open(t, o)
+	write(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o.migrations = []migration{{1, schemaV1}, {2, "CREATE TABLE extra (x INTEGER) STRICT;"}}
+	s = open(t, o)
+	wantChecks(t, s, 2)
+	db := raw(t, o.Dir)
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
+		t.Fatalf("version %d %v; want 2", v, err)
+	}
+	count(t, db, "extra")
+	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("backup: %v %v; want a 0600 copy", fi, err)
+	}
+}
