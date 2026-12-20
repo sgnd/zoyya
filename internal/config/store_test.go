@@ -336,6 +336,10 @@ func TestHostileTOMLIsRefusedOrBounded(t *testing.T) {
 			f.put(c.file, c.content)
 			start := time.Now()
 			snap := s.Reload(context.Background())
+			// The bound is 2 s without the race detector and 20 s with it
+			// (slowFactor). `make gate` and CI run only `go test -race`, so
+			// the bound every gate run checks is 20 s; it still catches the
+			// 4 minutes of the unguarded nesting above.
 			if d := time.Since(start); d > 2*time.Second*slowFactor {
 				t.Fatalf("the reload took %v", d)
 			}

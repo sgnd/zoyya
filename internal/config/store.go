@@ -129,6 +129,20 @@ func (s *Store) startRollback(base rules.Set) {
 	s.rules.state.Problems = append(s.rules.state.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 }
 
+// settleRollback takes a hand edit made while block-all waits for its
+// confirmation. The edit was judged against the mode that comes back, so
+// what it put in force is never looser than that. When that is not
+// block-all, the file no longer asks for block-all: the wait ends and the
+// content in force becomes the last good copy. Otherwise the wait goes on
+// with its deadline. The caller holds s.mu.
+func (s *Store) settleRollback() {
+	if s.rules.applied.Mode == rules.ModeBlockAll {
+		return
+	}
+	s.rollback = nil
+	s.rules.state.Problems = append(s.rules.state.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
+}
+
 // Managed is the managed tier: rules that sit above the local ones and the
 // settings it locks.
 type Managed struct {
@@ -243,8 +257,8 @@ type format[T any] struct {
 	// strict is the base when the earlier state is unknown: the last good
 	// copy is there and cannot be used.
 	strict T
-	// kept turns the content in force into the last good copy; nil keeps it
-	// as it is.
+	// kept turns the content in force into the last good copy, and into the
+	// base a hand edit is judged against; nil keeps it as it is.
 	kept func(s *Store, v T) T
 }
 
@@ -302,35 +316,42 @@ type Store struct {
 	now        func() time.Time
 	fault      func(step string) error // tests only: a failure before a write step
 
-	mu       sync.Mutex // one reload or write at a time
-	rules    tracked[rules.Set]
-	settings tracked[Settings]
-	managed  Managed
-	manState FileState
-	rollback *rollback
-	cur      atomic.Pointer[Snapshot]
+	manAsked atomic.Uint64 // the number of the last question to the managed source
+
+	mu         sync.Mutex // one reload or write at a time
+	rules      tracked[rules.Set]
+	settings   tracked[Settings]
+	managed    Managed
+	manState   FileState
+	manApplied uint64 // the number of the answer in force
+	rollback   *rollback
+	cur        atomic.Pointer[Snapshot]
 }
 
-// managedAnswer is one answer of the managed source.
+// managedAnswer is one answer of the managed source. seq numbers the
+// question in the order the questions were asked.
 type managedAnswer struct {
+	seq uint64
 	m   Managed
 	err error
 }
 
 // askManaged asks the managed source for the policy, without the store's
 // lock and within manTimeout, so a slow pull holds up no write. nil: there
-// is no managed source.
+// is no managed source. The answer carries the number of its question, so
+// an answer that arrives after a newer one is not applied.
 func (s *Store) askManaged(ctx context.Context) *managedAnswer {
 	if s.managedSrc == nil {
 		return nil
 	}
+	seq := s.manAsked.Add(1)
 	ctx, cancel := context.WithTimeout(ctx, s.manTimeout)
 	defer cancel()
 	m, err := s.managedSrc.Managed(ctx)
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	return &managedAnswer{m: m, err: err}
+	return &managedAnswer{seq: seq, m: m, err: err}
 }
 
 // New makes the store and loads the files once. A file that fails does not
@@ -412,7 +433,10 @@ func (s *Store) refresh(start, force bool, ma *managedAnswer) {
 	rulesChanged, base, haveBase := load(s, &s.rules, rulesFormat, start, force)
 	if rulesChanged {
 		changed = true
-		if haveBase {
+		switch {
+		case s.rollback != nil:
+			s.settleRollback()
+		case haveBase:
 			s.startRollback(base)
 		}
 	}
@@ -450,8 +474,13 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	// no base, and its file applies whole: the installer writes the copy. A
 	// copy that is there and cannot be used leaves the earlier state unknown,
 	// so the base is the strictest content: spoiling the copy never lets a
-	// hand edit loosen.
+	// hand edit loosen. While block-all waits for its confirmation, the
+	// content in force counts with the mode that comes back (f.kept), as the
+	// last good copy holds it.
 	base, haveBase = t.applied, !start
+	if !start && f.kept != nil {
+		base = f.kept(s, base)
+	}
 	baseFrom := FromKept
 	var problems []string
 	if start {
@@ -550,11 +579,14 @@ func keepLastGood[T any](s *Store, t *tracked[T], f format[T]) []string {
 }
 
 // refreshManaged takes the managed source's answer. A policy that fails
-// leaves the one in force: management never fails open. The caller holds s.mu.
+// leaves the one in force: management never fails open. An answer to a
+// question older than the one in force is dropped: two questions can be in
+// flight at once, and the older answer may come last. The caller holds s.mu.
 func (s *Store) refreshManaged(ma *managedAnswer) bool {
-	if ma == nil {
+	if ma == nil || ma.seq <= s.manApplied {
 		return false
 	}
+	s.manApplied = ma.seq
 	old := s.manState.clone()
 	st := FileState{Name: ManagedName, From: FromFile}
 	m, err := ma.m, ma.err
