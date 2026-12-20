@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -46,8 +47,10 @@ func untrusted(path, why string) error {
 // returns the open folder and its path with the links above it resolved.
 // A folder already there must belong to root or owner and give group and
 // others no access; otherwise it is refused and left as it is. Only a
-// folder this call made gets its mode set, through its descriptor.
-func openFolder(dir string, owner uint32) (*os.Root, string, error) {
+// folder this call made gets its mode set, through its descriptor. made,
+// when not nil, runs right after the Mkdir, where a test stands in for
+// another process that swaps the folder.
+func openFolder(dir string, owner uint32, made func()) (*os.Root, string, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, "", fmt.Errorf("the log folder %q is not an absolute path", dir)
 	}
@@ -70,7 +73,10 @@ func openFolder(dir string, owner uint32) (*os.Root, string, error) {
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, "", fmt.Errorf("making %s: %w", path, err)
 	}
-	made := err == nil
+	isNew := err == nil
+	if made != nil {
+		made()
+	}
 	// Lstat first: os.Root follows a link that stays inside the parent.
 	li, err := above.Lstat(name)
 	if err != nil {
@@ -83,7 +89,7 @@ func openFolder(dir string, owner uint32) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("opening %s: %w", path, err)
 	}
-	if err := checkFolder(root, path, li, owner, made); err != nil {
+	if err := checkFolder(root, path, li, owner, isNew); err != nil {
 		_ = root.Close()
 		return nil, "", err
 	}
@@ -92,7 +98,8 @@ func openFolder(dir string, owner uint32) (*os.Root, string, error) {
 
 // checkFolder checks the open state folder: it is the folder looked at (li),
 // it belongs to root or owner, and its mode is 0700, set here only when the
-// folder was just made, or one that gives group and others nothing.
+// folder was just made, or one that gives group and others nothing. A
+// folder just made must be empty.
 func checkFolder(root *os.Root, path string, li fs.FileInfo, owner uint32, made bool) error {
 	d, err := root.Open(".")
 	if err != nil {
@@ -118,6 +125,11 @@ func checkFolder(root *os.Root, path string, li fs.FileInfo, owner uint32, made 
 			return fmt.Errorf("%s: %w: mode %04o, want 0700; zoyyad changes the mode only of a folder it made", path, ErrFileMode, perm)
 		}
 		return nil
+	}
+	// A folder this call made is empty. One with entries was moved to the
+	// name between the Mkdir and the look.
+	if entries, err := d.ReadDir(1); len(entries) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return untrusted(path, "holds entries, so this call did not make it")
 	}
 	if err := d.Chmod(folderMode); err != nil {
 		return fmt.Errorf("setting the mode of %s: %w", path, err)

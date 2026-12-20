@@ -69,6 +69,52 @@ func TestAnExistingFolderIsCheckedNotChanged(t *testing.T) {
 	}
 }
 
+// A folder of the same owner moved to the name right after the Mkdir counts
+// as made. It holds entries, which a folder Open made cannot: it is refused,
+// keeps its mode, and gets no database.
+func TestAFolderSwappedInRightAfterTheMkdirIsRefused(t *testing.T) {
+	o := options(t)
+	base := filepath.Dir(o.Dir)
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "kept"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(other, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	o.folderMade = func() {
+		if err := os.Rename(o.Dir, filepath.Join(base, "made")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Rename(other, o.Dir); err != nil {
+			t.Error(err)
+			return
+		}
+		swapped = true
+	}
+	s, err := Open(context.Background(), o)
+	if s != nil {
+		_ = s.Close()
+	}
+	if !swapped {
+		t.Fatal("the folder was not swapped")
+	}
+	if !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("Open = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(o.Dir); err != nil || fi.Mode().Perm() != 0o750 {
+		t.Fatalf("the folder swapped in: %v %v; want it left at 0750", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a database was made in the swapped folder: %v", err)
+	}
+}
+
 // A link in place of the state folder is refused and not followed: nothing
 // is made in the folder it points at, and its mode stays.
 func TestALinkInPlaceOfTheFolderIsRefused(t *testing.T) {

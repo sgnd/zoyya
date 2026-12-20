@@ -71,11 +71,13 @@ type Options struct {
 	Now func() time.Time
 
 	// For tests: the schema steps, a fault before a step of an audit write,
-	// and a call before each batch of connection rows is written.
+	// a call before each batch of connection rows is written, the deadline of
+	// Close, and a call right after the state folder is made.
 	migrations  []migration
 	fault       func(step string) error
 	beforeFlush func()
 	closeWait   time.Duration
+	folderMade  func()
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -153,7 +155,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, dir, err := openFolder(o.Dir, o.Owner)
+	root, dir, err := openFolder(o.Dir, o.Owner, o.folderMade)
 	if err != nil {
 		return nil, err
 	}
