@@ -181,18 +181,125 @@ func TestRetentionKeepsAudit(t *testing.T) {
 	}
 	wantChecks(t, s, 2)
 
-	clk.Set(t0.Add(400 * 24 * time.Hour)) // row 1 is over a year old, row 2 is not
+	// The keep is measured from the newest row: with no row for a year,
+	// nothing is old enough.
+	clk.Set(t0.Add(400 * 24 * time.Hour))
 	if res, err = s.Prune(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if res.Audit != 1 || count(t, db, "audit") != 1 {
-		t.Fatalf("after 400 days: %+v; want only row 1 pruned", res)
+	if res.Audit != 0 || count(t, db, "audit") != 2 {
+		t.Fatalf("after 400 days without a row: %+v; want both audit rows kept", res)
 	}
-	got := wantChecks(t, s, 1)
-	if got.From.Seq != 1 || got.Head.Seq != 2 {
-		t.Fatalf("check %+v; want from row 1 to row 2", got)
+
+	write(t, s, 1) // row 3 at t0 + 400 days: row 1 is over a year older, row 2 is not
+	if res, err = s.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 1 || count(t, db, "audit") != 3 {
+		t.Fatalf("after 400 days: %+v; want only row 1 pruned and the prune's row added", res)
+	}
+	got := wantChecks(t, s, 3)
+	if got.From.Seq != 1 || got.Head.Seq != 4 {
+		t.Fatalf("check %+v; want from row 1 to row 4", got)
 	}
 	write(t, s, 1)
+	wantChecks(t, s, 4)
+}
+
+// A clock set far ahead does not empty the audit: the keep is measured from
+// the newest row as well as the clock, and the earlier of the two wins.
+func TestPruneKeepsTheLastYearWhenTheClockJumpsAhead(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	s := open(t, o)
+	write(t, s, 1) // row 1 at t0
+	clk.Set(t0.Add(400 * 24 * time.Hour))
+	write(t, s, 1) // row 2 at t0 + 400 days
+	clk.Set(t0.Add((400 + 730) * 24 * time.Hour))
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 1 {
+		t.Fatalf("prune %+v; want only row 1 removed", res)
+	}
+	got := wantChecks(t, s, 2)
+	if got.From.Seq != 1 || got.Head.Seq != 3 {
+		t.Fatalf("check %+v; want row 2 and the prune's row 3", got)
+	}
+}
+
+// The chain explains its own start: before rows are removed, a row of the
+// daemon names the rows it removes and the hash of the last one, and the
+// anchor sees it.
+func TestPruneWritesWhatItRemovesIntoTheChain(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	a := &anchors{}
+	o.Anchor = a
+	s := open(t, o)
+	write(t, s, 2) // rows 1 and 2 at t0
+	clk.Set(t0.Add(400 * 24 * time.Hour))
+	write(t, s, 1) // row 3
+	before, err := s.List(ctx, ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := before[1]
+	if _, err := s.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.List(ctx, ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := rows[0]
+	wantArgs := `{"from":"1","hash":"` + two.Hash + `","to":"2"}`
+	if mark.Seq != 4 || mark.Who != WhoDaemon || mark.Command != "audit prune" ||
+		mark.Outcome != OutcomeOK || string(mark.Args) != wantArgs {
+		t.Fatalf("newest row %+v; want the daemon's prune row with args %s", mark, wantArgs)
+	}
+	got := wantChecks(t, s, 2)
+	if got.From != (Head{Seq: 2, Hash: two.Hash}) {
+		t.Fatalf("check starts at %+v; want row 2, the one the prune row names", got.From)
+	}
+	if n := len(a.heads); n == 0 || a.heads[n-1] != got.Head {
+		t.Fatalf("anchored %+v; want the prune row's head %+v last", a.heads, got.Head)
+	}
+}
+
+// A clock behind the newest row is wrong: the audit is not pruned, and the
+// rest of the prune still runs.
+func TestPruneRefusesTheAuditWhenTheClockIsBehind(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	s := open(t, o)
+	write(t, s, 1)
+	s.Observe(conn(t0, "old.example"))
+	waitWritten(t, s, 1)
+	clk.Set(t0.Add(800 * 24 * time.Hour))
+	write(t, s, 1) // row 2 at t0 + 800 days
+	clk.Set(t0.Add(500 * 24 * time.Hour))
+	res, err := s.Prune(ctx)
+	if !errors.Is(err, ErrClockBehind) {
+		t.Fatalf("Prune = %+v, %v; want ErrClockBehind", res, err)
+	}
+	db := raw(t, o.Dir)
+	if res.Audit != 0 || count(t, db, "audit") != 2 {
+		t.Fatalf("prune %+v; want the audit untouched", res)
+	}
+	if res.Connections != 1 || count(t, db, "connections") != 0 {
+		t.Fatalf("prune %+v; want the old connection removed", res)
+	}
 	wantChecks(t, s, 2)
 }
 

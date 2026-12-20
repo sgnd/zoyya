@@ -64,8 +64,12 @@
 // Prune deletes connections and questions older than the retention, and
 // over the size cap the oldest connections first. The audit is kept at least
 // one year whatever the retention, is pruned from the oldest end only, and
-// never for size; the number and hash of the last pruned row stay in meta so
-// the rest of the chain still checks.
+// never for size. The year is measured back from the newest row's time, so a
+// clock set ahead does not make the last year's rows old; with the clock
+// behind the newest row the audit is not pruned. A prune first appends a row
+// of the daemon, command "audit prune", that names the rows it removes and
+// the hash of the last one, so the start of the chain is explained inside
+// the chain. That number and hash also stay in meta, where Check starts.
 //
 // # Schema
 //

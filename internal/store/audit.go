@@ -327,11 +327,17 @@ func (s *Store) appendRow(ctx context.Context, build func(*sql.Tx) (Row, error))
 		}
 		return Head{}, err
 	}
+	s.moveHeadLocked(h)
+	return h, nil
+}
+
+// moveHeadLocked takes h as the head after its row committed, and gives it
+// to the anchor. The caller holds amu.
+func (s *Store) moveHeadLocked(h Head) {
 	s.head = h
 	if s.opts.Anchor != nil {
 		s.opts.Anchor.Anchor(h)
 	}
-	return h, nil
 }
 
 func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
@@ -347,6 +353,22 @@ func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, erro
 		}
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
+	h, err := s.insertRow(ctx, tx, r)
+	if err != nil {
+		return Head{}, err
+	}
+	if err := s.fault("commit"); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	return h, nil
+}
+
+// insertRow puts r at the end of the chain inside tx and moves the head in
+// meta in the same transaction. The caller holds amu and commits tx.
+func (s *Store) insertRow(ctx context.Context, tx *sql.Tx, r Row) (Head, error) {
 	r.Seq, r.Prev, r.At = s.head.Seq+1, s.head.Hash, s.now()
 	c := r.canonical()
 	if len(c) > MaxRow {
@@ -372,12 +394,6 @@ func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, erro
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
 	if err := setMeta(ctx, tx, metaHead, h); err != nil {
-		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
-	}
-	if err := s.fault("commit"); err != nil {
-		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
 	return h, nil

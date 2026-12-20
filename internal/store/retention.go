@@ -4,11 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
+	"time"
 )
 
 // pruneBatch is how many rows one delete transaction takes, so audit rows
 // wait at most one small batch.
 const pruneBatch = 1000
+
+// ErrClockBehind is the refusal to prune the audit while the clock is
+// behind its newest row: the clock is wrong, so nothing is measured by it.
+var ErrClockBehind = errors.New("the clock is behind the newest audit row")
 
 // PruneResult says what one Prune removed.
 type PruneResult struct {
@@ -21,10 +28,11 @@ type PruneResult struct {
 }
 
 // Prune removes connections, traffic and answered questions older than the
-// retention, audit rows older than the audit keep (from the oldest end
-// only, keeping the last pruned row's number and hash in meta), and, while
-// the data is over the size cap, the oldest connections, even inside the
-// retention. The audit is never removed for size.
+// retention, audit rows older than the audit keep (see pruneAudit), and,
+// while the data is over the size cap, the oldest connections, even inside
+// the retention. The audit is never removed for size. With the clock behind
+// the newest audit row the audit is left whole and the error matches
+// ErrClockBehind; the rest of the prune runs.
 func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	var res PruneResult
 	if s.isClosed() {
@@ -45,7 +53,9 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
 		return res, err
 	}
-	if res.Audit, err = s.pruneAudit(ctx, now.Add(-s.opts.AuditKeep).UTC().Format(timeFormat)); err != nil {
+	res.Audit, err = s.pruneAudit(ctx, now)
+	auditErr := err
+	if err != nil && !errors.Is(err, ErrClockBehind) {
 		return res, err
 	}
 	for {
@@ -68,7 +78,7 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	if _, err := s.w.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
 		return res, err
 	}
-	return res, nil
+	return res, auditErr
 }
 
 // deleteBatches runs a delete that takes (cut, limit) until it removes
@@ -114,10 +124,18 @@ func (s *Store) usedBytes(ctx context.Context) (int64, error) {
 	return (pages - free) * size, nil
 }
 
-// pruneAudit removes the audit rows before the first row at or after cut,
-// and records the last removed row as the new start of the chain, in one
-// transaction.
-func (s *Store) pruneAudit(ctx context.Context, cut string) (int64, error) {
+// CommandPrune is the command of the daemon's row that records a prune of
+// the audit.
+const CommandPrune = "audit prune"
+
+// pruneAudit removes, from the oldest end, the audit rows older than the
+// audit keep, measured back from the newest row's time: a clock set ahead
+// does not make the last year's rows old. A clock behind the newest row is
+// refused. In one transaction it first appends a row of the daemon that
+// names the rows it removes and the hash of the last one, so the start of
+// the chain is explained inside the chain, then removes them and records
+// the last one in meta as the start of the chain.
+func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
 	if s.closed {
@@ -128,14 +146,29 @@ func (s *Store) pruneAudit(ctx context.Context, cut string) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }() // after Commit it does nothing
-	var keep sql.NullInt64
+	var at string
+	err = tx.QueryRowContext(ctx, "SELECT at FROM audit ORDER BY seq DESC LIMIT 1").Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	newest, err := time.Parse(timeFormat, at)
+	if err != nil {
+		return 0, &ChainError{Seq: s.head.Seq, Why: "its time cannot be read"}
+	}
+	if now.Before(newest) {
+		return 0, fmt.Errorf("%w: the clock says %s, the newest row %s", ErrClockBehind, now.UTC().Format(timeFormat), at)
+	}
+	// The clock is at or after the newest row, so the newest row's time is
+	// the stricter of the two to measure the keep from.
+	cut := newest.Add(-s.opts.AuditKeep).Format(timeFormat)
+	var keep int64
 	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM audit WHERE at >= ?", cut).Scan(&keep); err != nil {
 		return 0, err
 	}
-	end := s.head.Seq // every row is old
-	if keep.Valid {
-		end = keep.Int64 - 1
-	}
+	end := keep - 1 // the newest row is never old: keep is a row
 	from, err := getMeta(ctx, tx, metaPrunedTo)
 	if err != nil {
 		return 0, err
@@ -150,6 +183,18 @@ func (s *Store) pruneAudit(ctx context.Context, cut string) (int64, error) {
 		}
 		return 0, err
 	}
+	mark, err := Entry{Who: WhoDaemon, Command: CommandPrune, Outcome: OutcomeOK, Args: []Arg{
+		{Name: "from", Value: strconv.FormatInt(from.Seq+1, 10)},
+		{Name: "to", Value: strconv.FormatInt(end, 10)},
+		{Name: "hash", Value: last.Hash},
+	}}.row()
+	if err != nil {
+		return 0, err
+	}
+	h, err := s.insertRow(ctx, tx, mark)
+	if err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, "DELETE FROM audit WHERE seq <= ?", end)
 	if err != nil {
 		return 0, err
@@ -161,5 +206,9 @@ func (s *Store) pruneAudit(ctx context.Context, cut string) (int64, error) {
 	if err := setMeta(ctx, tx, metaPrunedTo, last); err != nil {
 		return 0, err
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.moveHeadLocked(h)
+	return n, nil
 }
