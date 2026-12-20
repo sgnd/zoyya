@@ -92,7 +92,7 @@ func TestAuditAnswersWhyTheLogDidNotOpen(t *testing.T) {
 		code    out.Code
 		state   string
 	}{
-		"cut tail":    {&store.ChainError{Seq: 4, Why: "the head is row 5, the last row is 3"}, out.AuditInvalid, "invalid"},
+		"cut tail":    {&store.ChainError{Seq: 4, Why: "the head in meta is row 5, the last row is 3"}, out.AuditInvalid, "invalid"},
 		"other fault": {errors.New("disk error"), out.LogFailed, "failed"},
 	} {
 		t.Run(name, func(t *testing.T) {

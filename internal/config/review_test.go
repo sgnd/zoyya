@@ -5,6 +5,7 @@ package config
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -420,17 +421,25 @@ func TestStateFolderIsOwnerOnly(t *testing.T) {
 			t.Fatalf("state folder %v %v; want 0700", fi.Mode(), err)
 		}
 	})
-	t.Run("an existing 0755 folder is narrowed", func(t *testing.T) {
+	// The rule of the log: a state folder found with group or other bits is
+	// refused and left as it is; only a folder the store made gets a mode.
+	t.Run("an existing 0750 folder is refused and kept", func(t *testing.T) {
 		f := newFixture(t)
-		if err := os.Mkdir(f.paths.State, 0o755); err != nil {
+		if err := os.Mkdir(f.paths.State, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(f.paths.State, 0o755); err != nil {
+		if err := os.Chmod(f.paths.State, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		f.open()
-		if fi, err := os.Stat(f.paths.State); err != nil || fi.Mode().Perm() != 0o700 {
-			t.Fatalf("state folder %v %v; want 0700", fi.Mode(), err)
+		s := f.open()
+		if fi, err := os.Stat(f.paths.State); err != nil || fi.Mode().Perm() != 0o750 {
+			t.Fatalf("state folder %v %v; want it left at 0750", fi.Mode(), err)
+		}
+		if st := state(t, s.Current(), RulesFile); !problemsHave(st, "last good copy not written") {
+			t.Fatalf("state %+v; want the last good copy refused", st)
+		}
+		if _, err := os.Lstat(filepath.Join(f.paths.State, LastGoodDir)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a last good folder was made in the refused folder: %v", err)
 		}
 	})
 	t.Run("a narrower config folder is not widened", func(t *testing.T) {
@@ -445,6 +454,30 @@ func TestStateFolderIsOwnerOnly(t *testing.T) {
 			t.Fatalf("config folder %v %v; want 0700 kept", fi.Mode(), err)
 		}
 	})
+}
+
+// A folder the store made is empty. One that holds entries was moved to the
+// name after the Mkdir: refused, and its mode stays.
+func TestChmodOfANewFolderRefusesAFolderWithEntries(t *testing.T) {
+	dir := t.TempDir()
+	made := filepath.Join(dir, "new")
+	if err := os.Mkdir(made, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(made, "kept"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := chmodDir(root, "new", 0o755); !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err %v; want the folder refused", err)
+	}
+	if fi, err := os.Stat(made); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the folder changed: %v %v", fi.Mode(), err)
+	}
 }
 
 func TestChmodOfANewFolderRefusesALink(t *testing.T) {

@@ -29,6 +29,9 @@ const (
 	DefaultMaxBytes  = 1 << 30
 	DefaultQueueSize = 4096
 	MaxQueueSize     = 1 << 20
+	// CloseWait is how long Close waits for the queued connection rows in
+	// all, before it gives up on the disk.
+	CloseWait = 10 * time.Second
 )
 
 // timeFormat is how every time is stored: UTC, to the second.
@@ -36,6 +39,9 @@ const timeFormat = "2006-01-02T15:04:05Z"
 
 // ErrClosed is the answer of a store that was closed.
 var ErrClosed = errors.New("the log is closed")
+
+// ErrCloseTimeout says that Close stopped waiting for the disk.
+var ErrCloseTimeout = errors.New("the log did not close in time")
 
 // Options make a Store.
 type Options struct {
@@ -65,10 +71,13 @@ type Options struct {
 	Now func() time.Time
 
 	// For tests: the schema steps, a fault before a step of an audit write,
-	// and a call before each batch of connection rows is written.
+	// a call before each batch of connection rows is written, the deadline of
+	// Close, and a call right after the state folder is made.
 	migrations  []migration
 	fault       func(step string) error
 	beforeFlush func()
+	closeWait   time.Duration
+	folderMade  func()
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -100,6 +109,9 @@ func (o Options) withDefaults() (Options, error) {
 	if o.migrations == nil {
 		o.migrations = migrations
 	}
+	if o.closeWait == 0 {
+		o.closeWait = CloseWait
+	}
 	return o, nil
 }
 
@@ -111,9 +123,9 @@ type Store struct {
 	w    *sql.DB // the one writer connection
 	r    *sql.DB // read-only connections
 
-	amu    sync.Mutex // orders audit rows; guards head and closed
+	amu    sync.Mutex // orders audit rows; guards head
 	head   Head
-	closed bool
+	closed atomic.Bool // set first by Close: no new write starts after it
 
 	qmu     sync.RWMutex // guards qclosed against sends on the queue
 	qclosed bool
@@ -121,6 +133,10 @@ type Store struct {
 	quit    chan struct{}
 	flushed chan struct{}
 	stats   stats
+	// writes is the context of every connection write; Close cancels it
+	// when it gives up on the disk.
+	writes     context.Context
+	stopWrites context.CancelFunc
 
 	closeOnce sync.Once
 	closeErr  error
@@ -139,7 +155,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, dir, err := openFolder(o.Dir, o.Owner)
+	root, dir, err := openFolder(o.Dir, o.Owner, o.folderMade)
 	if err != nil {
 		return nil, err
 	}
@@ -180,28 +196,68 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err := s.loadHead(ctx); err != nil {
 		return fail(err)
 	}
+	if err := s.markInterrupted(ctx); err != nil {
+		return fail(err)
+	}
 	s.queue = make(chan Connection, o.QueueSize)
 	s.quit = make(chan struct{})
 	s.flushed = make(chan struct{})
+	s.writes, s.stopWrites = context.WithCancel(context.Background())
 	go s.flushLoop()
 	return s, nil
 }
 
 // Close writes the connection rows still queued, then closes the database.
-// Calls after the first return its result.
+// It waits CloseWait in all for those rows. When the disk does not take them
+// by then, it stops the write under way, counts every row still queued as
+// dropped, and returns an error matching ErrCloseTimeout without waiting
+// more: the database closes when that write ends, and the process is meant
+// to exit. Calls after the first return its result.
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() {
+		s.closed.Store(true)
 		s.qmu.Lock()
 		s.qclosed = true
 		s.qmu.Unlock()
 		close(s.quit)
-		<-s.flushed
-		s.amu.Lock()
-		s.closed = true
-		s.amu.Unlock()
-		s.closeErr = errors.Join(s.r.Close(), s.w.Close())
+		wait := time.NewTimer(s.opts.closeWait)
+		defer wait.Stop()
+		select {
+		case <-s.flushed:
+		case <-wait.C:
+			s.stopWrites()
+			n := s.dropQueued()
+			go func() {
+				<-s.flushed
+				s.closeFiles()
+			}()
+			s.closeErr = fmt.Errorf("%w: the connection rows waited %v for the disk; %d still queued were dropped",
+				ErrCloseTimeout, s.opts.closeWait, n)
+			return
+		}
+		s.stopWrites()
+		s.closeErr = s.closeFiles()
 	})
 	return s.closeErr
+}
+
+// closeFiles closes the database.
+func (s *Store) closeFiles() error {
+	return errors.Join(s.r.Close(), s.w.Close())
+}
+
+// dropQueued takes every row still queued and counts it as dropped.
+func (s *Store) dropQueued() uint64 {
+	var n uint64
+	for {
+		select {
+		case <-s.queue:
+			n++
+			s.stats.dropped.Add(1)
+		default:
+			return n
+		}
+	}
 }
 
 // Exists reports whether the log is in dir: the sign that zoyyad ran there

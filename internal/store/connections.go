@@ -69,8 +69,8 @@ func (s *Store) Observe(c Connection) {
 // batchMax is the most rows one write transaction takes.
 const batchMax = 256
 
-// flushTimeout bounds one batch write, so Close never waits on a stuck disk
-// for long.
+// flushTimeout bounds one batch write while the store runs. At close, Close
+// bounds the whole drain (CloseWait).
 const flushTimeout = 30 * time.Second
 
 // flushLoop owns the reading end of the queue. It writes rows in batches
@@ -114,7 +114,7 @@ func (s *Store) fill(batch []Connection) []Connection {
 }
 
 func (s *Store) writeBatch(batch []Connection) {
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+	ctx, cancel := context.WithTimeout(s.writes, flushTimeout)
 	defer cancel()
 	valid := batch[:0:0]
 	for _, c := range batch {
@@ -168,13 +168,9 @@ func parentsJSON(ps []string) string {
 	return string(b)
 }
 
+// insertConnections writes one batch. Only flushLoop calls it, and the
+// database stays open until flushLoop ends.
 func (s *Store) insertConnections(ctx context.Context, batch []Connection) error {
-	s.amu.Lock()
-	closed := s.closed
-	s.amu.Unlock()
-	if closed {
-		return ErrClosed
-	}
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err

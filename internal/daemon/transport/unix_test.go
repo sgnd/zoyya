@@ -565,7 +565,52 @@ func TestMakeFolderRefusesAFolderSwappedBeforeItIsOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 	swapped := false
-	err := makeFolderVia(dir, func() {
+	err := makeFolderVia(dir, func(step string) {
+		if step != stepLooked {
+			return
+		}
+		if err := os.Rename(dir, filepath.Join(base, "made")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Rename(other, dir); err != nil {
+			t.Error(err)
+			return
+		}
+		swapped = true
+	})
+	if !swapped {
+		t.Fatal("the folder was not swapped")
+	}
+	if !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the folder swapped in: %v %v; want it left at 0700", fi, err)
+	}
+}
+
+// A folder of the same owner moved to the name between the Mkdir and the
+// look counts as made, and its look matches its open. It holds entries,
+// which a folder this call made cannot: it is refused and keeps its mode.
+func TestMakeFolderRefusesAFolderSwappedInRightAfterItWasMade(t *testing.T) {
+	base := sockDir(t)
+	dir := filepath.Join(base, "run")
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "kept"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	err := makeFolderVia(dir, func(step string) {
+		if step != stepMade {
+			return
+		}
 		if err := os.Rename(dir, filepath.Join(base, "made")); err != nil {
 			t.Error(err)
 			return

@@ -43,6 +43,11 @@ const (
 	OutcomePending = "pending" // recorded, not yet applied: Commit or Abort follows
 	OutcomeOK      = "ok"
 	OutcomeFailed  = "failed" // the change failed without an error code
+	// OutcomeInterrupted: the change started and its outcome was never
+	// recorded. A panic in its apply writes it at once; a crash, or an
+	// outcome row that could not be written, gets it from the daemon at the
+	// next start.
+	OutcomeInterrupted = "interrupted"
 )
 
 var codeShape = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)*$`)
@@ -120,7 +125,8 @@ var ErrLogFailed = errors.New("the audit row was not written")
 
 // ErrOutcomeNotRecorded says that a change was applied and the row with its
 // outcome was not written: not a refusal, because the change happened. Its
-// row stays "pending"; the daemon says so in its own log.
+// row stays "pending" until the next start marks it "interrupted"; the
+// daemon says so in its own log.
 var ErrOutcomeNotRecorded = errors.New("the change was applied and its outcome row was not written")
 
 // ErrTooLarge is the refusal of a row over its limit.
@@ -235,7 +241,7 @@ func (s *Store) Audit(ctx context.Context, e Entry) (int64, error) {
 // Commit records that the pending change seq was applied; stateAfter is the
 // hash of the files after it.
 func (s *Store) Commit(ctx context.Context, seq int64, stateAfter string) error {
-	return s.mark(ctx, seq, OutcomeOK, stateAfter)
+	return s.mark(ctx, seq, "", OutcomeOK, stateAfter)
 }
 
 // Abort records that the pending change seq was not applied, with the error
@@ -244,10 +250,13 @@ func (s *Store) Abort(ctx context.Context, seq int64, code string) error {
 	if code == OutcomeOK || !validOutcome(code) {
 		return fmt.Errorf("outcome %q is not failed or an error code", clean(code, MaxShort))
 	}
-	return s.mark(ctx, seq, code, "")
+	return s.mark(ctx, seq, "", code, "")
 }
 
-func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string) error {
+// mark writes the outcome row of the pending change seq, with the account
+// and program of the change, so its account sees it in its list. by names
+// the author when it is not the change's own: the daemon.
+func (s *Store) mark(ctx context.Context, seq int64, by Who, outcome, stateAfter string) error {
 	_, err := s.appendRow(ctx, func(tx *sql.Tx) (Row, error) {
 		var r Row
 		var dry int
@@ -272,9 +281,41 @@ func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string)
 		}
 		r.Ref, r.DryRun, r.Outcome = seq, dry != 0, outcome
 		r.Args, r.StateAfter = json.RawMessage("{}"), clean(stateAfter, MaxShort)
+		if by != "" {
+			r.Who = by
+		}
 		return r, nil
 	})
 	return err
+}
+
+// markInterrupted gives every pending change without an outcome row the
+// outcome "interrupted", written by the daemon. Open runs it after the
+// chain's head checks, before anything else can write.
+func (s *Store) markInterrupted(ctx context.Context) error {
+	rows, err := s.w.QueryContext(ctx, `SELECT seq FROM audit AS a WHERE outcome = ?
+		AND NOT EXISTS (SELECT 1 FROM audit AS b WHERE b.ref = a.seq) ORDER BY seq`, OutcomePending)
+	if err != nil {
+		return err
+	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, seq := range seqs {
+		if err := s.mark(ctx, seq, WhoDaemon, OutcomeInterrupted, ""); err != nil {
+			return fmt.Errorf("marking the change of row %d as interrupted: %w", seq, err)
+		}
+	}
+	return nil
 }
 
 // Change records e, runs apply, and records its outcome. apply never runs
@@ -289,10 +330,18 @@ func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context)
 	if err != nil {
 		return err
 	}
-	after, aerr := apply(ctx)
 	// The outcome row is written even when the caller gave up meanwhile:
 	// what apply did, happened.
 	mctx := context.WithoutCancel(ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			// What apply did before it broke is not known: the row says so,
+			// and the panic goes on.
+			_ = s.mark(mctx, seq, "", OutcomeInterrupted, "")
+			panic(p)
+		}
+	}()
+	after, aerr := apply(ctx)
 	if aerr != nil {
 		code := OutcomeFailed
 		var oe *out.Error
@@ -316,7 +365,7 @@ func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context)
 func (s *Store) appendRow(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return Head{}, ErrClosed
 	}
 	h, err := s.appendLocked(ctx, build)
@@ -327,11 +376,17 @@ func (s *Store) appendRow(ctx context.Context, build func(*sql.Tx) (Row, error))
 		}
 		return Head{}, err
 	}
+	s.moveHeadLocked(h)
+	return h, nil
+}
+
+// moveHeadLocked takes h as the head after its row committed, and gives it
+// to the anchor. The caller holds amu.
+func (s *Store) moveHeadLocked(h Head) {
 	s.head = h
 	if s.opts.Anchor != nil {
 		s.opts.Anchor.Anchor(h)
 	}
-	return h, nil
 }
 
 func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
@@ -347,6 +402,22 @@ func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, erro
 		}
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
+	h, err := s.insertRow(ctx, tx, r)
+	if err != nil {
+		return Head{}, err
+	}
+	if err := s.fault("commit"); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
+	}
+	return h, nil
+}
+
+// insertRow puts r at the end of the chain inside tx and moves the head in
+// meta in the same transaction. The caller holds amu and commits tx.
+func (s *Store) insertRow(ctx context.Context, tx *sql.Tx, r Row) (Head, error) {
 	r.Seq, r.Prev, r.At = s.head.Seq+1, s.head.Hash, s.now()
 	c := r.canonical()
 	if len(c) > MaxRow {
@@ -372,12 +443,6 @@ func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, erro
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
 	if err := setMeta(ctx, tx, metaHead, h); err != nil {
-		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
-	}
-	if err := s.fault("commit"); err != nil {
-		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
-	}
-	if err := tx.Commit(); err != nil {
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
 	}
 	return h, nil
@@ -453,7 +518,13 @@ func (s *Store) loadHeadLocked(ctx context.Context) error {
 		return err
 	}
 	if last != h {
-		return &ChainError{Seq: h.Seq, Why: fmt.Sprintf("the head in meta is row %d, the last row is %d", h.Seq, last.Seq)}
+		// The first row that does not fit: past the shorter of the two ends,
+		// or the last row itself when only its hash differs.
+		first := min(h.Seq, last.Seq) + 1
+		if h.Seq == last.Seq {
+			first = h.Seq
+		}
+		return &ChainError{Seq: first, Why: fmt.Sprintf("the head in meta is row %d, the last row is %d", h.Seq, last.Seq)}
 	}
 	s.head = h
 	return nil
@@ -483,8 +554,11 @@ type CheckResult struct {
 }
 
 // Check walks the audit chain from the last pruned row to the head in meta.
-// A row that was changed, removed, moved or added, and a tail cut off, give
-// a *ChainError that names the first row that does not check.
+// A row that was changed, removed or moved, a row put in the middle or added
+// at the end without the head, and a tail cut off give a *ChainError that
+// names the first row that does not check. The chain has no key: rows
+// written with correct hashes and the head moved check (see the package
+// documentation).
 func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 	if s.isClosed() {
 		return CheckResult{}, ErrClosed
@@ -515,7 +589,14 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 		var args string
 		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
 			&r.Command, &args, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
-			return CheckResult{}, err
+			// A scan error is a value its field cannot hold, such as a pid
+			// over 32 bits: the row was edited. Scan fills the columns in
+			// order, so the seq, the first one, is read when it is not 0.
+			seq := r.Seq
+			if seq == 0 {
+				seq = last.Seq + 1
+			}
+			return CheckResult{}, &ChainError{Seq: seq, Why: "a field holds a value of the wrong kind"}
 		}
 		r.Args = json.RawMessage(args)
 		switch {
@@ -542,11 +623,7 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 	return CheckResult{Rows: n, From: from, Head: head}, nil
 }
 
-func (s *Store) isClosed() bool {
-	s.amu.Lock()
-	defer s.amu.Unlock()
-	return s.closed
-}
+func (s *Store) isClosed() bool { return s.closed.Load() }
 
 // ListOptions choose audit rows.
 type ListOptions struct {

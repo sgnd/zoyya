@@ -156,6 +156,44 @@ func TestChainDetectsACutTail(t *testing.T) {
 	}
 }
 
+// At start the error names the first row that does not fit the head in
+// meta, as Check does: the first row cut off, the first row added past the
+// head, or the last row when its hash is not the head's.
+func TestOpenNamesTheFirstRowThatDoesNotFit(t *testing.T) {
+	for name, c := range map[string]struct {
+		rows  int
+		spoil []string
+		want  int64
+	}{
+		"rows cut from the end": {5, []string{"DELETE FROM audit WHERE seq >= 4"}, 4},
+		"a row added at the end": {3, []string{`INSERT INTO audit (seq, at, who, command, outcome, prev, hash)
+			VALUES (4, '2026-12-14T10:00:00Z', 'person', 'rule create', 'ok', 'x', 'y')`}, 4},
+		"the last row's hash changed": {3, []string{"DROP TRIGGER audit_rows_stay",
+			"UPDATE audit SET hash = 'x' WHERE seq = 3"}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := options(t)
+			s := open(t, o)
+			write(t, s, c.rows)
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db := raw(t, o.Dir)
+			for _, q := range c.spoil {
+				do(t, db, q)
+			}
+			_, err := Open(context.Background(), o)
+			var ce *ChainError
+			if !errors.As(err, &ce) {
+				t.Fatalf("Open = %v; want a ChainError", err)
+			}
+			if ce.Seq != c.want {
+				t.Fatalf("Open names row %d (%s); want %d", ce.Seq, ce.Why, c.want)
+			}
+		})
+	}
+}
+
 func TestAnchorGetsEveryHeadInOrder(t *testing.T) {
 	o := options(t)
 	a := &anchors{}
@@ -469,9 +507,11 @@ func TestEntriesAreChecked(t *testing.T) {
 }
 
 // The hash covers every column: an edit of any one of them, with the rest
-// of the file left as it was, is caught at that row.
+// of the file left as it was, is caught at that row. The columns come from
+// the schema, so a column added later and left out of the hash fails here.
+// seq has its own tests (a moved or removed row); hash is what is checked.
 func TestChainCoversEveryColumn(t *testing.T) {
-	for col, value := range map[string]any{
+	edits := map[string]any{
 		"at":           "2000-01-01T00:00:00Z",
 		"ref":          1,
 		"who":          "person",
@@ -486,7 +526,34 @@ func TestChainCoversEveryColumn(t *testing.T) {
 		"state_before": "other",
 		"state_after":  "other",
 		"prev":         strings.Repeat("1", 64),
-	} {
+	}
+	o := options(t)
+	open(t, o)
+	rows, err := raw(t, o.Dir).Query("SELECT name FROM pragma_table_info('audit')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		if c != "seq" && c != "hash" {
+			cols = append(cols, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != len(edits) {
+		t.Fatalf("the audit table has the columns %v; the edits name %d", cols, len(edits))
+	}
+	for _, col := range cols {
+		value, ok := edits[col]
+		if !ok {
+			t.Fatalf("column %s has no edit here: is it in the hash (Row.canonical)?", col)
+		}
 		t.Run(col, func(t *testing.T) {
 			o := options(t)
 			s := open(t, o)
@@ -530,6 +597,25 @@ func TestCheckRejectsAFieldThatIsNotUTF8(t *testing.T) {
 	wantBreak(t, s, 1)
 }
 
+// A value its Go field cannot hold is an edit like any other: Check names
+// the row instead of failing to read the log.
+func TestCheckNamesARowWithAValueItCannotRead(t *testing.T) {
+	for col, value := range map[string]any{
+		"dry_run": 2,
+		"pid":     int64(1) << 40,
+	} {
+		t.Run(col, func(t *testing.T) {
+			o := options(t)
+			s := open(t, o)
+			write(t, s, 5)
+			db := raw(t, o.Dir)
+			do(t, db, "DROP TRIGGER audit_rows_stay")
+			do(t, db, "UPDATE audit SET "+col+" = ? WHERE seq = 3", value)
+			wantBreak(t, s, 3)
+		})
+	}
+}
+
 // The outcome row is written even when the caller gave up while the change
 // was applied: the change happened, so its row must say so.
 func TestChangeRecordsTheOutcomeAfterTheCallerGaveUp(t *testing.T) {
@@ -568,6 +654,67 @@ func TestChangeSaysWhenTheOutcomeRowFailed(t *testing.T) {
 		func(context.Context) (string, error) { applied = true; return "after", nil })
 	if !applied || !errors.Is(err, ErrOutcomeNotRecorded) || errors.Is(err, ErrLogFailed) {
 		t.Fatalf("Change = %v, applied %v; want ErrOutcomeNotRecorded and not ErrLogFailed", err, applied)
+	}
+}
+
+// A change whose apply panics gets its outcome row, "interrupted", and the
+// panic goes on to the caller.
+func TestChangeRecordsAPanicAsInterrupted(t *testing.T) {
+	s := open(t, options(t))
+	func() {
+		defer func() {
+			if p := recover(); p != "apply broke" {
+				t.Fatalf("recovered %v; want the panic of apply", p)
+			}
+		}()
+		_ = s.Change(context.Background(), Entry{Who: WhoPerson, Account: "0", Command: "rule create"},
+			func(context.Context) (string, error) { panic("apply broke") })
+	}()
+	rows, err := s.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Ref != 1 || rows[0].Outcome != OutcomeInterrupted || rows[0].Who != WhoPerson {
+		t.Fatalf("rows %+v; want row 1 marked interrupted", rows)
+	}
+	wantChecks(t, s, 2)
+}
+
+// A pending row left without its outcome by a crash is marked at the next
+// start by the daemon, once: the chain checks and the list shows it.
+func TestOpenMarksAChangeACrashLeftPendingAsInterrupted(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	s := open(t, o)
+	pending, err := s.Audit(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Change(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule remove"},
+		func(context.Context) (string, error) { return "after", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s = open(t, o)
+		rows, err := s.List(ctx, ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 4 {
+			t.Fatalf("%d rows; want the 3 written and one mark", len(rows))
+		}
+		m := rows[0]
+		if m.Ref != pending || m.Who != WhoDaemon || m.Outcome != OutcomeInterrupted || m.Command != "rule create" ||
+			m.Account != "0" {
+			t.Fatalf("newest row %+v; want the daemon's interrupted mark of row %d", m, pending)
+		}
+		wantChecks(t, s, 4)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

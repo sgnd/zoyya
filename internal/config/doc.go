@@ -24,6 +24,12 @@
 // flushed. A failure at any step leaves the old file or the new one, never part
 // of one.
 //
+// The store makes the config folder (0755), the state folder and its
+// last-good folder (0700) when they are missing, and sets the mode through
+// an open handle only on a folder it made, which must be empty. A folder
+// that is there keeps its mode: one with more bits than that mode is refused
+// and left as it is, as the log refuses its state folder.
+//
 // # Reload and hand edits
 //
 // Reload reads a file again when its size, time or identity changed and its

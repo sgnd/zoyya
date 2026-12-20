@@ -288,16 +288,10 @@ func writeFile(dir, strict, name string, data []byte, perm fs.FileMode, owner ui
 }
 
 // makeDir makes the last folder of dir with perm when it is missing, after
-// the folders above it pass the trust check. A folder that is there with more
-// permission bits than perm is narrowed to perm; one with fewer is left as it
-// is: the store never widens a folder.
+// the folders above it pass the trust check, and sets perm on it. A folder
+// that is there is never changed: one with permission bits beyond perm is
+// refused and left as it is, the rule the log holds its state folder to.
 func makeDir(dir, strict string, perm fs.FileMode, owner uint32) error {
-	missing := false
-	if err := walk(dir, strict, owner); errors.Is(err, fs.ErrNotExist) {
-		missing = true
-	} else if err != nil {
-		return err
-	}
 	parent := filepath.Dir(dir)
 	if err := walk(parent, strict, owner); err != nil {
 		return err
@@ -308,26 +302,32 @@ func makeDir(dir, strict string, perm fs.FileMode, owner uint32) error {
 	}
 	defer root.Close()
 	name := filepath.Base(dir)
-	if missing {
-		if err := root.Mkdir(name, perm); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
-		}
+	err = root.Mkdir(name, perm)
+	switch {
+	case err == nil:
 		if err := chmodDir(root, name, perm); err != nil {
 			return err
 		}
-	} else if fi, err := root.Lstat(name); err != nil {
+	case !errors.Is(err, fs.ErrExist):
 		return err
-	} else if fi.Mode().Perm()&^perm != 0 {
-		if err := chmodDir(root, name, fi.Mode().Perm()&perm); err != nil {
+	default:
+		fi, err := root.Lstat(name)
+		if err != nil {
 			return err
+		}
+		if fi.IsDir() && fi.Mode().Perm()&^perm != 0 {
+			return &TrustError{dir, fmt.Sprintf("has mode %04o, more than %04o; zoyyad changes the mode only of a folder it made",
+				fi.Mode().Perm(), perm)}
 		}
 	}
 	return walk(dir, strict, owner)
 }
 
-// chmodDir sets the mode of the folder name through its open handle, after
-// checking that the name is a folder and not a link: between a Mkdir and a
-// chmod by name, another account could put a link in its place.
+// chmodDir sets the mode of the folder name, which this process just made,
+// through its open handle, after checking that the name is a folder and not
+// a link: between a Mkdir and a chmod by name, another account could put a
+// link in its place. A folder just made is empty; one with entries was moved
+// to the name after the Mkdir, and is refused.
 func chmodDir(root *os.Root, name string, perm fs.FileMode) error {
 	path := filepath.Join(root.Name(), name)
 	li, err := root.Lstat(name)
@@ -351,6 +351,9 @@ func chmodDir(root *os.Root, name string, perm fs.FileMode) error {
 	}
 	if !os.SameFile(fi, li) {
 		return &TrustError{path, "changed while it was opened"}
+	}
+	if entries, err := d.ReadDir(1); len(entries) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return &TrustError{path, "holds entries, so this process did not make it"}
 	}
 	return d.Chmod(perm)
 }

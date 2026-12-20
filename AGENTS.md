@@ -5,7 +5,7 @@ Rules for AI coding agents working in this repository.
 ## Build and check
 
 - Go module `github.com/sgnd/zoyya`. Entry points `cmd/zoyya` (the command line) and `cmd/zoyyad` (the daemon).
-- `make gate` runs the gofmt check, `go vet`, `go test -race`, and the build. Run it before you say a change is ready.
+- `make gate` runs the gofmt check, `go vet`, `go test -race`, the build, and the notices and licence check. Run it before you say a change is ready.
 
 ## Layout
 
@@ -25,6 +25,7 @@ Rules for AI coding agents working in this repository.
 | `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. The account comes from the kernel, never from a request; the caller kind comes from `internal/caller`, and an unknown caller is stopped like an agent. A handler above read tier cannot be registered until the person check exists |
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
 | `internal/daemon/transport` | The local socket, its folder and the peer's identity from the kernel, per system (build tags). Modes are set as a file is made or through an open descriptor, never by path. Other systems answer `PLATFORM_UNSUPPORTED` |
+| `tools/notices` | The licence check and `THIRD_PARTY_NOTICES`: the modules linked into `zoyya` and `zoyyad` per system, their licence texts, the allow list. A development tool, not part of zoyya; it reads the module cache and starts no process but `go list` |
 
 ## Commands
 
@@ -38,6 +39,8 @@ Rules for AI coding agents working in this repository.
 - One small change per pull request. Tests first.
 - No legacy code: when you rename a command or flag, update every caller, doc and test in the same change. No aliases, no shims.
 - zoyya is written from its own feature list. Never copy code from LuLu (GPL-3.0), Little Snitch (closed) or any project under another licence.
+- Only code under a licence on the allow list in `tools/notices/allow.go` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, and public domain for the SQLite source) may be linked as a library.
+- A change that adds or updates a module runs `make notices` and commits `THIRD_PARTY_NOTICES` in the same change. Never edit that file or the allow list to make the check pass.
 - eBPF programs, when they come, live in their own folder under GPL-2.0, with the licence file beside them. Everything else is AGPL-3.0 (see `LICENSE`).
 - The free command line stores no credential and no secret. Paid code never enters this repository.
 - Do not weaken a test, a gate or a policy to make a change pass.

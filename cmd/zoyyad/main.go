@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -52,8 +53,9 @@ func exitCode(err error) int {
 // during the start waits as a reload instead of ending zoyyad. A log that
 // does not open is said on stderr and zoyyad serves on without it:
 // enforcement goes on, `status` names the problem, and `audit list` and
-// `audit check` answer AUDIT_INVALID or LOG_FAILED.
-func run(ctx context.Context, path string, opts config.Options) error {
+// `audit check` answer AUDIT_INVALID or LOG_FAILED. A log that does not close
+// at the stop, in its deadline or at all, ends run with LOG_FAILED.
+func run(ctx context.Context, path string, opts config.Options) (err error) {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -63,7 +65,7 @@ func run(ctx context.Context, path string, opts config.Options) error {
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
 	} else {
-		defer func() { _ = log.Close() }()
+		defer func() { err = errors.Join(err, closeLog(log)) }()
 	}
 	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr)
 	if err != nil {
@@ -79,6 +81,16 @@ func run(ctx context.Context, path string, opts config.Options) error {
 	cancel()
 	<-watched
 	return err
+}
+
+// closeLog closes the log at the stop. A log that does not close, because
+// its disk did not take the rows in the deadline or for another reason, is
+// LOG_FAILED: rows were lost.
+func closeLog(log io.Closer) error {
+	if err := log.Close(); err != nil {
+		return out.Errf(out.LogFailed, "read the log with `zoyya service read`", "the log did not close: %v", err)
+	}
+	return nil
 }
 
 // listen loads the config store, makes the socket folder or takes the one
