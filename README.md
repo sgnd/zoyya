@@ -47,6 +47,19 @@ make gate
 
 Needs Go (see `go.mod`). `make gate` builds the command line; `go build ./cmd/zoyyad` builds the daemon.
 
-## Licence
+## License
 
-AGPL-3.0, see `LICENSE`. A commercial licence is available from PT Efolusi Dunia Teknologi, see `COMMERCIAL-LICENSE.md`. Kernel (eBPF) programs, when they come, will be GPL-2.0 in their own folder.
+zoyya is free and open source under the
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
+for any purpose, at home or at work. If you change zoyya and give it to
+others, or let them use it over a network, you must share the source code
+of your version under the same license.
+
+Want to build zoyya into a closed-source product, or does your company
+not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
+available. Contributors sign a short
+[Contributor License Agreement](CLA.md) once.
+
+Kernel (eBPF) programs, when they come, will be GPL-2.0 in their own folder.
+
+© Sugeng Agung Suganda
