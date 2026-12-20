@@ -200,9 +200,17 @@ func fileKind(name string) string {
 	return noticeKind(up)
 }
 
-// noticeKind reports a NOTICE file: NOTICE, then nothing or a separator.
+// Names of text files that may carry terms with no licence word in their
+// name. They are judged and copied as NOTICE files.
+var noticeNames = []string{"COPYRIGHT", "LICENSING", "LEGAL", "PATENTS"}
+
+// noticeKind reports a NOTICE file: NOTICE, then nothing or a separator, or
+// a text file named by noticeNames.
 func noticeKind(up string) string {
 	if rest, ok := strings.CutPrefix(up, "NOTICE"); ok && (rest == "" || strings.ContainsAny(rest[:1], ".-_ ")) {
+		return kindNotice
+	}
+	if ext := filepath.Ext(up); slices.Contains(textExts, ext) && slices.Contains(noticeNames, strings.TrimSuffix(up, ext)) {
 		return kindNotice
 	}
 	return ""
@@ -284,6 +292,7 @@ func readModule(m Module) (entry, error) {
 	e := entry{path: m.Path, version: m.Version, systems: slices.Clone(m.Systems)}
 	var problem string
 	var noticeIDs []string // denied licences a NOTICE file names
+	matched := false       // a licence file the matcher read
 	files, total := 0, 0
 	err := filepath.WalkDir(m.Dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -354,6 +363,7 @@ func readModule(m Module) (entry, error) {
 			}
 		} else {
 			e.licences = append(e.licences, f)
+			matched = true
 			if id := detect([]byte(raw)); !slices.Contains(e.ids, id) {
 				e.ids = append(e.ids, id)
 			}
@@ -370,6 +380,11 @@ func readModule(m Module) (entry, error) {
 	}
 	if problem != "" {
 		return entry{}, fail(problem)
+	}
+	if !matched && len(e.reviews) > 0 {
+		// A reviewed file adds an id; it never stands in for the module's
+		// own licence.
+		return entry{}, fail("no licence file the matcher reads")
 	}
 	if len(e.ids) == 0 {
 		e.ids = []string{idNone}

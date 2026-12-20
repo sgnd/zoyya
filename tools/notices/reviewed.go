@@ -11,8 +11,9 @@ import (
 // is not known and fails the check until someone reads it again.
 //
 // A reviewed file adds at most the id the table names for it: only the
-// public domain dedication of SQLite adds one. The module still needs a
-// licence file the matcher reads.
+// public domain dedication of SQLite adds one. A module whose only licence
+// files are reviewed ones fails (readModule): it still needs a licence file
+// the matcher reads.
 type reviewedFile struct {
 	module string
 	file   string

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,13 @@ func TestFileKind(t *testing.T) {
 		"UNLICENSE.txt":   "licence",
 		"NOTICE":          "notice",
 		"NOTICE.txt":      "notice",
+		"COPYRIGHT":       "notice",
+		"COPYRIGHT.txt":   "notice",
+		"LICENSING":       "notice",
+		"LICENSING.md":    "notice",
+		"LEGAL":           "notice",
+		"PATENTS":         "notice",
+		"patents.md":      "notice",
 		"LICENSEFOO":      kindLicence,
 		"COPYINGX":        kindLicence,
 		"license.go":      "",
@@ -270,10 +278,12 @@ func TestCopiedTextCannotForgeEntries(t *testing.T) {
 }
 
 // The tool starts no process but go list, one per build, with the proxy off.
+// The builds are written out here by hand: twelve, every system, both
+// architectures, with and without cgo, and the same arguments each time.
 func TestRunStartsOnlyGoListWithTheProxyOff(t *testing.T) {
 	bin := t.TempDir()
 	log := filepath.Join(t.TempDir(), "calls")
-	script := "#!/bin/sh\necho \"$1 $GOPROXY $GOOS/$GOARCH\" >> " + log + "\nexit 0\n"
+	script := "#!/bin/sh\necho \"$* | $GOPROXY $GOOS/$GOARCH cgo=$CGO_ENABLED\" >> " + log + "\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -287,14 +297,84 @@ func TestRunStartsOnlyGoListWithTheProxyOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(calls) != len(builds) {
-		t.Fatalf("%d calls of go; want one per build, %d: %q", len(calls), len(builds), calls)
+	const args = "list -deps -json=Module ./cmd/zoyya ./cmd/zoyyad | off "
+	want := []string{
+		args + "darwin/amd64 cgo=0", args + "darwin/amd64 cgo=1",
+		args + "darwin/arm64 cgo=0", args + "darwin/arm64 cgo=1",
+		args + "linux/amd64 cgo=0", args + "linux/amd64 cgo=1",
+		args + "linux/arm64 cgo=0", args + "linux/arm64 cgo=1",
+		args + "windows/amd64 cgo=0", args + "windows/amd64 cgo=1",
+		args + "windows/arm64 cgo=0", args + "windows/arm64 cgo=1",
 	}
-	for i, c := range calls {
-		want := "list off " + builds[i].goos + "/" + builds[i].goarch
-		if c != want {
-			t.Errorf("call %d: %q; want %q", i, c, want)
-		}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls of go:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A licence file that is a link is not followed: the module fails.
+func TestALicenceFileThatIsALinkFails(t *testing.T) {
+	dir := t.TempDir()
+	mit, err := filepath.Abs("testdata/modcache/example.com/mit@v1.0.0/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mit, filepath.Join(dir, "LICENSE")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = generate([]Module{{Path: "example.com/linked", Version: "v1.0.0", Dir: dir}}, "testdata/pass")
+	want := `module "example.com/linked" v1.0.0: a licence or notice file is not a regular file`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+// A file that may carry terms without a licence name in it, such as
+// LICENSING.md, is judged as a NOTICE file: copied, and failed when it names
+// a denied licence.
+func TestALicensingFileIsJudgedAndCopied(t *testing.T) {
+	dir := t.TempDir()
+	mit, err := os.ReadFile("testdata/modcache/example.com/mit@v1.0.0/LICENSE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), mit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := "Versions from 2.0 are under the GNU Affero General Public License.\n"
+	if err := os.WriteFile(filepath.Join(dir, "LICENSING.md"), []byte(later), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = generate([]Module{{Path: "example.com/licensing", Version: "v1.0.0", Dir: dir}}, "testdata/pass")
+	if err == nil || !strings.Contains(err.Error(), `module "example.com/licensing" v1.0.0: licence AGPL is not on the allow list`) {
+		t.Errorf("error = %v; want the module refused", err)
+	}
+
+	patents := "Additional IP Rights Grant (Patents)\n"
+	if err := os.WriteFile(filepath.Join(dir, "LICENSING.md"), []byte(patents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := generate([]Module{{Path: "example.com/licensing", Version: "v1.0.0", Dir: dir}}, "testdata/pass")
+	if err != nil || !strings.Contains(string(out), "Additional IP Rights Grant (Patents)") {
+		t.Errorf("generate = %v; want the file copied into the notices:\n%s", err, out)
+	}
+}
+
+// A reviewed file adds an id, but never stands in for a licence file the
+// matcher reads: a module with only the SQLite dedication fails.
+func TestAReviewedFileAloneIsNotALicence(t *testing.T) {
+	src := filepath.Join("testdata", "modcache", "modernc.org", "sqlite@v1.63.0", "LICENSE-SQLITE")
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE-SQLITE"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = generate([]Module{{Path: "modernc.org/sqlite", Version: "v1.63.0", Dir: dir}}, "testdata/pass")
+	want := `module "modernc.org/sqlite" v1.63.0: no licence file the matcher reads`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
