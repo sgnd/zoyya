@@ -26,7 +26,8 @@ func TestConfigShowAnswersFromTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := config.New(context.Background(), config.Options{
-		Paths: config.Paths{Dir: dir, State: filepath.Join(base, "state")}, Owner: me()})
+		Paths: config.Paths{Dir: dir, State: filepath.Join(base, "state")}, Owner: me(),
+		Record: func(context.Context, config.Change) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -53,6 +53,20 @@
 // wait; only one that sets another mode does. While it waits, the last good
 // copy holds the mode before, so a crash starts the wait again.
 //
+// # Audit
+//
+// A change of what is in force that no command makes gets its audit row
+// before it takes effect, through Options.Record, which New requires: a hand
+// edit (by the file) taken at start, at a look or on SIGHUP, the block-all
+// rollback and a new managed policy (both by the daemon). Nothing in force
+// changed, no row. When the row is not written, a change that tightens is in
+// force anyway, and the file state says "in force without its audit row".
+// One that loosens is not in force, and the state says why: the rollback and
+// a managed policy are tried again at the next look; of a hand edit, the
+// parts that tighten are in force and the rest are held for `zoyya import`.
+// The last good copies are written after the row, so a change held for its
+// row never reaches them.
+//
 // # Managed tier
 //
 // A ManagedSource gives the managed rules and the settings it locks. Nothing

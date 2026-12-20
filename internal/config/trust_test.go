@@ -219,7 +219,8 @@ func TestTrustRules(t *testing.T) {
 }
 
 func TestNewRefusesARelativePath(t *testing.T) {
-	_, err := New(context.Background(), Options{Paths: Paths{Dir: "etc/zoyya", State: "/var/lib/zoyya"}})
+	_, err := New(context.Background(), Options{Paths: Paths{Dir: "etc/zoyya", State: "/var/lib/zoyya"},
+		Record: (&recorder{}).record})
 	if err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("err %v", err)
 	}
