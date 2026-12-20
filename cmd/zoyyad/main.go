@@ -1,7 +1,8 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
 // and records. This slice opens the log, loads the config store, serves the
-// local socket and answers `status`, `config show`, `audit list` and `audit
-// check`; it runs as root, under the system's service manager.
+// local socket and answers `status`, `doctor`, `config show`, `config get`,
+// `config set`, `audit list` and `audit check`; it runs as root, under the
+// system's service manager.
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/sgnd/zoyya/internal/config"
@@ -55,7 +57,7 @@ func exitCode(err error) int {
 // enforcement goes on, `status` names the problem, and `audit list` and
 // `audit check` answer AUDIT_INVALID or LOG_FAILED. A log that does not close
 // at the stop, in its deadline or at all, ends run with LOG_FAILED.
-func run(ctx context.Context, path string, opts config.Options) (err error) {
+func run(ctx context.Context, path string, opts config.Options) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -64,8 +66,16 @@ func run(ctx context.Context, path string, opts config.Options) (err error) {
 	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
-	} else {
-		defer func() { err = errors.Join(err, closeLog(log)) }()
+		return serve(ctx, path, opts, hup, nil, logErr, nil)
+	}
+	return serve(ctx, path, opts, hup, log, nil, log)
+}
+
+// serve serves with the log, or with logErr, why it did not open, until ctx
+// ends, then closes the log through closer (nil: no log to close).
+func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer) (err error) {
+	if closer != nil {
+		defer func() { err = errors.Join(err, closeLog(closer)) }()
 	}
 	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr)
 	if err != nil {
@@ -93,17 +103,37 @@ func closeLog(log io.Closer) error {
 	return nil
 }
 
+// recordIn writes the row of a change no command makes into log, as a final
+// row: the change takes effect once the row is on disk. With no log, every
+// row is refused with logErr, why the log did not open.
+func recordIn(log *store.Store, logErr error) config.Recorder {
+	return func(ctx context.Context, c config.Change) error {
+		if log == nil {
+			return fmt.Errorf("the log is not open: %w", logErr)
+		}
+		args := []store.Arg{{Name: "file", Value: c.File}}
+		if len(c.Held) > 0 {
+			args = append(args, store.Arg{Name: "held", Value: strings.Join(c.Held, "; ")})
+		}
+		_, err := log.Audit(ctx, store.Entry{Who: store.Who(c.By), Command: c.Command, Args: args,
+			Outcome: store.OutcomeOK, StateBefore: c.Before, StateAfter: c.After})
+		return err
+	}
+}
+
 // listen loads the config store, makes the socket folder or takes the one
 // there when it has mode 0755, then the socket and the server. The server
-// serves the log, or answers with logErr, why it did not open. Listen
-// changes the process umask around the bind, so no goroutine of zoyyad may
-// make a file meanwhile: the log's only goroutine writes rows into files
-// that are there already.
+// serves the log, or answers with logErr, why it did not open; the config
+// store records into the log each change no command makes. Listen changes
+// the process umask around the bind, so no goroutine of zoyyad may make a
+// file meanwhile: the log's only goroutine writes rows into files that are
+// there already.
 func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
 	}
+	opts.Record = recordIn(log, logErr)
 	cfg, err := config.New(ctx, opts)
 	if err != nil {
 		return nil, nil, nil, err
@@ -117,7 +147,8 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	}
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
-	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
+		Paths: opts.Paths, Owner: opts.Owner})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

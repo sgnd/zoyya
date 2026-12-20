@@ -35,6 +35,10 @@ const (
 	FromStrict   = "strictest" // the file failed and the last good copy could not be used: the strictest content
 )
 
+// BaseAbsent is the base of a change planned while its file was not there:
+// the write is refused when a file is there now.
+const BaseAbsent = "absent"
+
 // ErrManagedLocked is the refusal of a local write to what the managed tier
 // sets: its rules, and the settings it locks.
 var ErrManagedLocked = errors.New("set by the managed policy")
@@ -63,6 +67,9 @@ type Options struct {
 	// who deletes the log and the copies together (root) still makes the
 	// start look like the first.
 	RanBefore bool
+	// Record writes the audit row of each change no command makes, before
+	// the change takes effect. It is required.
+	Record Recorder
 
 	now            func() time.Time // the clock; nil: time.Now
 	managedTimeout time.Duration    // how long Managed may take; 0: ManagedTimeout
@@ -187,6 +194,12 @@ type FileState struct {
 func (f FileState) clone() FileState {
 	f.Held, f.Problems = slices.Clone(f.Held), slices.Clone(f.Problems)
 	return f
+}
+
+// clone copies what is tracked, so a change can be put back.
+func (t tracked[T]) clone() tracked[T] {
+	t.state = t.state.clone()
+	return t
 }
 
 func (f FileState) equal(g FileState) bool {
@@ -326,11 +339,13 @@ type Store struct {
 	managedSrc ManagedSource
 	manTimeout time.Duration
 	now        func() time.Time
+	record     Recorder
 	fault      func(step string) error // tests only: a failure before a write step
 
 	manAsked atomic.Uint64 // the number of the last question to the managed source
 
-	mu         sync.Mutex // one reload or write at a time
+	mu         sync.Mutex      // one reload or write at a time
+	keeping    map[string]bool // during a refresh: the files whose last good copy waits for the end
 	rules      tracked[rules.Set]
 	settings   tracked[Settings]
 	managed    Managed
@@ -374,6 +389,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err := supported(); err != nil {
 		return nil, err
 	}
+	if opts.Record == nil {
+		return nil, errors.New("no recorder: a change no command makes needs its audit row")
+	}
 	dir, err := resolveDir(opts.Paths.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("config folder: %w", err)
@@ -383,7 +401,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("state folder: %w", err)
 	}
 	s := &Store{dir: dir, state: state, owner: opts.Owner, ranBefore: opts.RanBefore, managedSrc: opts.Managed,
-		manTimeout: opts.managedTimeout, now: opts.now}
+		manTimeout: opts.managedTimeout, now: opts.now, record: opts.Record}
 	if s.manTimeout <= 0 {
 		s.manTimeout = ManagedTimeout
 	}
@@ -393,7 +411,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	ma := s.askManaged(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refresh(true, true, ma)
+	s.refresh(ctx, true, true, ma)
 	return s, nil
 }
 
@@ -409,7 +427,7 @@ func (s *Store) Reload(ctx context.Context) *Snapshot {
 	ma := s.askManaged(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refresh(false, true, ma)
+	s.refresh(ctx, false, true, ma)
 	return s.Current()
 }
 
@@ -428,7 +446,7 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 		case <-t.C:
 			ma := s.askManaged(ctx)
 			s.mu.Lock()
-			s.refresh(false, false, ma)
+			s.refresh(ctx, false, false, ma)
 			s.mu.Unlock()
 		case <-wake:
 			s.Reload(ctx)
@@ -439,12 +457,26 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 // refresh loads what changed and swaps in a new snapshot when anything did.
 // start judges the files against the last good copies; force reads files
 // whose stamp did not change; ma is the managed source's answer, asked for
-// before the lock. The caller holds s.mu.
-func (s *Store) refresh(start, force bool, ma *managedAnswer) {
-	changed := s.expireRollback()
+// before the lock. Each change it takes is recorded first (recordFile); the
+// last good copies are written at the end, from what is in force then. The
+// caller holds s.mu.
+func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswer) {
+	s.keeping = map[string]bool{}
+	prev, prevRollback := s.rules.clone(), s.rollback
+	if s.expireRollback() {
+		recordFile(ctx, s, &s.rules, rulesFormat, ByDaemon, CommandRollback, prev.applied, func() {
+			// The mode does not come back yet; the next look tries again.
+			s.rules, s.rollback = prev, prevRollback
+		})
+	}
+
+	before := s.rules.applied
 	rulesChanged, base, haveBase := load(s, &s.rules, rulesFormat, start, force)
 	if rulesChanged {
-		changed = true
+		if start {
+			before = startBase(rulesFormat, base, haveBase)
+		}
+		recordFile(ctx, s, &s.rules, rulesFormat, ByFile, CommandHandEdit, before, nil)
 		switch {
 		case s.rollback != nil:
 			s.settleRollback()
@@ -452,15 +484,40 @@ func (s *Store) refresh(start, force bool, ma *managedAnswer) {
 			s.startRollback(base)
 		}
 	}
-	if c, _, _ := load(s, &s.settings, settingsFormat, start, force); c {
-		changed = true
+
+	beforeSettings := s.settings.applied
+	if c, base, haveBase := load(s, &s.settings, settingsFormat, start, force); c {
+		if start {
+			beforeSettings = startBase(settingsFormat, base, haveBase)
+		}
+		recordFile(ctx, s, &s.settings, settingsFormat, ByFile, CommandHandEdit, beforeSettings, nil)
 	}
+
+	beforeManaged, beforeManState := s.managed, s.manState.clone()
 	if s.refreshManaged(ma) {
-		changed = true
+		s.recordManaged(ctx, beforeManaged, beforeManState)
 	}
-	if changed || s.cur.Load() == nil {
+
+	keep := s.keeping
+	s.keeping = nil
+	if keep[RulesFile] {
+		s.rules.state.Problems = append(s.rules.state.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
+	}
+	if keep[SettingsFile] {
+		s.settings.state.Problems = append(s.settings.state.Problems, keepLastGood(s, &s.settings, settingsFormat)...)
+	}
+	if s.differs(s.cur.Load()) {
 		s.publish()
 	}
+}
+
+// startBase is what was in force before a start: the base the files were
+// judged against, or the defaults on a first start.
+func startBase[T any](f format[T], base T, haveBase bool) T {
+	if haveBase {
+		return base
+	}
+	return f.def
 }
 
 func (s *Store) lastGoodDir() string { return filepath.Join(s.state, LastGoodDir) }
@@ -567,8 +624,14 @@ func contentHash[T any](f format[T], v T) string {
 }
 
 // keepLastGood writes the content in force as the last good copy when it
-// differs from the copy there, and says why when it could not.
+// differs from the copy there, and says why when it could not. During a
+// refresh it only marks the file: the copy is written at the end, after the
+// change was recorded, so a change held for its row never reaches the copy.
 func keepLastGood[T any](s *Store, t *tracked[T], f format[T]) []string {
+	if s.keeping != nil {
+		s.keeping[f.name] = true
+		return nil
+	}
 	v := t.applied
 	if f.kept != nil {
 		v = f.kept(s, v)
@@ -663,19 +726,26 @@ func (s *Store) publish() {
 		managed:  cloneSet(s.managed.Rules),
 		matcher:  m,
 		settings: effective(s.settings.applied, s.managed.Settings),
-		files:    []FileState{s.rules.state.clone(), s.settings.state.clone()},
+		files:    s.files(),
 	}
 	if s.rollback != nil {
 		rb := *s.rollback
 		snap.rollback = &rb
 	}
-	if s.managedSrc != nil {
-		snap.files = append(snap.files, s.manState.clone())
-	}
 	if prev != nil {
 		snap.gen = prev.gen + 1
 	}
 	s.cur.Store(snap)
+}
+
+// files is the state of each file, as a snapshot names them. The caller
+// holds s.mu.
+func (s *Store) files() []FileState {
+	files := []FileState{s.rules.state.clone(), s.settings.state.clone()}
+	if s.managedSrc != nil {
+		files = append(files, s.manState.clone())
+	}
+	return files
 }
 
 // effective lays the managed values over the local ones and locks them.
@@ -696,8 +766,9 @@ func effective(local Settings, managed map[string]Value) Settings {
 
 // WriteRules replaces rules.toml with set. base is the hash of the file the
 // change was planned against; when the file changed since, the write is
-// refused with RULE_CHANGED. An empty base checks nothing. The caller calls
-// it inside store.Change, so the audit row is written before the change.
+// refused with RULE_CHANGED. BaseAbsent is the base of a file that was not
+// there. An empty base checks nothing. The caller calls it inside
+// store.Change, so the audit row is written before the change.
 func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snapshot, error) {
 	for i := range set.Rules {
 		if set.Rules[i].Origin != rules.OriginLocal {
@@ -762,7 +833,7 @@ func commit[T any](s *Store, t *tracked[T], f format[T], data []byte, base strin
 		if r.err != nil {
 			return nil, out.Errf(out.ConfigInvalid, "", "%v", r.err)
 		}
-		if r.hash != base {
+		if (base == BaseAbsent) != r.absent || (!r.absent && r.hash != base) {
 			return nil, out.Errf(out.RuleChanged, "plan the change again against the file as it is now",
 				"%s changed since the change was planned", f.name)
 		}

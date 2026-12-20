@@ -30,7 +30,10 @@
 // included. The last number and hash are kept in the meta table in the same
 // transaction as the row. Check walks the chain and names the first row that
 // does not check: a row changed, removed or moved, a row put in the middle,
-// a row added at the end without the head in meta, and a cut tail.
+// a row added at the end without the head in meta, a cut tail, a value its
+// field cannot hold, and rows removed from the start that the newest prune
+// row does not name. Open runs the same check on the whole chain and stays
+// shut when it fails; `audit list` names such a row as well.
 //
 // The chain has no key. It finds a careless edit and a damaged disk. It does
 // not stand against an account that may write the database, which the modes
@@ -73,12 +76,16 @@
 // Prune deletes connections and questions older than the retention, and
 // over the size cap the oldest connections first. The audit is kept at least
 // one year whatever the retention, is pruned from the oldest end only, and
-// never for size. The year is measured back from the newest row's time, so a
-// clock set ahead does not make the last year's rows old; with the clock
-// behind the newest row the audit is not pruned. A prune first appends a row
-// of the daemon, command "audit prune", that names the rows it removes and
-// the hash of the last one, so the start of the chain is explained inside
-// the chain. That number and hash also stay in meta, where Check starts.
+// never for size. The year is measured back from the time of the newest row
+// that is not a prune row, so a prune made while the clock is ahead does not
+// make the next prune remove the last year. A change recorded while the
+// clock is ahead does move the year: one clock cannot tell that apart. With
+// the clock behind that row, or with a row stamped later than the rows after
+// it, the audit is not pruned and Prune says why. A prune first appends a
+// row of the daemon, command "audit prune", that names the rows it removes
+// and the hash of the last one; only the prune writes that row. That number
+// and hash also stay in meta, where Check starts, and Check refuses a start
+// the newest prune row does not name.
 //
 // # Schema
 //

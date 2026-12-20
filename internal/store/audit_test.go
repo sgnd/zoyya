@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sgnd/zoyya/internal/out"
@@ -613,6 +614,122 @@ func TestCheckNamesARowWithAValueItCannotRead(t *testing.T) {
 			do(t, db, "UPDATE audit SET "+col+" = ? WHERE seq = 3", value)
 			wantBreak(t, s, 3)
 		})
+	}
+}
+
+// Rows removed from the start with the mark in meta set by hand do not pass
+// for a prune: the newest prune row of the daemon must name the mark.
+func TestCheckWantsThePruneRowThatNamesTheStart(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		prune bool  // a real prune removes row 1 first and writes row 5
+		cut   int64 // then rows up to this one are removed by hand
+		want  int64
+	}{
+		"rows removed with no prune row":    {false, 2, 3},
+		"the mark moved past the prune row": {true, 3, 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &clock{t: t0}
+			o := options(t)
+			o.Now = clk.Now
+			s := open(t, o)
+			write(t, s, 1)
+			clk.Set(t0.Add(400 * 24 * time.Hour))
+			write(t, s, 3)
+			if c.prune {
+				if res, err := s.Prune(ctx); err != nil || res.Audit != 1 {
+					t.Fatalf("Prune = %+v, %v; want row 1 removed", res, err)
+				}
+			}
+			db := raw(t, o.Dir)
+			var hash string
+			if err := db.QueryRow("SELECT hash FROM audit WHERE seq = ?", c.cut).Scan(&hash); err != nil {
+				t.Fatal(err)
+			}
+			do(t, db, "DELETE FROM audit WHERE seq <= ?", c.cut)
+			do(t, db, `INSERT INTO meta (key, value) VALUES ('pruned_to', ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`, fmt.Sprintf("%d %s", c.cut, hash))
+			wantBreak(t, s, c.want)
+		})
+	}
+}
+
+// A pending row with a value its field cannot hold is named at start and in
+// the list, as Check names it: the row was edited.
+func TestOpenAndListNameARowWithAValueTheyCannotRead(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	s := open(t, o)
+	if _, err := s.Audit(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule create"}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET pid = ? WHERE seq = 1", int64(1)<<40)
+	_, err := Open(ctx, o)
+	var ce *ChainError
+	if !errors.As(err, &ce) || ce.Seq != 1 {
+		t.Fatalf("Open = %v; want a ChainError at row 1", err)
+	}
+
+	// The mark of a pending row names the row too, on its own: the check
+	// of the whole chain at start comes before it, so this is its second
+	// line.
+	o = options(t)
+	s = open(t, o)
+	if _, err := s.Audit(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule create"}); err != nil {
+		t.Fatal(err)
+	}
+	db = raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET pid = ? WHERE seq = 1", int64(1)<<40)
+	if err := s.markInterrupted(ctx); !errors.As(err, &ce) || ce.Seq != 1 {
+		t.Fatalf("markInterrupted = %v; want a ChainError at row 1", err)
+	}
+
+	o = options(t)
+	s = open(t, o)
+	write(t, s, 3)
+	db = raw(t, o.Dir)
+	do(t, db, "DROP TRIGGER audit_rows_stay")
+	do(t, db, "UPDATE audit SET dry_run = 2 WHERE seq = 2")
+	if _, err := s.List(ctx, ListOptions{}); !errors.As(err, &ce) || ce.Seq != 2 {
+		t.Fatalf("List = %v; want a ChainError at row 2", err)
+	}
+}
+
+// Only the prune writes the prune row: any other writer of the row could
+// explain away rows removed from the start.
+func TestAuditRefusesThePruneRow(t *testing.T) {
+	s := open(t, options(t))
+	_, err := s.Audit(context.Background(), Entry{Who: WhoDaemon, Command: CommandPrune, Outcome: OutcomeOK,
+		Args: []Arg{{Name: "to", Value: "2"}}})
+	if err == nil {
+		t.Fatal("Audit took a prune row")
+	}
+	wantChecks(t, s, 0)
+}
+
+// At start the whole chain is checked, not only its head: a row removed
+// from the middle keeps the log shut.
+func TestOpenChecksTheWholeChain(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	write(t, s, 5)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	do(t, raw(t, o.Dir), "DELETE FROM audit WHERE seq = 3")
+	_, err := Open(context.Background(), o)
+	var ce *ChainError
+	if !errors.As(err, &ce) || ce.Seq != 3 {
+		t.Fatalf("Open = %v; want a ChainError at row 3", err)
 	}
 }
 

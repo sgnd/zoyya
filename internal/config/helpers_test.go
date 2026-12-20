@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -23,18 +24,58 @@ type fixture struct {
 	t     *testing.T
 	paths Paths
 	owner uint32
+	log   *recorder
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	base := t.TempDir()
-	return &fixture{t: t, owner: uint32(os.Getuid()),
+	return &fixture{t: t, owner: uint32(os.Getuid()), log: &recorder{},
 		paths: Paths{Dir: filepath.Join(base, "etc"), State: filepath.Join(base, "state")}}
+}
+
+// recorder keeps the changes a store hands to Options.Record, or refuses
+// them with err.
+type recorder struct {
+	mu      sync.Mutex
+	changes []Change
+	err     error
+	// seen is called with each change before it is kept: a test looks at
+	// what is in force while the row is written.
+	seen func(Change)
+}
+
+func (r *recorder) record(_ context.Context, c Change) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen != nil {
+		r.seen(c)
+	}
+	if r.err != nil {
+		return r.err
+	}
+	r.changes = append(r.changes, c)
+	return nil
+}
+
+func (r *recorder) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+// take returns the changes kept since the last take.
+func (r *recorder) take() []Change {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.changes
+	r.changes = nil
+	return c
 }
 
 func (f *fixture) open(opts ...func(*Options)) *Store {
 	f.t.Helper()
-	o := Options{Paths: f.paths, Owner: f.owner}
+	o := Options{Paths: f.paths, Owner: f.owner, Record: f.log.record}
 	for _, fn := range opts {
 		fn(&o)
 	}

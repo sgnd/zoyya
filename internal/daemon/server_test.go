@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -164,14 +165,14 @@ func wantCode(t *testing.T, resp api.Response, code out.Code) {
 	}
 }
 
-func statusOf(t *testing.T, resp api.Response) StatusData {
+func statusOf(t *testing.T, resp api.Response) api.StatusData {
 	t.Helper()
 	wantCode(t, resp, "")
 	b, err := json.Marshal(resp.Data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sd StatusData
+	var sd api.StatusData
 	if err := json.Unmarshal(b, &sd); err != nil {
 		t.Fatal(err)
 	}
@@ -190,9 +191,9 @@ func TestStatusEndToEnd(t *testing.T) {
 	if me() == 0 {
 		account = "admin"
 	}
-	want := StatusData{Service: "running", Version: "test", API: api.Version,
-		Caller: CallerData{Account: account, UID: me(), Kind: "script"}}
-	if sd != want {
+	want := api.StatusData{Service: "running", Version: "test", API: api.Version,
+		Caller: api.CallerData{Account: account, UID: me(), Kind: "script"}}
+	if !reflect.DeepEqual(sd, want) {
 		t.Fatalf("status = %+v; want %+v", sd, want)
 	}
 }

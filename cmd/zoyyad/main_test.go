@@ -12,13 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
-	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
@@ -247,7 +247,7 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 			t.Fatalf("status: %+v %v", resp, err)
 		}
 		b, _ := json.Marshal(resp.Data)
-		var data daemon.StatusData
+		var data api.StatusData
 		if err := json.Unmarshal(b, &data); err != nil {
 			t.Fatal(err)
 		}
@@ -389,6 +389,81 @@ func TestZoyyadExitsWithLogFailedWhenTheLogDoesNotClose(t *testing.T) {
 type closer func() error
 
 func (c closer) Close() error { return c() }
+
+// The close at the stop is wired: a log that does not close ends the run
+// with LOG_FAILED, exit 5, also when serving went well.
+func TestZoyyadServeEndsWithLogFailedWhenTheLogDoesNotClose(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	opts := storeOptions(dir)
+	log, err := store.Open(context.Background(), store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	stuck := closer(func() error { return fmt.Errorf("%w: 3 rows dropped", store.ErrCloseTimeout) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // serve, then stop at once
+	err = serve(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts, nil, log, nil, stuck)
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != string(out.LogFailed) || exitCode(err) != 5 {
+		t.Fatalf("serve = %v (exit %d); want LOG_FAILED, exit 5", err, exitCode(err))
+	}
+}
+
+// A hand edit zoyyad takes gets its row in the audit, by the file.
+func TestZoyyadRecordsAHandEditInTheAudit(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	opts := storeOptions(dir)
+	rulesPath := filepath.Join(dir, "etc", config.RulesFile)
+	if err := os.MkdirAll(filepath.Dir(rulesPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(rulesPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rulesPath, []byte("mode = \"silent-deny\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rulesPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serveOnce(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, func(context.Context, net.Conn) {})
+	// The row has no account: only an admin sees it in `audit list`, so the
+	// test reads the log itself.
+	log, err := store.Open(context.Background(), store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	rows, err := log.List(context.Background(), store.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows %+v; want the hand edit", rows)
+	}
+	r := rows[0]
+	if r.Who != store.WhoFile || r.Command != config.CommandHandEdit || r.Outcome != store.OutcomeOK ||
+		string(r.Args) != `{"file":"rules.toml"}` || r.StateBefore == r.StateAfter {
+		t.Fatalf("row %+v", r)
+	}
+}
+
+// With no log, a change no command makes has no row: the recorder says why.
+func TestTheRecorderWithoutALogSaysWhy(t *testing.T) {
+	err := recordIn(nil, errors.New("disk error"))(context.Background(), config.Change{By: config.ByFile})
+	if err == nil || !strings.Contains(err.Error(), "the log is not open: disk error") {
+		t.Fatalf("record = %v", err)
+	}
+}
 
 // A service manager may start zoyyad with a strict umask. The socket folder
 // zoyyad makes must still be 0755, or no account but root reaches the socket.

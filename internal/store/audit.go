@@ -230,6 +230,11 @@ func chainHash(prev string, canonical []byte) string {
 // must be refused; it matches ErrLogFailed when the log could not be
 // written.
 func (s *Store) Audit(ctx context.Context, e Entry) (int64, error) {
+	if e.Command == CommandPrune {
+		// Only the prune writes it: Check takes it as the reason the chain
+		// starts where it does.
+		return 0, fmt.Errorf("%q is the row of the audit's own prune", CommandPrune)
+	}
 	r, err := e.row()
 	if err != nil {
 		return 0, err
@@ -259,9 +264,9 @@ func (s *Store) Abort(ctx context.Context, seq int64, code string) error {
 func (s *Store) mark(ctx context.Context, seq int64, by Who, outcome, stateAfter string) error {
 	_, err := s.appendRow(ctx, func(tx *sql.Tx) (Row, error) {
 		var r Row
-		var dry int
+		var pid, dry int64 // read wide, so an edited value is named, not a scan error
 		err := tx.QueryRowContext(ctx, `SELECT who, account, pid, program, agent_name, command, dry_run,
-			outcome, state_before FROM audit WHERE seq = ?`, seq).Scan(&r.Who, &r.Account, &r.PID,
+			outcome, state_before FROM audit WHERE seq = ?`, seq).Scan(&r.Who, &r.Account, &pid,
 			&r.Program, &r.AgentName, &r.Command, &dry, &r.Outcome, &r.StateBefore)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Row{}, fmt.Errorf("row %d: %w", seq, ErrNotPending)
@@ -269,6 +274,10 @@ func (s *Store) mark(ctx context.Context, seq int64, by Who, outcome, stateAfter
 		if err != nil {
 			return Row{}, err
 		}
+		if pid != int64(int32(pid)) || (dry != 0 && dry != 1) {
+			return Row{}, wrongKind(seq)
+		}
+		r.PID = int32(pid)
 		if r.Outcome != OutcomePending {
 			return Row{}, fmt.Errorf("row %d: %w", seq, ErrNotPending)
 		}
@@ -397,7 +406,8 @@ func (s *Store) appendLocked(ctx context.Context, build func(*sql.Tx) (Row, erro
 	defer func() { _ = tx.Rollback() }() // after Commit it does nothing
 	r, err := build(tx)
 	if err != nil {
-		if errors.Is(err, ErrNotPending) {
+		var ce *ChainError
+		if errors.Is(err, ErrNotPending) || errors.As(err, &ce) {
 			return Head{}, err
 		}
 		return Head{}, fmt.Errorf("%w: %v", ErrLogFailed, err)
@@ -546,6 +556,12 @@ func (e *ChainError) Error() string {
 // Is makes a ChainError match ErrChainBroken.
 func (e *ChainError) Is(target error) bool { return target == ErrChainBroken }
 
+// wrongKind is the ChainError of a row with a value its Go field cannot
+// hold, such as a pid over 32 bits: the row was edited.
+func wrongKind(seq int64) *ChainError {
+	return &ChainError{Seq: seq, Why: "a field holds a value of the wrong kind"}
+}
+
 // CheckResult is a chain that checks: from the last pruned row to the head.
 type CheckResult struct {
 	Rows int64 `json:"rows"`
@@ -555,7 +571,8 @@ type CheckResult struct {
 
 // Check walks the audit chain from the last pruned row to the head in meta.
 // A row that was changed, removed or moved, a row put in the middle or added
-// at the end without the head, and a tail cut off give a *ChainError that
+// at the end without the head, a tail cut off, and rows removed from the
+// start that the newest prune row does not name give a *ChainError that
 // names the first row that does not check. The chain has no key: rows
 // written with correct hashes and the head moved check (see the package
 // documentation).
@@ -584,6 +601,7 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 	}
 	defer rows.Close()
 	last, n := from, int64(0)
+	var pruned *Row // the newest prune row
 	for rows.Next() {
 		var r Row
 		var args string
@@ -596,7 +614,7 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 			if seq == 0 {
 				seq = last.Seq + 1
 			}
-			return CheckResult{}, &ChainError{Seq: seq, Why: "a field holds a value of the wrong kind"}
+			return CheckResult{}, wrongKind(seq)
 		}
 		r.Args = json.RawMessage(args)
 		switch {
@@ -610,6 +628,9 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 		case chainHash(r.Prev, r.canonical()) != r.Hash:
 			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
 		}
+		if r.Who == WhoDaemon && r.Command == CommandPrune {
+			pruned = &r
+		}
 		last = Head{Seq: r.Seq, Hash: r.Hash}
 		n++
 	}
@@ -620,7 +641,31 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 		return CheckResult{}, &ChainError{Seq: last.Seq + 1,
 			Why: fmt.Sprintf("the head is row %d, the rows end at %d", head.Seq, last.Seq)}
 	}
+	if err := checkStart(from, pruned); err != nil {
+		return CheckResult{}, err
+	}
 	return CheckResult{Rows: n, From: from, Head: head}, nil
+}
+
+// checkStart checks that the newest prune row names the row the chain starts
+// after, so rows removed from the start are explained inside the chain.
+func checkStart(from Head, pruned *Row) error {
+	if pruned == nil {
+		if from.Seq == 0 {
+			return nil
+		}
+		return &ChainError{Seq: from.Seq + 1,
+			Why: fmt.Sprintf("the rows up to %d were removed and no prune row names them", from.Seq)}
+	}
+	var a struct {
+		To   string `json:"to"`
+		Hash string `json:"hash"`
+	}
+	if err := json.Unmarshal(pruned.Args, &a); err != nil || a.To != strconv.FormatInt(from.Seq, 10) || a.Hash != from.Hash {
+		return &ChainError{Seq: pruned.Seq,
+			Why: fmt.Sprintf("this prune row does not name row %d, the one the chain starts after", from.Seq)}
+	}
+	return nil
 }
 
 func (s *Store) isClosed() bool { return s.closed.Load() }
@@ -683,7 +728,9 @@ func (s *Store) List(ctx context.Context, o ListOptions) ([]Row, error) {
 		var a string
 		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
 			&r.Command, &a, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
-			return nil, err
+			// As in Check: the row was edited. The seq, the first column,
+			// is read.
+			return nil, wrongKind(r.Seq)
 		}
 		r.Args = json.RawMessage(a)
 		list = append(list, r)

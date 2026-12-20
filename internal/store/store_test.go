@@ -230,6 +230,54 @@ func TestPruneKeepsTheLastYearWhenTheClockJumpsAhead(t *testing.T) {
 	if got.From.Seq != 1 || got.Head.Seq != 3 {
 		t.Fatalf("check %+v; want row 2 and the prune's row 3", got)
 	}
+	// The prune's own row carries the clock that is ahead. It is not a
+	// measure of time: more prunes, at that clock and later, keep row 2.
+	for _, days := range []int{400 + 730, 400 + 730 + 400} {
+		clk.Set(t0.Add(time.Duration(days) * 24 * time.Hour))
+		if res, err = s.Prune(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if res.Audit != 0 {
+			t.Fatalf("prune at day %d: %+v; want nothing more removed", days, res)
+		}
+		if got := wantChecks(t, s, 2); got.From.Seq != 1 {
+			t.Fatalf("check %+v; want the chain to start after row 1 still", got)
+		}
+	}
+}
+
+// A row in the middle stamped later than the rows after it holds the prune
+// at that row for as long as its time is ahead. The prune says so, names the
+// row and leaves the audit whole; the rest of the prune still runs.
+func TestPruneReportsARowStampedLaterThanTheRowsAfterIt(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	s := open(t, o)
+	write(t, s, 1) // row 1 at t0
+	clk.Set(t0.Add(3000 * 24 * time.Hour))
+	write(t, s, 1) // row 2 at t0 + 3000 days: the clock was wrong for one write
+	clk.Set(t0.Add(10 * 24 * time.Hour))
+	write(t, s, 1) // row 3 at t0 + 10 days
+	s.Observe(conn(t0, "old.example"))
+	waitWritten(t, s, 1)
+	clk.Set(t0.Add(500 * 24 * time.Hour))
+	write(t, s, 1) // row 4 at t0 + 500 days: rows 1 and 3 are over a year older
+	res, err := s.Prune(ctx)
+	var oe *OrderError
+	if !errors.As(err, &oe) || !errors.Is(err, ErrTimeOrder) || oe.Seq != 2 {
+		t.Fatalf("Prune = %+v, %v; want ErrTimeOrder naming row 2", res, err)
+	}
+	db := raw(t, o.Dir)
+	if res.Audit != 0 || count(t, db, "audit") != 4 {
+		t.Fatalf("prune %+v; want the audit untouched", res)
+	}
+	if res.Connections != 1 {
+		t.Fatalf("prune %+v; want the old connection removed", res)
+	}
+	wantChecks(t, s, 4)
 }
 
 // The chain explains its own start: before rows are removed, a row of the

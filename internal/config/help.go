@@ -1,0 +1,97 @@
+package config
+
+import "slices"
+
+// Choice is one value a setting takes, with a plain line that says what it
+// does.
+type Choice struct {
+	Value   string `json:"value"`
+	Meaning string `json:"meaning"`
+}
+
+// KeyHelp is what `config set KEY` with no value prints: what the setting is
+// for and the values it takes.
+type KeyHelp struct {
+	Key     string `json:"key"`
+	About   string `json:"about"`
+	Default string `json:"default"`
+	// Enumerated is true when Choices are the literal values the key takes.
+	// Otherwise the one choice describes the shape of a value.
+	Enumerated bool     `json:"enumerated"`
+	Choices    []Choice `json:"choices"`
+}
+
+func onOff(on, off string) []Choice {
+	return []Choice{{"on", on}, {"off", off}}
+}
+
+// help is the text of every key, in the order of the spec's table: mode
+// first, then the keys of config.toml.
+var help = []KeyHelp{
+	{Key: "mode", About: "What zoyya does with a connection that no rule decides", Default: "silent-allow", Enumerated: true,
+		Choices: []Choice{
+			{"silent-allow", "let it pass and log it"},
+			{"silent-deny", "block it and log it"},
+			{"ask", "hold it and ask you"},
+			{"block-all", "block everything except the allow lists; goes back after 60 seconds unless you confirm"},
+		}},
+	{Key: "profile", About: "The rule set that is active", Default: "default",
+		Choices: []Choice{{"NAME", "the name of a profile: letters, digits, hyphens, underscores and dots"}}},
+	{Key: "ask-scope", About: "What an answer to a question covers", Default: "domain", Enumerated: true,
+		Choices: []Choice{
+			{"program", "every connection of the program"},
+			{"domain", "the program and the domain"},
+			{"host", "the program and the host"},
+			{"port", "the program, the host and the port"},
+		}},
+	{Key: "allow-platform", About: "Let programs signed by the platform vendor connect", Default: "off", Enumerated: true,
+		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
+	{Key: "allow-installed", About: "Let programs that were installed at setup connect", Default: "off", Enumerated: true,
+		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
+	{Key: "allow-dns", About: "Let name lookups through", Default: "on", Enumerated: true,
+		Choices: onOff("lookups pass", "lookups follow the rules")},
+	{Key: "allow-localhost", About: "Let connections to this computer itself through", Default: "on", Enumerated: true,
+		Choices: onOff("they pass", "they follow the rules")},
+	{Key: "allow-simulators", About: "Let simulator programs connect (macOS)", Default: "off", Enumerated: true,
+		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
+	{Key: "make-rules", About: "Let a silent mode also write the rules it applies", Default: "off", Enumerated: true,
+		Choices: onOff("each silent decision becomes a rule", "a silent decision writes no rule")},
+	{Key: "unknown-network", About: "What to do on a network zoyya has not seen", Default: "nothing", Enumerated: true,
+		Choices: []Choice{
+			{"ask", "ask which profile to use"},
+			{"default", "use the default profile"},
+			{"nothing", "change nothing"},
+		}},
+	{Key: "show-other-users", About: "Show the connections of other accounts", Default: "off", Enumerated: true,
+		Choices: onOff("every account sees every connection", "an account sees its own connections")},
+	{Key: "agent-read", About: "Let an AI agent read the connection list", Default: "on", Enumerated: true,
+		Choices: onOff("an agent may read it; every read is in the audit", "an agent may not read it")},
+	{Key: "retention", About: "How long zoyya keeps the connection log", Default: "30d",
+		Choices: []Choice{{"SPAN", "a span such as 30d, up to 366d"}}},
+	{Key: "dns.resolver", About: "The encrypted DNS resolver", Default: "off",
+		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},
+	{Key: "dns.fallback", About: "The resolver to use when the first one fails", Default: "off",
+		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},
+	{Key: "dns.except", About: "Names that keep the system resolver", Default: "",
+		Choices: []Choice{{"NAMES", "host names separated by commas; an empty value clears the list"}}},
+}
+
+// Help returns the help of one key, mode included.
+func Help(key string) (KeyHelp, bool) {
+	for _, h := range help {
+		if h.Key == key {
+			h.Choices = slices.Clone(h.Choices)
+			return h, true
+		}
+	}
+	return KeyHelp{}, false
+}
+
+// HelpKeys returns every key that has help: mode, then the keys of config.toml.
+func HelpKeys() []string {
+	names := make([]string, len(help))
+	for i, h := range help {
+		names[i] = h.Key
+	}
+	return names
+}
