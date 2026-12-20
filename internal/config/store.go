@@ -39,6 +39,10 @@ const (
 // sets: its rules, and the settings it locks.
 var ErrManagedLocked = errors.New("set by the managed policy")
 
+// errCopyMissing is why a missing last good copy is not used when zoyyad ran
+// before: it may have been deleted to make a hand edit apply whole.
+var errCopyMissing = errors.New("the copy is missing, and zoyyad ran here before")
+
 // Paths are the folders of the store.
 type Paths struct {
 	Dir   string // the config folder: rules.toml and config.toml
@@ -53,6 +57,12 @@ type Options struct {
 	Owner uint32
 	// Managed gives the managed tier. nil: there is none.
 	Managed ManagedSource
+	// RanBefore says the state folder shows zoyyad ran there before (its
+	// log is there). A missing last good copy then cannot be told from a
+	// deleted one, so it is judged as a copy that cannot be used. Someone
+	// who deletes the log and the copies together (root) still makes the
+	// start look like the first.
+	RanBefore bool
 
 	now            func() time.Time // the clock; nil: time.Now
 	managedTimeout time.Duration    // how long Managed may take; 0: ManagedTimeout
@@ -86,7 +96,8 @@ func (s *Snapshot) Rollback() (to rules.Mode, deadline time.Time, pending bool) 
 }
 
 // ConfirmMode confirms a block-all that waits for it: it stays, and becomes
-// the last good copy. The caller checks the person tier first.
+// the last good copy. The caller checks the person tier first, and calls it
+// inside store.Change, so the audit row is written before the change.
 func (s *Store) ConfirmMode(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -311,6 +322,7 @@ type tracked[T any] struct {
 type Store struct {
 	dir, state string
 	owner      uint32
+	ranBefore  bool
 	managedSrc ManagedSource
 	manTimeout time.Duration
 	now        func() time.Time
@@ -370,7 +382,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("state folder: %w", err)
 	}
-	s := &Store{dir: dir, state: state, owner: opts.Owner, managedSrc: opts.Managed,
+	s := &Store{dir: dir, state: state, owner: opts.Owner, ranBefore: opts.RanBefore, managedSrc: opts.Managed,
 		manTimeout: opts.managedTimeout, now: opts.now}
 	if s.manTimeout <= 0 {
 		s.manTimeout = ManagedTimeout
@@ -472,6 +484,8 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	// The base a hand edit is judged against: the content in force, or at
 	// start the last good copy. Only a first start, with no copy at all, has
 	// no base, and its file applies whole: the installer writes the copy. A
+	// missing copy where zoyyad ran before (Options.RanBefore) counts as a
+	// copy that cannot be used, not as a first start. A
 	// copy that is there and cannot be used leaves the earlier state unknown,
 	// so the base is the strictest content: spoiling the copy never lets a
 	// hand edit loosen. While block-all waits for its confirmation, the
@@ -488,6 +502,9 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 		v, err := f.def, lg.err
 		if err == nil && !lg.absent {
 			v, err = f.parse(lg.data)
+		}
+		if err == nil && lg.absent && s.ranBefore {
+			err = errCopyMissing
 		}
 		switch {
 		case err != nil:
@@ -679,8 +696,8 @@ func effective(local Settings, managed map[string]Value) Settings {
 
 // WriteRules replaces rules.toml with set. base is the hash of the file the
 // change was planned against; when the file changed since, the write is
-// refused with RULE_CHANGED. An empty base checks nothing. The caller writes
-// the audit row first.
+// refused with RULE_CHANGED. An empty base checks nothing. The caller calls
+// it inside store.Change, so the audit row is written before the change.
 func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snapshot, error) {
 	for i := range set.Rules {
 		if set.Rules[i].Origin != rules.OriginLocal {
@@ -710,7 +727,8 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 // WriteSettings replaces config.toml with next, which may come from the
 // snapshot's Settings. base works as in WriteRules. A key the managed tier
 // sets cannot change: next must hold the managed value or the local one, and
-// the local one is what is written.
+// the local one is what is written. The caller calls it inside store.Change,
+// as WriteRules.
 func (s *Store) WriteSettings(_ context.Context, next Settings, base string) (*Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
