@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -94,17 +95,23 @@ const folderMode fs.FileMode = 0o755
 // the process runs as. A link, a file, a folder of another account and a
 // folder already there with any other mode are refused with ErrUntrusted
 // and left as they are: a folder found at the name may be another one moved
-// there, so only a folder this call made gets its mode set. The mode is set
+// there, so only a folder this call made gets its mode set, and a folder
+// that counts as made but holds entries is refused. The mode is set
 // through an open descriptor of the folder, never by path, so a link swapped
 // in cannot redirect it. The folders above dir are checked by Listen.
 func MakeFolder(dir string) error {
 	return makeFolderVia(dir, nil)
 }
 
-// makeFolderVia is MakeFolder; checked, when not nil, runs after the folder
-// is looked at and before it is opened, where a test stands in for another
-// process that swaps the folder.
-func makeFolderVia(dir string, checked func()) error {
+// The steps of makeFolderVia where a test swaps the folder.
+const (
+	stepMade   = "made"   // after the Mkdir, before the look
+	stepLooked = "looked" // after the look, before the open
+)
+
+// makeFolderVia is MakeFolder; step, when not nil, runs at each step above,
+// where a test stands in for another process that swaps the folder.
+func makeFolderVia(dir string, step func(string)) error {
 	parent, err := os.OpenRoot(filepath.Dir(dir))
 	if err != nil {
 		return fmt.Errorf("the folder above %s: %w", dir, err)
@@ -116,6 +123,9 @@ func makeFolderVia(dir string, checked func()) error {
 		return fmt.Errorf("making %s: %w", dir, err)
 	}
 	made := err == nil
+	if step != nil {
+		step(stepMade)
+	}
 	// Lstat first: os.Root follows a link that stays inside the parent.
 	fi, err := parent.Lstat(name)
 	if err != nil {
@@ -124,8 +134,8 @@ func makeFolderVia(dir string, checked func()) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("the socket folder %s is not a folder (a link or a file): %w", dir, ErrUntrusted)
 	}
-	if checked != nil {
-		checked()
+	if step != nil {
+		step(stepLooked)
 	}
 	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
@@ -154,6 +164,11 @@ func makeFolderVia(dir string, checked func()) error {
 				dir, perm, folderMode, dir, ErrUntrusted)
 		}
 		return nil
+	}
+	// A folder this call made is empty. One with entries was moved to the
+	// name between the Mkdir and the look.
+	if entries, err := f.ReadDir(1); len(entries) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return fmt.Errorf("the socket folder %s holds entries, so this call did not make it: %w", dir, ErrUntrusted)
 	}
 	if err := f.Chmod(folderMode); err != nil {
 		return fmt.Errorf("setting the mode of %s: %w", dir, err)
