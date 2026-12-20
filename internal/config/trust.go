@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"runtime"
 
 	"github.com/sgnd/zoyya/internal/trust"
@@ -73,4 +74,37 @@ func checkFile(path string, f facts, owner uint32) error {
 		return &TrustError{path, "can be written by other accounts"}
 	}
 	return nil
+}
+
+// CheckFile runs the trust check of a file on its path: not a link, a regular
+// file, owned by root or owner, and not writable by other accounts. The
+// store checks the open handle when it reads; this is the look `zoyya doctor`
+// takes at a file without reading it.
+func CheckFile(path string, owner uint32) error {
+	if err := supported(); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	f, err := factsOf(fi)
+	if err != nil {
+		return err
+	}
+	return checkFile(path, f, owner)
+}
+
+// CheckFolder runs the trust check of the store on dir and every folder above
+// it: the walk the store takes before it reads or writes there, for `zoyya
+// doctor`. A missing folder gives an error that matches fs.ErrNotExist.
+func CheckFolder(dir string, owner uint32) error {
+	if err := supported(); err != nil {
+		return err
+	}
+	d, err := resolveDir(dir)
+	if err != nil {
+		return err
+	}
+	return walk(d, d, owner)
 }

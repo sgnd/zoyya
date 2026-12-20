@@ -35,6 +35,10 @@ const (
 	FromStrict   = "strictest" // the file failed and the last good copy could not be used: the strictest content
 )
 
+// BaseAbsent is the base of a change planned while its file was not there:
+// the write is refused when a file is there now.
+const BaseAbsent = "absent"
+
 // ErrManagedLocked is the refusal of a local write to what the managed tier
 // sets: its rules, and the settings it locks.
 var ErrManagedLocked = errors.New("set by the managed policy")
@@ -762,8 +766,9 @@ func effective(local Settings, managed map[string]Value) Settings {
 
 // WriteRules replaces rules.toml with set. base is the hash of the file the
 // change was planned against; when the file changed since, the write is
-// refused with RULE_CHANGED. An empty base checks nothing. The caller calls
-// it inside store.Change, so the audit row is written before the change.
+// refused with RULE_CHANGED. BaseAbsent is the base of a file that was not
+// there. An empty base checks nothing. The caller calls it inside
+// store.Change, so the audit row is written before the change.
 func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snapshot, error) {
 	for i := range set.Rules {
 		if set.Rules[i].Origin != rules.OriginLocal {
@@ -828,7 +833,7 @@ func commit[T any](s *Store, t *tracked[T], f format[T], data []byte, base strin
 		if r.err != nil {
 			return nil, out.Errf(out.ConfigInvalid, "", "%v", r.err)
 		}
-		if r.hash != base {
+		if (base == BaseAbsent) != r.absent || (!r.absent && r.hash != base) {
 			return nil, out.Errf(out.RuleChanged, "plan the change again against the file as it is now",
 				"%s changed since the change was planned", f.name)
 		}
