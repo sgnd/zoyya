@@ -1,0 +1,38 @@
+{
+	"Path": "example.com/app",
+	"Main": true,
+	"Dir": "pass",
+	"GoMod": "pass/go.mod",
+	"GoVersion": "1.27"
+}
+{
+	"Path": "example.com/mit",
+	"Version": "v1.0.0",
+	"Dir": "modcache/example.com/mit@v1.0.0",
+	"GoMod": "modcache/cache/download/example.com/mit/@v/v1.0.0.mod"
+}
+{
+	"Path": "example.com/apache",
+	"Version": "v2.1.0",
+	"Dir": "modcache/example.com/apache@v2.1.0",
+	"GoMod": "modcache/cache/download/example.com/apache/@v/v2.1.0.mod"
+}
+{
+	"Path": "example.com/bsd3",
+	"Version": "v0.3.0",
+	"Dir": "modcache/example.com/bsd3@v0.3.0",
+	"GoMod": "modcache/cache/download/example.com/bsd3/@v/v0.3.0.mod"
+}
+{
+	"Path": "example.com/isc",
+	"Version": "v1.1.0",
+	"Dir": "modcache/example.com/isc@v1.1.0",
+	"GoMod": "modcache/cache/download/example.com/isc/@v/v1.1.0.mod"
+}
+{
+	"Path": "example.com/indirect",
+	"Version": "v0.1.0",
+	"Indirect": true,
+	"Dir": "modcache/example.com/indirect@v0.1.0",
+	"GoMod": "modcache/cache/download/example.com/indirect/@v/v0.1.0.mod"
+}
