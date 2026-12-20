@@ -16,9 +16,10 @@ import (
 )
 
 // A copy that exists but cannot be used is not a first start: the file is
-// judged against the install defaults, so a hand edit and a restart do not
-// apply what loosens.
-func TestUnusableLastGoodCopyJudgesTheFileAgainstTheDefaults(t *testing.T) {
+// judged against the strictest content (silent-deny, no allow rule), so a
+// hand edit and a restart do not apply what loosens. Against the install
+// defaults the mode silent-allow would apply.
+func TestUnusableLastGoodCopyJudgesTheFileAgainstTheStrictestBase(t *testing.T) {
 	spoil := map[string]func(t *testing.T, path string){
 		"does not parse": func(t *testing.T, path string) {
 			if err := os.WriteFile(path, []byte("mode = [\n"), 0o600); err != nil {
@@ -47,6 +48,9 @@ func TestUnusableLastGoodCopyJudgesTheFileAgainstTheDefaults(t *testing.T) {
 				if r.Action == rules.ActionAllow {
 					t.Fatal("after a restart over a spoiled copy the allow is in force")
 				}
+			}
+			if snap.Mode() != rules.ModeSilentDeny {
+				t.Fatalf("mode %s; want silent-deny, the mode of the strictest base", snap.Mode())
 			}
 			st := state(t, snap, RulesFile)
 			if len(st.Held) == 0 || !problemsHave(st, "last good copy not used") {
@@ -231,6 +235,59 @@ func TestAWriteThatSetsTheModeEndsTheWait(t *testing.T) {
 	}
 }
 
+// A hand edit inside the window is judged against the mode that comes back,
+// not against block-all: a mode stricter than that one applies at once and
+// ends the wait, because block-all is no longer what the file says.
+func TestAHandEditInTheRollbackWindowIsJudgedAgainstTheModeThatComesBack(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, "mode = \"ask\"\n")
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+	s := f.open(func(o *Options) { o.now = c.now })
+	f.put(RulesFile, "mode = \"block-all\"\n")
+	s.Reload(context.Background())
+
+	f.put(RulesFile, "mode = \"silent-deny\"\n")
+	snap := s.Reload(context.Background())
+	if _, _, pending := snap.Rollback(); snap.Mode() != rules.ModeSilentDeny || pending {
+		t.Fatalf("mode %s pending %v; want silent-deny in force and no wait", snap.Mode(), pending)
+	}
+	if st := state(t, snap, RulesFile); len(st.Held) != 0 || st.From != FromFile {
+		t.Fatalf("state %+v; silent-deny is stricter than ask and nothing waits", st)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.paths.State, LastGoodDir, RulesFile)); err != nil || !strings.Contains(string(b), "silent-deny") {
+		t.Fatalf("last good copy %q %v; want silent-deny", b, err)
+	}
+	c.add(RollbackAfter + time.Second)
+	if snap := s.Reload(context.Background()); snap.Mode() != rules.ModeSilentDeny {
+		t.Fatalf("mode %s after the deadline; want silent-deny to stay", snap.Mode())
+	}
+}
+
+// A hand edit inside the window that keeps block-all keeps the deadline: the
+// wait does not start again.
+func TestAHandEditThatKeepsBlockAllKeepsTheDeadline(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, "mode = \"ask\"\n")
+	c := &clock{t: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}
+	s := f.open(func(o *Options) { o.now = c.now })
+	f.put(RulesFile, "mode = \"block-all\"\n")
+	_, first, _ := s.Reload(context.Background()).Rollback()
+
+	c.add(30 * time.Second)
+	f.put(RulesFile, blockAllCurl)
+	snap := s.Reload(context.Background())
+	if _, deadline, pending := snap.Rollback(); !pending || !deadline.Equal(first) || snap.Mode() != rules.ModeBlockAll {
+		t.Fatalf("mode %s deadline %v pending %v; want block-all until %v", snap.Mode(), deadline, pending, first)
+	}
+	if got := snap.Local().Rules; len(got) != 1 {
+		t.Fatalf("rules %+v; the deny tightens and applies", got)
+	}
+	c.add(31 * time.Second)
+	if snap := s.Reload(context.Background()); snap.Mode() != rules.ModeAsk {
+		t.Fatalf("mode %s after the first deadline; want ask back", snap.Mode())
+	}
+}
+
 // blockingManaged blocks in Managed until its context ends or it is released.
 type blockingManaged struct {
 	entered chan struct{}
@@ -277,6 +334,69 @@ func TestASlowManagedPolicyBlocksNoWrite(t *testing.T) {
 	}
 	close(src.release)
 	<-reloaded
+}
+
+// lateManaged answers its second call only when released, with first, and
+// its third at once, with second. Its first call is the one of New.
+type lateManaged struct {
+	mu               sync.Mutex
+	n                int
+	first, second    Managed
+	entered, release chan struct{}
+}
+
+func (l *lateManaged) Managed(ctx context.Context) (Managed, error) {
+	l.mu.Lock()
+	l.n++
+	n := l.n
+	l.mu.Unlock()
+	switch n {
+	case 2:
+		close(l.entered)
+		select {
+		case <-ctx.Done():
+			return Managed{}, ctx.Err()
+		case <-l.release:
+		}
+		return l.first, nil
+	case 3:
+		return l.second, nil
+	}
+	return Managed{}, nil
+}
+
+// Two reloads can ask the managed source at once. The answer asked for
+// first and given last is older than the one in force and never replaces
+// it.
+func TestAnOlderManagedAnswerNeverReplacesANewerOne(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, "mode = \"ask\"\n")
+	src := &lateManaged{entered: make(chan struct{}), release: make(chan struct{}),
+		first:  Managed{Rules: managedSet(t, "[[rule]]\nhost = \"old.example\"\naction = \"deny\"\n")},
+		second: Managed{Rules: managedSet(t, "[[rule]]\nhost = \"new.example\"\naction = \"deny\"\n")}}
+	s := f.open(func(o *Options) { o.Managed = src })
+
+	older := make(chan struct{})
+	go func() {
+		defer close(older)
+		s.Reload(context.Background())
+	}()
+	<-src.entered
+	hostOf := func(snap *Snapshot) string {
+		got := snap.ManagedRules().Rules
+		if len(got) != 1 {
+			t.Fatalf("managed rules %+v; want one", got)
+		}
+		return got[0].Host
+	}
+	if h := hostOf(s.Reload(context.Background())); h != "new.example" {
+		t.Fatalf("host %q; want the newer answer", h)
+	}
+	close(src.release)
+	<-older
+	if h := hostOf(s.Current()); h != "new.example" {
+		t.Fatalf("host %q after the older answer arrived; want the newer one to stay", h)
+	}
 }
 
 func TestAManagedPolicyThatDoesNotAnswerTimesOut(t *testing.T) {

@@ -1,7 +1,7 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
-// and records. This slice loads the config store, serves the local socket and
-// answers `status` and `config show`; it runs as root, under the system's
-// service manager.
+// and records. This slice opens the log, loads the config store, serves the
+// local socket and answers `status`, `config show`, `audit list` and `audit
+// check`; it runs as root, under the system's service manager.
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -45,21 +46,34 @@ func exitCode(err error) int {
 	return out.ExitError
 }
 
-// run loads the config store, listens on path and serves until ctx ends. The
-// store looks at its files on its own and reads them all again on SIGHUP.
+// run opens the log, loads the config store, listens on path and serves
+// until ctx ends. The store looks at its files on its own and reads them all
+// again on SIGHUP. SIGHUP is caught before anything else, so one that comes
+// during the start waits as a reload instead of ending zoyyad. A log that
+// does not open is said on stderr and zoyyad serves on without it:
+// enforcement goes on, `status` names the problem, and `audit list` and
+// `audit check` answer AUDIT_INVALID or LOG_FAILED.
 func run(ctx context.Context, path string, opts config.Options) error {
-	ln, srv, store, err := listen(ctx, path, opts)
-	if err != nil {
-		return err
-	}
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
+	// Asked before the log opens, because opening makes it.
+	opts.RanBefore = store.Exists(opts.Paths.State)
+	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	if logErr != nil {
+		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
+	} else {
+		defer func() { _ = log.Close() }()
+	}
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr)
+	if err != nil {
+		return err
+	}
 	sctx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		store.Run(sctx, 0, hup)
+		cfg.Run(sctx, 0, hup)
 	}()
 	err = srv.Serve(ctx, ln)
 	cancel()
@@ -67,15 +81,18 @@ func run(ctx context.Context, path string, opts config.Options) error {
 	return err
 }
 
-// listen loads the config store, makes the socket folder or sets the one
-// there to its mode, then the socket and the server. It runs before any other
-// goroutine of zoyyad: Listen changes the process umask around the bind.
-func listen(ctx context.Context, path string, opts config.Options) (*transport.Listener, *daemon.Server, *config.Store, error) {
+// listen loads the config store, makes the socket folder or takes the one
+// there when it has mode 0755, then the socket and the server. The server
+// serves the log, or answers with logErr, why it did not open. Listen
+// changes the process umask around the bind, so no goroutine of zoyyad may
+// make a file meanwhile: the log's only goroutine writes rows into files
+// that are there already.
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
 	}
-	store, err := config.New(ctx, opts)
+	cfg, err := config.New(ctx, opts)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -88,10 +105,10 @@ func listen(ctx context.Context, path string, opts config.Options) (*transport.L
 	}
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
-	srv, err := daemon.New(daemon.Config{Version: version, Store: store})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err
 	}
-	return ln, srv, store, nil
+	return ln, srv, cfg, nil
 }

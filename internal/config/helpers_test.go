@@ -11,8 +11,10 @@ import (
 	"time"
 )
 
-// slowFactor scales a bound on the time of a read: 1, or more under the race
-// detector (race_test.go).
+// slowFactor scales a bound on the time of a read: 1, or 10 under the race
+// detector (race_test.go). `make gate` and CI run every test with -race, so
+// a gate run always checks the bound times 10; the bound as written runs
+// only in a plain `go test`.
 var slowFactor time.Duration = 1
 
 // fixture is a config folder and a state folder in a fresh temporary folder,
