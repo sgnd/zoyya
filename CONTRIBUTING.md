@@ -4,7 +4,12 @@ Thank you for helping. Keep changes small: one change, one pull request.
 
 ## Licence of contributions
 
-zoyya is AGPL-3.0 with a commercial licence on request (`COMMERCIAL-LICENSE.md`). By opening a pull request you confirm that you wrote the change or have the right to submit it, and you grant PT Efolusi Dunia Teknologi the right to distribute it under the AGPL-3.0 and under the commercial licence. Sign your commits with `git commit -s` (Developer Certificate of Origin).
+zoyya is open source under the [AGPL-3.0](LICENSE), and is also sold under a
+[commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Before your
+first pull request is merged, please sign the
+[Contributor License Agreement](CLA.md): type its sentence in the pull request
+description (every commit author signs). You keep the copyright of what you
+wrote.
 
 ## Before you open a pull request
 
