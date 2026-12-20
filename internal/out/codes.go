@@ -21,7 +21,7 @@ const (
 	PlatformUnsupported     Code = "PLATFORM_UNSUPPORTED"
 	NotificationUnsupported Code = "NOTIFICATION_UNSUPPORTED"
 	ConfigInvalid           Code = "CONFIG_INVALID" // a config file failed its checks; the last good content stays in force
-	AuditInvalid            Code = "AUDIT_INVALID"  // the record of changes does not check: a row was changed, removed, moved or added
+	AuditInvalid            Code = "AUDIT_INVALID"  // the record of changes does not check: a careless edit or a damaged disk; the chain has no key, so rows written with correct hashes are not found by it
 
 	// Exit 3: not found, missing.
 	RuleNotFound       Code = "RULE_NOT_FOUND"

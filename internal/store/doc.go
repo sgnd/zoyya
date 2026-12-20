@@ -1,6 +1,6 @@
 // Package store is the SQLite log of zoyyad: the connections it saw, the
-// waiting questions, and the audit, a record of every change that cannot be
-// changed without notice.
+// waiting questions, and the audit, a hash chain with a row for every
+// change.
 //
 // # Files
 //
@@ -29,18 +29,23 @@
 // SHA-256 of that previous hash and the row's canonical content, its number
 // included. The last number and hash are kept in the meta table in the same
 // transaction as the row. Check walks the chain and names the first row that
-// does not check, so a row that was changed, removed, moved or added shows,
-// and so does a cut tail. Root can rewrite the whole file; the chain catches
-// everything below root, a careless edit and a broken disk. An Anchor gets
-// the head after every write: the system log line and, later, a signed
-// checkpoint with the device key plug in there.
+// does not check: a row changed, removed or moved, a row put in the middle,
+// a row added at the end without the head in meta, and a cut tail.
+//
+// The chain has no key. It finds a careless edit and a damaged disk. It does
+// not stand against an account that may write the database, which the modes
+// of the folder and the files keep to root: such an account can compute the
+// hashes as the store does. What keeps other accounts out is those modes,
+// not the chain. An Anchor gets the head after every write, to keep it
+// outside the database; nothing is wired to it yet.
 //
 // What the chain alone cannot see, until an anchor outside the file is
-// wired: a database deleted whole starts a fresh chain without notice; a
-// rollback of the files to an older copy checks as a shorter chain; and a
-// database deleted together with the config store's last good copies makes
-// a later start look like the first (the "ran before" sign is gone). All
-// three need root, which the chain does not stand against.
+// wired: a row added at the end with a correct hash and the head in meta
+// moved to it; a tail cut off with the head moved back; a whole new chain;
+// a database deleted whole, which starts a fresh chain; a rollback of the
+// files to an older copy, which checks as a shorter chain; and a database
+// deleted together with the config store's last good copies, which makes a
+// later start look like the first (the "ran before" sign is gone).
 //
 // A change is recorded before it is applied: Audit writes the row and
 // returns its number, Commit or Abort marks the outcome in a second row. A

@@ -554,8 +554,11 @@ type CheckResult struct {
 }
 
 // Check walks the audit chain from the last pruned row to the head in meta.
-// A row that was changed, removed, moved or added, and a tail cut off, give
-// a *ChainError that names the first row that does not check.
+// A row that was changed, removed or moved, a row put in the middle or added
+// at the end without the head, and a tail cut off give a *ChainError that
+// names the first row that does not check. The chain has no key: rows
+// written with correct hashes and the head moved check (see the package
+// documentation).
 func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 	if s.isClosed() {
 		return CheckResult{}, ErrClosed
