@@ -61,6 +61,7 @@ type StatusData struct {
 	Version string     `json:"version"`
 	API     int        `json:"api"`
 	Caller  CallerData `json:"caller"`
+	Log     *LogData   `json:"log,omitempty"` // nil: no log is wired
 }
 
 // CallerData is who the daemon takes the caller for.
@@ -101,5 +102,5 @@ func (s *Server) status(_ context.Context, c Call) (any, *out.Error) {
 	if id.Admin {
 		cd.Account = "admin"
 	}
-	return StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd}, nil
+	return StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData()}, nil
 }

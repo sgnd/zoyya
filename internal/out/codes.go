@@ -21,6 +21,7 @@ const (
 	PlatformUnsupported     Code = "PLATFORM_UNSUPPORTED"
 	NotificationUnsupported Code = "NOTIFICATION_UNSUPPORTED"
 	ConfigInvalid           Code = "CONFIG_INVALID" // a config file failed its checks; the last good content stays in force
+	AuditInvalid            Code = "AUDIT_INVALID"  // the record of changes does not check: a row was changed, removed, moved or added
 
 	// Exit 3: not found, missing.
 	RuleNotFound       Code = "RULE_NOT_FOUND"
@@ -38,6 +39,7 @@ const (
 	// Exit 5: denied, failed.
 	ServiceDenied Code = "SERVICE_DENIED"
 	ListFailed    Code = "LIST_FAILED"
+	LogFailed     Code = "LOG_FAILED" // the log cannot be written, so a change that needs an audit row is refused
 
 	// Exit 6: an approval is needed.
 	AdminRequired   Code = "ADMIN_REQUIRED"
@@ -69,7 +71,7 @@ var catalog = []CodeInfo{
 
 	{CodeUsage, ExitUsage}, {RuleInvalid, ExitUsage}, {ListInvalid, ExitUsage},
 	{ProgramInvalid, ExitUsage}, {PlatformUnsupported, ExitUsage}, {NotificationUnsupported, ExitUsage},
-	{ConfigInvalid, ExitUsage},
+	{ConfigInvalid, ExitUsage}, {AuditInvalid, ExitUsage},
 
 	{RuleNotFound, ExitNotFound}, {ProfileNotFound, ExitNotFound}, {RequestNotFound, ExitNotFound},
 	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},
@@ -77,7 +79,7 @@ var catalog = []CodeInfo{
 
 	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable},
 
-	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied},
+	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied}, {LogFailed, ExitDenied},
 
 	{AdminRequired, ExitApproval}, {NeedsPerson, ExitApproval}, {ProtectedTarget, ExitApproval},
 	{PolicyBlocked, ExitApproval}, {SafetySetting, ExitApproval}, {ConfirmRequired, ExitApproval},
