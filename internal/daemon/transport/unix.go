@@ -89,23 +89,33 @@ func bindWithMode(path string, mode fs.FileMode) (*net.UnixListener, error) {
 // socket, only its owner may change what is in the folder.
 const folderMode fs.FileMode = 0o755
 
-// MakeFolder makes the socket folder dir with mode 0755, or sets a folder
-// already there to 0755. The folder must belong to the account the process
-// runs as and must not be writable by any other account; a link, a file, a
-// folder of another account or one others can write is refused with
-// ErrUntrusted and left as it is. The mode is set through an open descriptor
-// of the folder, never by path, so a link swapped in cannot redirect it.
-// The folders above dir are checked by Listen.
+// MakeFolder makes the socket folder dir with mode 0755, or takes a folder
+// already there that has mode 0755. The folder must belong to the account
+// the process runs as. A link, a file, a folder of another account and a
+// folder already there with any other mode are refused with ErrUntrusted
+// and left as they are: a folder found at the name may be another one moved
+// there, so only a folder this call made gets its mode set. The mode is set
+// through an open descriptor of the folder, never by path, so a link swapped
+// in cannot redirect it. The folders above dir are checked by Listen.
 func MakeFolder(dir string) error {
+	return makeFolderVia(dir, nil)
+}
+
+// makeFolderVia is MakeFolder; checked, when not nil, runs after the folder
+// is looked at and before it is opened, where a test stands in for another
+// process that swaps the folder.
+func makeFolderVia(dir string, checked func()) error {
 	parent, err := os.OpenRoot(filepath.Dir(dir))
 	if err != nil {
 		return fmt.Errorf("the folder above %s: %w", dir, err)
 	}
 	defer parent.Close()
 	name := filepath.Base(dir)
-	if err := parent.Mkdir(name, folderMode); err != nil && !errors.Is(err, fs.ErrExist) {
+	err = parent.Mkdir(name, folderMode)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("making %s: %w", dir, err)
 	}
+	made := err == nil
 	// Lstat first: os.Root follows a link that stays inside the parent.
 	fi, err := parent.Lstat(name)
 	if err != nil {
@@ -113,6 +123,9 @@ func MakeFolder(dir string) error {
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("the socket folder %s is not a folder (a link or a file): %w", dir, ErrUntrusted)
+	}
+	if checked != nil {
+		checked()
 	}
 	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
 	if err != nil {
@@ -132,6 +145,15 @@ func MakeFolder(dir string) error {
 	}
 	if perm := opened.Mode().Perm(); perm&0o022 != 0 {
 		return fmt.Errorf("the socket folder %s is writable by other accounts (mode %#o); zoyyad does not repair it: %w", dir, perm, ErrUntrusted)
+	}
+	if !made {
+		// Another folder of the same owner may have been moved to this
+		// name; widening it would show its entries to every account.
+		if perm := opened.Mode().Perm(); perm != folderMode {
+			return fmt.Errorf("the socket folder %s was already there with mode %#o, not %#o; zoyyad changes the mode only of a folder it made (if it is the socket folder, run `chmod 755 %s`): %w",
+				dir, perm, folderMode, dir, ErrUntrusted)
+		}
+		return nil
 	}
 	if err := f.Chmod(folderMode); err != nil {
 		return fmt.Errorf("setting the mode of %s: %w", dir, err)

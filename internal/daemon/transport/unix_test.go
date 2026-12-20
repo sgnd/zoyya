@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -507,11 +508,39 @@ func TestMakeFolderMakesTheFolderWith0755(t *testing.T) {
 	}
 }
 
-// A folder left from before with a stricter mode would keep every account
-// but root from the socket. MakeFolder sets it to 0755.
-func TestMakeFolderSetsAnExistingFolderTo0755(t *testing.T) {
+// A folder already there may be another folder of root moved to this name.
+// MakeFolder sets a mode only on a folder it made itself: one already there
+// with any mode but 0755 is refused, by an error that names it, and keeps
+// its mode.
+func TestMakeFolderRefusesAnExistingFolderWithAnotherMode(t *testing.T) {
+	for _, mode := range []os.FileMode{0o700, 0o750, 0o711} {
+		t.Run(mode.String(), func(t *testing.T) {
+			dir := filepath.Join(sockDir(t), "run")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, mode); err != nil {
+				t.Fatal(err)
+			}
+			err := MakeFolder(dir)
+			if !errors.Is(err, ErrUntrusted) || !strings.Contains(err.Error(), dir) {
+				t.Fatalf("err = %v; want %v naming %s", err, ErrUntrusted, dir)
+			}
+			if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != mode {
+				t.Fatalf("folder: %v %v; want it left at %#o", fi, err, mode)
+			}
+		})
+	}
+}
+
+// A folder already there with mode 0755, such as the one an earlier start
+// made, is used as it is.
+func TestMakeFolderAcceptsAnExistingFolderWith0755(t *testing.T) {
 	dir := filepath.Join(sockDir(t), "run")
 	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := MakeFolder(dir); err != nil {
@@ -519,6 +548,42 @@ func TestMakeFolderSetsAnExistingFolderTo0755(t *testing.T) {
 	}
 	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Fatalf("folder: %v %v; want 0755", fi, err)
+	}
+}
+
+// A folder swapped for another between the look and the open is refused,
+// and the folder now at the name keeps its mode: the mode is set only
+// through a descriptor that is the folder MakeFolder looked at.
+func TestMakeFolderRefusesAFolderSwappedBeforeItIsOpened(t *testing.T) {
+	base := sockDir(t)
+	dir := filepath.Join(base, "run")
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	err := makeFolderVia(dir, func() {
+		if err := os.Rename(dir, filepath.Join(base, "made")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := os.Rename(other, dir); err != nil {
+			t.Error(err)
+			return
+		}
+		swapped = true
+	})
+	if !swapped {
+		t.Fatal("the folder was not swapped")
+	}
+	if !errors.Is(err, ErrUntrusted) {
+		t.Fatalf("err = %v; want %v", err, ErrUntrusted)
+	}
+	if fi, err := os.Lstat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the folder swapped in: %v %v; want it left at 0700", fi, err)
 	}
 }
 

@@ -47,14 +47,16 @@ func exitCode(err error) int {
 
 // run loads the config store, listens on path and serves until ctx ends. The
 // store looks at its files on its own and reads them all again on SIGHUP.
+// SIGHUP is caught before anything else, so one that comes during the start
+// waits as a reload instead of ending zoyyad.
 func run(ctx context.Context, path string, opts config.Options) error {
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 	ln, srv, store, err := listen(ctx, path, opts)
 	if err != nil {
 		return err
 	}
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 	sctx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() {
@@ -67,9 +69,10 @@ func run(ctx context.Context, path string, opts config.Options) error {
 	return err
 }
 
-// listen loads the config store, makes the socket folder or sets the one
-// there to its mode, then the socket and the server. It runs before any other
-// goroutine of zoyyad: Listen changes the process umask around the bind.
+// listen loads the config store, makes the socket folder or takes the one
+// there when it has mode 0755, then the socket and the server. It runs before any
+// goroutine of zoyyad that makes a file: Listen changes the process umask
+// around the bind.
 func listen(ctx context.Context, path string, opts config.Options) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",

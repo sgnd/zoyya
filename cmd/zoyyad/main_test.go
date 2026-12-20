@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -109,6 +110,67 @@ func TestZoyyadRunStopsTheStoreWithTheService(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir)) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after its context ended")
+	}
+}
+
+// hupDuringStart sends SIGHUP to this process on its first call, which
+// config.New makes while zoyyad starts, before the socket is bound. Its
+// second call is a reload or a poll of the running daemon.
+type hupDuringStart struct {
+	mu    sync.Mutex
+	calls int
+	again chan struct{}
+}
+
+func (h *hupDuringStart) Managed(context.Context) (config.Managed, error) {
+	h.mu.Lock()
+	h.calls++
+	n := h.calls
+	h.mu.Unlock()
+	switch n {
+	case 1:
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			return config.Managed{}, err
+		}
+		// Without a handler the signal ends the process by now.
+		time.Sleep(200 * time.Millisecond)
+	case 2:
+		close(h.again)
+	}
+	return config.Managed{}, nil
+}
+
+// A SIGHUP that arrives while zoyyad starts is a reload like any other; the
+// default action of the signal would end zoyyad.
+func TestASIGHUPDuringTheStartDoesNotEndZoyyad(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	src := &hupDuringStart{again: make(chan struct{})}
+	opts := storeOptions(dir)
+	opts.Managed = src
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts) }()
+	select {
+	case <-src.again:
+	case err := <-done:
+		t.Fatalf("run returned during the start: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("zoyyad did not ask the managed source again after the start")
+	}
 	cancel()
 	select {
 	case err := <-done:
