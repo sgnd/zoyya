@@ -507,9 +507,11 @@ func TestEntriesAreChecked(t *testing.T) {
 }
 
 // The hash covers every column: an edit of any one of them, with the rest
-// of the file left as it was, is caught at that row.
+// of the file left as it was, is caught at that row. The columns come from
+// the schema, so a column added later and left out of the hash fails here.
+// seq has its own tests (a moved or removed row); hash is what is checked.
 func TestChainCoversEveryColumn(t *testing.T) {
-	for col, value := range map[string]any{
+	edits := map[string]any{
 		"at":           "2000-01-01T00:00:00Z",
 		"ref":          1,
 		"who":          "person",
@@ -524,7 +526,34 @@ func TestChainCoversEveryColumn(t *testing.T) {
 		"state_before": "other",
 		"state_after":  "other",
 		"prev":         strings.Repeat("1", 64),
-	} {
+	}
+	o := options(t)
+	open(t, o)
+	rows, err := raw(t, o.Dir).Query("SELECT name FROM pragma_table_info('audit')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		if c != "seq" && c != "hash" {
+			cols = append(cols, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cols) != len(edits) {
+		t.Fatalf("the audit table has the columns %v; the edits name %d", cols, len(edits))
+	}
+	for _, col := range cols {
+		value, ok := edits[col]
+		if !ok {
+			t.Fatalf("column %s has no edit here: is it in the hash (Row.canonical)?", col)
+		}
 		t.Run(col, func(t *testing.T) {
 			o := options(t)
 			s := open(t, o)
