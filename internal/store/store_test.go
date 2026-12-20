@@ -530,6 +530,53 @@ func TestCloseWritesQueuedRowsAndLeavesNoGoroutines(t *testing.T) {
 	}
 }
 
+// Close waits for the queued connection rows for one deadline in all, not
+// one per batch: on a disk that does not answer it returns at the deadline,
+// says so, and counts the rows still queued as dropped.
+func TestCloseGivesUpOnAStuckDiskAtItsDeadline(t *testing.T) {
+	o := options(t)
+	o.closeWait = 200 * time.Millisecond
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	o.beforeFlush = func() {
+		once.Do(func() {
+			close(entered)
+			<-release // the disk does not answer
+		})
+	}
+	s, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Observe(conn(time.Now(), "first.example"))
+	<-entered
+	for range 3 {
+		s.Observe(conn(time.Now(), "queued.example"))
+	}
+	// The disk answers after 3 seconds at the latest, so a Close that waits
+	// for it fails here instead of hanging.
+	var freed sync.Once
+	free := func() { freed.Do(func() { close(release) }) }
+	time.AfterFunc(3*time.Second, free)
+	start := time.Now()
+	err = s.Close()
+	took := time.Since(start)
+	free()
+	if !errors.Is(err, ErrCloseTimeout) {
+		t.Fatalf("Close = %v after %v; want ErrCloseTimeout", err, took)
+	}
+	if took > 2*time.Second {
+		t.Fatalf("Close took %v; want about its deadline of 200ms", took)
+	}
+	if st := s.Stats(); st.Dropped != 3 {
+		t.Fatalf("stats %+v; want the 3 queued rows dropped", st)
+	}
+	if _, err := s.Audit(context.Background(), entry(0)); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Audit after Close: %v; want ErrClosed", err)
+	}
+	waitWritten(t, s, 4) // the held row ends too, written or failed
+}
+
 func TestNewerSchemaIsRefused(t *testing.T) {
 	o := options(t)
 	s := open(t, o)

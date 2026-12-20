@@ -61,7 +61,9 @@
 // Connection rows go through a bounded queue. When it is full a row is
 // dropped and counted, never waited on: the decision path does not stall on
 // the disk. Audit rows never go through that queue and are never dropped: a
-// caller waits for its row or gets an error.
+// caller waits for its row or gets an error. Close waits 10 seconds in all
+// for the queue to reach the disk; after that it drops and counts the rows
+// still queued and says so, and zoyyad exits with LOG_FAILED.
 //
 // Prune deletes connections and questions older than the retention, and
 // over the size cap the oldest connections first. The audit is kept at least

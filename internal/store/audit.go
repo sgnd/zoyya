@@ -365,7 +365,7 @@ func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context)
 func (s *Store) appendRow(ctx context.Context, build func(*sql.Tx) (Row, error)) (Head, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return Head{}, ErrClosed
 	}
 	h, err := s.appendLocked(ctx, build)
@@ -620,11 +620,7 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 	return CheckResult{Rows: n, From: from, Head: head}, nil
 }
 
-func (s *Store) isClosed() bool {
-	s.amu.Lock()
-	defer s.amu.Unlock()
-	return s.closed
-}
+func (s *Store) isClosed() bool { return s.closed.Load() }
 
 // ListOptions choose audit rows.
 type ListOptions struct {

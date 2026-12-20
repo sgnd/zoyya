@@ -138,7 +138,7 @@ const CommandPrune = "audit prune"
 func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return 0, ErrClosed
 	}
 	tx, err := s.w.BeginTx(ctx, nil)

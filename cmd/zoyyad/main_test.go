@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -370,6 +371,24 @@ func TestZoyyadExitsWithTheCodesExit(t *testing.T) {
 		t.Errorf("a typed error without an exit code: exit %d; want 1", got)
 	}
 }
+
+// A log that does not close at the stop, such as one whose disk did not take
+// the queued rows in the deadline, ends zoyyad with LOG_FAILED, exit 5.
+func TestZoyyadExitsWithLogFailedWhenTheLogDoesNotClose(t *testing.T) {
+	stuck := closer(func() error { return fmt.Errorf("%w: 3 rows dropped", store.ErrCloseTimeout) })
+	err := closeLog(stuck)
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != string(out.LogFailed) || exitCode(err) != 5 {
+		t.Fatalf("closeLog = %v (exit %d); want LOG_FAILED, exit 5", err, exitCode(err))
+	}
+	if err := closeLog(closer(func() error { return nil })); err != nil {
+		t.Fatalf("closeLog of a log that closed: %v", err)
+	}
+}
+
+type closer func() error
+
+func (c closer) Close() error { return c() }
 
 // A service manager may start zoyyad with a strict umask. The socket folder
 // zoyyad makes must still be 0755, or no account but root reaches the socket.
