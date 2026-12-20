@@ -453,7 +453,13 @@ func (s *Store) loadHeadLocked(ctx context.Context) error {
 		return err
 	}
 	if last != h {
-		return &ChainError{Seq: h.Seq, Why: fmt.Sprintf("the head in meta is row %d, the last row is %d", h.Seq, last.Seq)}
+		// The first row that does not fit: past the shorter of the two ends,
+		// or the last row itself when only its hash differs.
+		first := min(h.Seq, last.Seq) + 1
+		if h.Seq == last.Seq {
+			first = h.Seq
+		}
+		return &ChainError{Seq: first, Why: fmt.Sprintf("the head in meta is row %d, the last row is %d", h.Seq, last.Seq)}
 	}
 	s.head = h
 	return nil

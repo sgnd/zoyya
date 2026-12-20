@@ -156,6 +156,44 @@ func TestChainDetectsACutTail(t *testing.T) {
 	}
 }
 
+// At start the error names the first row that does not fit the head in
+// meta, as Check does: the first row cut off, the first row added past the
+// head, or the last row when its hash is not the head's.
+func TestOpenNamesTheFirstRowThatDoesNotFit(t *testing.T) {
+	for name, c := range map[string]struct {
+		rows  int
+		spoil []string
+		want  int64
+	}{
+		"rows cut from the end": {5, []string{"DELETE FROM audit WHERE seq >= 4"}, 4},
+		"a row added at the end": {3, []string{`INSERT INTO audit (seq, at, who, command, outcome, prev, hash)
+			VALUES (4, '2026-12-14T10:00:00Z', 'person', 'rule create', 'ok', 'x', 'y')`}, 4},
+		"the last row's hash changed": {3, []string{"DROP TRIGGER audit_rows_stay",
+			"UPDATE audit SET hash = 'x' WHERE seq = 3"}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := options(t)
+			s := open(t, o)
+			write(t, s, c.rows)
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db := raw(t, o.Dir)
+			for _, q := range c.spoil {
+				do(t, db, q)
+			}
+			_, err := Open(context.Background(), o)
+			var ce *ChainError
+			if !errors.As(err, &ce) {
+				t.Fatalf("Open = %v; want a ChainError", err)
+			}
+			if ce.Seq != c.want {
+				t.Fatalf("Open names row %d (%s); want %d", ce.Seq, ce.Why, c.want)
+			}
+		})
+	}
+}
+
 func TestAnchorGetsEveryHeadInOrder(t *testing.T) {
 	o := options(t)
 	a := &anchors{}

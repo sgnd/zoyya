@@ -211,7 +211,7 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
+	for range 4 {
 		if _, err := log.Audit(context.Background(), store.Entry{Who: store.WhoPerson, Command: "rule create", Outcome: "ok"}); err != nil {
 			t.Fatal(err)
 		}
@@ -224,7 +224,7 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec("DELETE FROM audit WHERE seq = 3")
+	_, err = db.Exec("DELETE FROM audit WHERE seq >= 3")
 	if cerr := db.Close(); err != nil || cerr != nil {
 		t.Fatal(err, cerr)
 	}
@@ -233,6 +233,11 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "audit check"})
 		if err != nil || resp.OK || resp.Error == nil || resp.Error.Code != "AUDIT_INVALID" {
 			t.Fatalf("audit check: %+v %v; want AUDIT_INVALID", resp, err)
+		}
+		// The first row cut off, not the head.
+		const want = "the record of changes does not check from row 3: the head in meta is row 4, the last row is 2"
+		if resp.Error.Message != want {
+			t.Fatalf("audit check: %q; want %q", resp.Error.Message, want)
 		}
 	})
 	serveOnce(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, func(ctx context.Context, c net.Conn) {
