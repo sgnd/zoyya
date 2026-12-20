@@ -339,6 +339,11 @@ func readProtocol(v any) (Protocol, string) {
 	return Protocol{}, "must be a name or a number (" + names + ")"
 }
 
+// CheckShape is the guard Parse runs before the TOML library reads a file:
+// the limits of checkShape. Every other TOML file of zoyya runs it too, so it
+// has the same bounds as a rules file. Its error is a LimitError.
+func CheckShape(data []byte) error { return checkShape(data) }
+
 // keyPath is the size of a TOML key path: its parts and its bytes as written.
 type keyPath struct{ parts, size int }
 

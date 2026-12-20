@@ -20,6 +20,7 @@ const (
 	ProgramInvalid          Code = "PROGRAM_INVALID" // several programs match; the hint lists them
 	PlatformUnsupported     Code = "PLATFORM_UNSUPPORTED"
 	NotificationUnsupported Code = "NOTIFICATION_UNSUPPORTED"
+	ConfigInvalid           Code = "CONFIG_INVALID" // a config file failed its checks; the last good content stays in force
 
 	// Exit 3: not found, missing.
 	RuleNotFound       Code = "RULE_NOT_FOUND"
@@ -68,6 +69,7 @@ var catalog = []CodeInfo{
 
 	{CodeUsage, ExitUsage}, {RuleInvalid, ExitUsage}, {ListInvalid, ExitUsage},
 	{ProgramInvalid, ExitUsage}, {PlatformUnsupported, ExitUsage}, {NotificationUnsupported, ExitUsage},
+	{ConfigInvalid, ExitUsage},
 
 	{RuleNotFound, ExitNotFound}, {ProfileNotFound, ExitNotFound}, {RequestNotFound, ExitNotFound},
 	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},

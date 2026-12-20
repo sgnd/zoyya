@@ -1,18 +1,19 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
-// and records. This first slice serves the local socket and answers
-// `status`; it runs as root, under the system's service manager.
+// and records. This slice loads the config store, serves the local socket and
+// answers `status` and `config show`; it runs as root, under the system's
+// service manager.
 package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
@@ -24,86 +25,73 @@ var version = "dev"
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, transport.DefaultPath()); err != nil {
+	paths, err := config.DefaultPaths()
+	if err == nil {
+		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths})
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
 		os.Exit(exitCode(err))
 	}
 }
 
 // exitCode is the exit code of err: the one the catalog gives its code, or 1
-// for an error without a code.
+// for an error without a code. An error never exits 0.
 func exitCode(err error) int {
 	var oe *out.Error
-	if errors.As(err, &oe) {
+	if errors.As(err, &oe) && oe.Exit != out.ExitOK {
 		return oe.Exit
 	}
 	return out.ExitError
 }
 
-// run listens on path and serves until ctx ends.
-func run(ctx context.Context, path string) error {
-	ln, srv, err := listen(path)
+// run loads the config store, listens on path and serves until ctx ends. The
+// store looks at its files on its own and reads them all again on SIGHUP.
+func run(ctx context.Context, path string, opts config.Options) error {
+	ln, srv, store, err := listen(ctx, path, opts)
 	if err != nil {
 		return err
 	}
-	return srv.Serve(ctx, ln)
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	sctx, cancel := context.WithCancel(ctx)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		store.Run(sctx, 0, hup)
+	}()
+	err = srv.Serve(ctx, ln)
+	cancel()
+	<-watched
+	return err
 }
 
-// listen makes the socket folder when it is missing, then the socket and the
-// server. A folder that is there already is checked, never changed.
-func listen(path string) (*transport.Listener, *daemon.Server, error) {
+// listen loads the config store, makes the socket folder or sets the one
+// there to its mode, then the socket and the server. It runs before any other
+// goroutine of zoyyad: Listen changes the process umask around the bind.
+func listen(ctx context.Context, path string, opts config.Options) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
-		return nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
+		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
 	}
-	if err := makeFolder(filepath.Dir(path)); err != nil {
-		return nil, nil, fmt.Errorf("making the socket folder: %w", err)
+	store, err := config.New(ctx, opts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := transport.MakeFolder(filepath.Dir(path)); err != nil {
+		return nil, nil, nil, fmt.Errorf("the socket folder: %w", err)
 	}
 	ln, err := transport.Listen(path, transport.ListenConfig{})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
-	srv, err := daemon.New(daemon.Config{Version: version})
+	srv, err := daemon.New(daemon.Config{Version: version, Store: store})
 	if err != nil {
 		_ = ln.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return ln, srv, nil
-}
-
-// folderMode is the mode of the socket folder: every account may reach the
-// socket, only root may change what is in the folder.
-const folderMode fs.FileMode = 0o755
-
-// makeFolder makes the socket folder dir with folderMode when it is missing.
-// Mkdir takes the process umask, so the mode is set again after it. The work
-// runs inside the parent folder (os.Root), so a link put in place of the new
-// folder cannot aim the chmod outside it. A folder that is there already is
-// left as it is; Listen checks it.
-func makeFolder(dir string) error {
-	parent, err := os.OpenRoot(filepath.Dir(dir))
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	name := filepath.Base(dir)
-	if err := parent.Mkdir(name, folderMode); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return nil
-		}
-		return err
-	}
-	if err := parent.Chmod(name, folderMode); err != nil {
-		return err
-	}
-	fi, err := parent.Lstat(name)
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() || fi.Mode().Perm() != folderMode {
-		return fmt.Errorf("%s is %v after it was made, not a folder with mode %#o", dir, fi.Mode(), folderMode)
-	}
-	return nil
+	return ln, srv, store, nil
 }
