@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/cli"
+	"github.com/sgnd/zoyya/internal/daemon/transport"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -20,12 +21,18 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWith(args, stdout, stderr, socket{path: transport.DefaultPath()})
+}
+
+// runWith runs the command line against the zoyyad that sock reaches.
+func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 	return cli.Run(args, cli.Env{
 		Stdout:           stdout,
 		Stderr:           stderr,
 		Version:          version,
 		StdoutIsTerminal: isTerminal(stdout),
 		Caller:           detectCaller,
+		Daemon:           sock.do,
 	})
 }
 

@@ -22,6 +22,8 @@ type Env struct {
 	// Caller says who runs the command; nil means nobody was detected. It is
 	// a function because the look at the processes above costs a few reads.
 	Caller func() caller.Caller
+	// Daemon talks to zoyyad. nil: none can be reached.
+	Daemon Daemon
 }
 
 // IsPerson reports whether a person runs the command. Only Caller says so;
@@ -37,9 +39,11 @@ type router struct {
 	tree     *node
 	tierOf   func(tier.Key) (tier.Tier, bool)
 	handlers map[tier.Key]handler
+	// daemonChecks are the commands above read tier that zoyyad checks.
+	daemonChecks map[tier.Key]bool
 }
 
-var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers}
+var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers, daemonChecks: daemonChecks}
 
 // Run routes args to a command, prints its result and returns the exit code.
 func Run(args []string, env Env) int { return tableRouter.run(args, env) }
@@ -77,13 +81,14 @@ func (r router) run(args []string, env Env) int {
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
 		h = notBuilt
-	} else if t != tier.TierRead {
-		// Nothing enforces a tier above read yet (a person's yes, a caller
-		// that is not an agent). Until it does, a command above read tier does
-		// not run, so a handler added without that check cannot be reached.
+	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] {
+		// The command line checks no tier above read (a person's yes, a
+		// caller that is not an agent). A command above read tier does not
+		// run unless zoyyad checks it, so a handler added without that check
+		// cannot be reached.
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
-	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version})
+	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env})
 	return o.emit(leaf.Command(), res, herr)
 }
 
@@ -129,13 +134,17 @@ func (o output) emit(command string, res Result, err *out.Error) int {
 	if o.json() {
 		e := out.Envelope{
 			OK: err == nil, Command: command, Data: res.Data, Error: err,
-			Meta: out.Meta{Version: env.Version, DurationMS: time.Since(o.start).Milliseconds()},
+			Meta: out.Meta{Version: env.Version, DurationMS: time.Since(o.start).Milliseconds(),
+				WouldNeed: res.WouldNeed, Warnings: res.Warnings},
 		}
 		if werr := out.Write(env.Stdout, e, false); werr != nil {
 			fmt.Fprintf(env.Stderr, "zoyya: writing the result: %v\n", werr)
 			return out.ExitError
 		}
 	} else if err != nil {
+		// A result that came with the error (the checks of doctor) is still
+		// the answer, and the error says what else is wrong.
+		fmt.Fprint(env.Stdout, res.Text)
 		hint := err.Hint
 		if hint == "" {
 			hint = out.DefaultHint(err.Exit)
@@ -143,6 +152,11 @@ func (o output) emit(command string, res Result, err *out.Error) int {
 		fmt.Fprintf(env.Stderr, "zoyya: %s: %s\nhint: %s\n", err.Code, err.Message, hint)
 	} else {
 		fmt.Fprint(env.Stdout, res.Text)
+	}
+	if !o.json() {
+		for _, w := range res.Warnings {
+			fmt.Fprintf(env.Stderr, "warning: %s\n", plain(w))
+		}
 	}
 	if err != nil {
 		return err.Exit

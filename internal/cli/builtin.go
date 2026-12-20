@@ -13,6 +13,10 @@ import (
 type Result struct {
 	Data any
 	Text string
+	// WouldNeed and Warnings go to meta of the envelope: on a dry run every
+	// approval the real run needs, and what went wrong beside the result.
+	WouldNeed []string
+	Warnings  []string
 }
 
 // call is what a handler gets: the command, the values the scan read for it,
@@ -21,6 +25,7 @@ type call struct {
 	leaf    Leaf
 	in      input
 	version string
+	env     Env
 }
 
 type handler func(c call) (Result, *out.Error)
@@ -30,6 +35,20 @@ type handler func(c call) (Result, *out.Error)
 var handlers = map[tier.Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
+	{Verb: "status"}:  runStatus,
+	{Verb: "doctor"}:  runDoctor,
+
+	{Scope: "config", Verb: "show"}: runConfigShow,
+	{Scope: "config", Verb: "get"}:  runConfigGet,
+	{Scope: "config", Verb: "set"}:  runConfigSet,
+}
+
+// daemonChecks are the commands above read tier whose handler only asks
+// zoyyad, which checks the tier of each call itself: the command line does not
+// run them past a tier it cannot check, because it sends everything to the
+// daemon and the daemon decides. Each is change tier at the base.
+var daemonChecks = map[tier.Key]bool{
+	{Scope: "config", Verb: "set"}: true,
 }
 
 func notBuilt(c call) (Result, *out.Error) {
