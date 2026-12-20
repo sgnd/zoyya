@@ -568,6 +568,25 @@ func TestCheckRejectsAFieldThatIsNotUTF8(t *testing.T) {
 	wantBreak(t, s, 1)
 }
 
+// A value its Go field cannot hold is an edit like any other: Check names
+// the row instead of failing to read the log.
+func TestCheckNamesARowWithAValueItCannotRead(t *testing.T) {
+	for col, value := range map[string]any{
+		"dry_run": 2,
+		"pid":     int64(1) << 40,
+	} {
+		t.Run(col, func(t *testing.T) {
+			o := options(t)
+			s := open(t, o)
+			write(t, s, 5)
+			db := raw(t, o.Dir)
+			do(t, db, "DROP TRIGGER audit_rows_stay")
+			do(t, db, "UPDATE audit SET "+col+" = ? WHERE seq = 3", value)
+			wantBreak(t, s, 3)
+		})
+	}
+}
+
 // The outcome row is written even when the caller gave up while the change
 // was applied: the change happened, so its row must say so.
 func TestChangeRecordsTheOutcomeAfterTheCallerGaveUp(t *testing.T) {

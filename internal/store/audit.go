@@ -521,7 +521,14 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 		var args string
 		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
 			&r.Command, &args, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
-			return CheckResult{}, err
+			// A scan error is a value its field cannot hold, such as a pid
+			// over 32 bits: the row was edited. Scan fills the columns in
+			// order, so the seq, the first one, is read when it is not 0.
+			seq := r.Seq
+			if seq == 0 {
+				seq = last.Seq + 1
+			}
+			return CheckResult{}, &ChainError{Seq: seq, Why: "a field holds a value of the wrong kind"}
 		}
 		r.Args = json.RawMessage(args)
 		switch {
