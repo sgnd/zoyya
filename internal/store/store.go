@@ -180,6 +180,9 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err := s.loadHead(ctx); err != nil {
 		return fail(err)
 	}
+	if err := s.markInterrupted(ctx); err != nil {
+		return fail(err)
+	}
 	s.queue = make(chan Connection, o.QueueSize)
 	s.quit = make(chan struct{})
 	s.flushed = make(chan struct{})

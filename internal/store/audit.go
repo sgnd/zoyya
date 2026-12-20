@@ -43,6 +43,11 @@ const (
 	OutcomePending = "pending" // recorded, not yet applied: Commit or Abort follows
 	OutcomeOK      = "ok"
 	OutcomeFailed  = "failed" // the change failed without an error code
+	// OutcomeInterrupted: the change started and its outcome was never
+	// recorded. A panic in its apply writes it at once; a crash, or an
+	// outcome row that could not be written, gets it from the daemon at the
+	// next start.
+	OutcomeInterrupted = "interrupted"
 )
 
 var codeShape = regexp.MustCompile(`^[A-Z]+(_[A-Z]+)*$`)
@@ -120,7 +125,8 @@ var ErrLogFailed = errors.New("the audit row was not written")
 
 // ErrOutcomeNotRecorded says that a change was applied and the row with its
 // outcome was not written: not a refusal, because the change happened. Its
-// row stays "pending"; the daemon says so in its own log.
+// row stays "pending" until the next start marks it "interrupted"; the
+// daemon says so in its own log.
 var ErrOutcomeNotRecorded = errors.New("the change was applied and its outcome row was not written")
 
 // ErrTooLarge is the refusal of a row over its limit.
@@ -235,7 +241,7 @@ func (s *Store) Audit(ctx context.Context, e Entry) (int64, error) {
 // Commit records that the pending change seq was applied; stateAfter is the
 // hash of the files after it.
 func (s *Store) Commit(ctx context.Context, seq int64, stateAfter string) error {
-	return s.mark(ctx, seq, OutcomeOK, stateAfter)
+	return s.mark(ctx, seq, "", OutcomeOK, stateAfter)
 }
 
 // Abort records that the pending change seq was not applied, with the error
@@ -244,10 +250,13 @@ func (s *Store) Abort(ctx context.Context, seq int64, code string) error {
 	if code == OutcomeOK || !validOutcome(code) {
 		return fmt.Errorf("outcome %q is not failed or an error code", clean(code, MaxShort))
 	}
-	return s.mark(ctx, seq, code, "")
+	return s.mark(ctx, seq, "", code, "")
 }
 
-func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string) error {
+// mark writes the outcome row of the pending change seq, with the account
+// and program of the change, so its account sees it in its list. by names
+// the author when it is not the change's own: the daemon.
+func (s *Store) mark(ctx context.Context, seq int64, by Who, outcome, stateAfter string) error {
 	_, err := s.appendRow(ctx, func(tx *sql.Tx) (Row, error) {
 		var r Row
 		var dry int
@@ -272,9 +281,41 @@ func (s *Store) mark(ctx context.Context, seq int64, outcome, stateAfter string)
 		}
 		r.Ref, r.DryRun, r.Outcome = seq, dry != 0, outcome
 		r.Args, r.StateAfter = json.RawMessage("{}"), clean(stateAfter, MaxShort)
+		if by != "" {
+			r.Who = by
+		}
 		return r, nil
 	})
 	return err
+}
+
+// markInterrupted gives every pending change without an outcome row the
+// outcome "interrupted", written by the daemon. Open runs it after the
+// chain's head checks, before anything else can write.
+func (s *Store) markInterrupted(ctx context.Context) error {
+	rows, err := s.w.QueryContext(ctx, `SELECT seq FROM audit AS a WHERE outcome = ?
+		AND NOT EXISTS (SELECT 1 FROM audit AS b WHERE b.ref = a.seq) ORDER BY seq`, OutcomePending)
+	if err != nil {
+		return err
+	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, seq := range seqs {
+		if err := s.mark(ctx, seq, WhoDaemon, OutcomeInterrupted, ""); err != nil {
+			return fmt.Errorf("marking the change of row %d as interrupted: %w", seq, err)
+		}
+	}
+	return nil
 }
 
 // Change records e, runs apply, and records its outcome. apply never runs
@@ -289,10 +330,18 @@ func (s *Store) Change(ctx context.Context, e Entry, apply func(context.Context)
 	if err != nil {
 		return err
 	}
-	after, aerr := apply(ctx)
 	// The outcome row is written even when the caller gave up meanwhile:
 	// what apply did, happened.
 	mctx := context.WithoutCancel(ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			// What apply did before it broke is not known: the row says so,
+			// and the panic goes on.
+			_ = s.mark(mctx, seq, "", OutcomeInterrupted, "")
+			panic(p)
+		}
+	}()
+	after, aerr := apply(ctx)
 	if aerr != nil {
 		code := OutcomeFailed
 		var oe *out.Error

@@ -657,6 +657,67 @@ func TestChangeSaysWhenTheOutcomeRowFailed(t *testing.T) {
 	}
 }
 
+// A change whose apply panics gets its outcome row, "interrupted", and the
+// panic goes on to the caller.
+func TestChangeRecordsAPanicAsInterrupted(t *testing.T) {
+	s := open(t, options(t))
+	func() {
+		defer func() {
+			if p := recover(); p != "apply broke" {
+				t.Fatalf("recovered %v; want the panic of apply", p)
+			}
+		}()
+		_ = s.Change(context.Background(), Entry{Who: WhoPerson, Account: "0", Command: "rule create"},
+			func(context.Context) (string, error) { panic("apply broke") })
+	}()
+	rows, err := s.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Ref != 1 || rows[0].Outcome != OutcomeInterrupted || rows[0].Who != WhoPerson {
+		t.Fatalf("rows %+v; want row 1 marked interrupted", rows)
+	}
+	wantChecks(t, s, 2)
+}
+
+// A pending row left without its outcome by a crash is marked at the next
+// start by the daemon, once: the chain checks and the list shows it.
+func TestOpenMarksAChangeACrashLeftPendingAsInterrupted(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	s := open(t, o)
+	pending, err := s.Audit(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Change(ctx, Entry{Who: WhoPerson, Account: "0", Command: "rule remove"},
+		func(context.Context) (string, error) { return "after", nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s = open(t, o)
+		rows, err := s.List(ctx, ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 4 {
+			t.Fatalf("%d rows; want the 3 written and one mark", len(rows))
+		}
+		m := rows[0]
+		if m.Ref != pending || m.Who != WhoDaemon || m.Outcome != OutcomeInterrupted || m.Command != "rule create" ||
+			m.Account != "0" {
+			t.Fatalf("newest row %+v; want the daemon's interrupted mark of row %d", m, pending)
+		}
+		wantChecks(t, s, 4)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWriterSyncsEveryCommit(t *testing.T) {
 	s := open(t, options(t))
 	var mode int

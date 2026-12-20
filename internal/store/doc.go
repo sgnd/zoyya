@@ -44,7 +44,9 @@
 //
 // A change is recorded before it is applied: Audit writes the row and
 // returns its number, Commit or Abort marks the outcome in a second row. A
-// change whose row cannot be written is refused (Change does all three).
+// change whose row cannot be written is refused (Change does all three). A
+// change whose apply panics gets the outcome "interrupted" at once; one a
+// crash left pending gets it at the next start, in a row of the daemon.
 //
 // # What goes in
 //
