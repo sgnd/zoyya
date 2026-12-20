@@ -52,7 +52,7 @@ func (s *Server) auditList(ctx context.Context, c Call) (any, *out.Error) {
 	}
 	rows, err := s.cfg.Audit.List(ctx, o)
 	if err != nil {
-		return nil, logFailed()
+		return nil, notOpen(err)
 	}
 	if rows == nil {
 		rows = []store.Row{}

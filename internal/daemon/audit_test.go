@@ -84,6 +84,29 @@ func TestAuditCheckNamesTheFirstBadRow(t *testing.T) {
 	}
 }
 
+// A row the list cannot read, because a value in it was edited, is named as
+// audit check names it.
+func TestAuditListNamesARowItCannotRead(t *testing.T) {
+	st, dir := openLog(t)
+	h := start(t, Config{Ancestors: noAgent, Audit: st}, nil)
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{"DROP TRIGGER audit_rows_stay", "UPDATE audit SET pid = 1099511627776 WHERE seq = 1"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := h.mustCall(request("audit list", true))
+	wantCode(t, resp, out.AuditInvalid)
+	if resp.Error.Message != "the record of changes does not check from row 1: a field holds a value of the wrong kind" {
+		t.Fatalf("message %q", resp.Error.Message)
+	}
+}
+
 // A log that did not open at start is not hidden: the audit commands answer
 // why, and `status` names it.
 func TestAuditAnswersWhyTheLogDidNotOpen(t *testing.T) {

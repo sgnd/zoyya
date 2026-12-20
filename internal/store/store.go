@@ -149,7 +149,8 @@ type stats struct {
 // Open opens the log in o.Dir, made when it is missing, and brings its
 // schema up to date. It refuses folders and files that fail the trust check
 // (files.go), a file whose mode is not 0600, a folder that gives group or
-// others any access, and a database newer than this code.
+// others any access, a database newer than this code, and an audit chain
+// that does not check (a *ChainError, as Check gives).
 func Open(ctx context.Context, o Options) (*Store, error) {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -194,6 +195,11 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	}
 	s.r.SetMaxOpenConns(4)
 	if err := s.loadHead(ctx); err != nil {
+		return fail(err)
+	}
+	// The whole chain, before any row is added to it: a log that does not
+	// check stays shut.
+	if _, err := s.Check(ctx); err != nil {
 		return fail(err)
 	}
 	if err := s.markInterrupted(ctx); err != nil {
