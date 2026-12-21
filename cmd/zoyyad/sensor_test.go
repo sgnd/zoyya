@@ -32,7 +32,7 @@ func TestZoyyadWritesARowForEachConnectTheSensorSees(t *testing.T) {
 		Events: []sensor.Event{{Seen: time.Now(), UID: 1000, Comm: "curl",
 			Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
 			IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}},
-		Found: []sensor.Check{{Name: "programs", OK: true, Message: "attached"}},
+		Found: []sensor.Check{{Name: "programs", Status: sensor.OK, Message: "attached"}},
 	}
 	serveOnceWith(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, fake, func(ctx context.Context, c net.Conn) {
 		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "doctor"})

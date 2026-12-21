@@ -904,8 +904,8 @@ func TestDoctorListsWhatTheSensorFound(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	cfg := f.config(nil)
 	cfg.Sensor = &sensor.Fake{Found: []sensor.Check{
-		{Name: "cgroup v2", OK: true, Message: "/sys/fs/cgroup is cgroup v2"},
-		{Name: "helper bpf_get_current_task", OK: false,
+		{Name: "cgroup v2", Status: sensor.OK, Message: "/sys/fs/cgroup is cgroup v2"},
+		{Name: "helper bpf_get_current_task", Status: sensor.Fail,
 			Message: "program type cgroup_sock_addr lacks helper bpf_get_current_task",
 			Fix:     "run a kernel that has the helper"},
 	}}
@@ -926,6 +926,26 @@ func TestDoctorListsWhatTheSensorFound(t *testing.T) {
 	}
 	if d.Healthy {
 		t.Error("a missing kernel feature is a fault")
+	}
+}
+
+// A finding of the sensor about a part that comes later is shown as not
+// installed, with no fix, and is not a fault.
+func TestDoctorShowsASensorPartThatComesLaterAsNotInstalled(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	cfg := f.config(nil)
+	cfg.Sensor = &sensor.Fake{Found: []sensor.Check{
+		{Name: "programs", Status: sensor.OK, Message: "attached"},
+		{Name: "btrfs", Status: sensor.NotInstalled, Message: "the root file system is btrfs"},
+	}}
+	h := start(t, cfg, nil)
+	d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
+	c := checkOf(t, d, "sensor: btrfs")
+	if c.Status != api.CheckNotInstalled || c.Message != "the root file system is btrfs" || c.Fix != "" {
+		t.Errorf("%+v", c)
+	}
+	if !d.Healthy {
+		t.Errorf("a part that comes later is not a fault: %+v", d.Checks)
 	}
 }
 

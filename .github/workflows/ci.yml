@@ -61,3 +61,44 @@ jobs:
           name: ebpf-objects
           path: internal/sensor/linux/objects/*.bpf.o
           if-no-files-found: ignore
+
+  # The privileged sensor tests on each kernel series zoyya is tested on, in
+  # a VM that vimto boots from a cilium/ci-kernels image (pinned by digest;
+  # the tag is in the series name). The tests run as root inside the VM only,
+  # on the committed eBPF objects. The VM's setup is in .vimto.toml.
+  kernel-matrix:
+    name: kernel ${{ matrix.series }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - series: "5.15"
+            image: ghcr.io/cilium/ci-kernels@sha256:bcf59f0dac62dfdcf2daec02a3cc8d03ed68a72e519913c191bfd609bde4b16e
+          - series: "6.1"
+            image: ghcr.io/cilium/ci-kernels@sha256:02b5f7dd940939a4f1bcc7d48bc6b8302e36bd65864a05bbf2c21212bf17e63e
+          - series: "6.6"
+            image: ghcr.io/cilium/ci-kernels@sha256:b200282bfc692eef05c6c229e05cb9071eae7a7394332341ed381bfc38bf6d46
+          - series: "6.12"
+            image: ghcr.io/cilium/ci-kernels@sha256:fa952902fa39f0194eb12cf424e4b27074629efe49f3017804b72a8fbb675dc5
+          - series: "6.18"
+            image: ghcr.io/cilium/ci-kernels@sha256:4ad9ea42e7320599310cfac42f834a1e33f466467435d7e04fad6fdca50a3628
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Install vimto and QEMU
+        run: |
+          CGO_ENABLED=0 go install github.com/go-vimto/vimto@v0.5.0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo chmod 0666 /dev/kvm
+      - name: Privileged tests in the VM
+        env:
+          KERNEL_IMAGE: ${{ matrix.image }}
+          ZOYYA_REQUIRE_BPF_OBJECTS: "1"
+        run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -race -count=1 -tags privileged ./internal/sensor/linux/

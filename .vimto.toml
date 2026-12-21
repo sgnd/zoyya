@@ -1,0 +1,7 @@
+# vimto boots the kernels of the CI job kernel-matrix (.github/workflows/ci.yml).
+# Its guest mounts no cgroup v2 tree, and the sensor's privileged tests attach
+# to a cgroup under /sys/fs/cgroup, so the setup mounts one; setup runs as root
+# inside the VM. Two CPUs, so the per-CPU count of lost records is summed.
+memory = "size=1G"
+smp = "cpus=2"
+setup = ["mount -t cgroup2 cgroup2 /sys/fs/cgroup"]

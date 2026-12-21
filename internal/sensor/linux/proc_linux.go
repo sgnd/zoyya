@@ -1,10 +1,12 @@
 package linux
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -129,6 +131,27 @@ func (runningKernel) Openat2() error {
 		return err
 	}
 	return unix.Close(fd)
+}
+
+// CgroupLink asks BPF_LINK_CREATE for a cgroup connect link with file
+// descriptors that cannot be valid. A kernel with cgroup links (5.7 and
+// later) looks the program up first and answers EBADF; one without
+// BPF_LINK_CREATE answers EINVAL. cilium/ebpf runs the same probe inside
+// link.AttachRawLink but does not export it.
+func (runningKernel) CgroupLink() error {
+	attr := struct{ progFD, targetFD, attachType, flags uint32 }{
+		progFD: ^uint32(0), targetFD: ^uint32(0), attachType: uint32(ebpf.AttachCGroupInet4Connect)}
+	fd, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_LINK_CREATE, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr))
+	switch errno {
+	case unix.EBADF:
+		return nil
+	case unix.EINVAL:
+		return ebpf.ErrNotSupported
+	case 0:
+		_ = unix.Close(int(fd))
+		return errors.New("BPF_LINK_CREATE made a link from file descriptors that cannot be valid")
+	}
+	return errno
 }
 
 func (runningKernel) ProgramType(t ebpf.ProgramType) error { return features.HaveProgramType(t) }
