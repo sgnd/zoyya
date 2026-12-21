@@ -232,8 +232,7 @@ func resolveJumps(insns asm.Instructions) error {
 }
 
 // The object as zoyyad loads it keeps both programs, the ring and the count
-// of lost records, and has no
-// variable whose section is not among its maps: NewCollection loads every
+// of lost records, and has no variable whose section is not among its maps: NewCollection loads every
 // variable, and one without its map stops the load.
 func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
 	if _, err := loadSpec(); errors.Is(err, fs.ErrNotExist) {

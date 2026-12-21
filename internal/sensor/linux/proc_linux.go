@@ -133,10 +133,6 @@ func (runningKernel) Openat2() error {
 	return unix.Close(fd)
 }
 
-// bpfCgroupInet4Connect is BPF_CGROUP_INET4_CONNECT of the kernel's BPF
-// interface.
-const bpfCgroupInet4Connect = 10
-
 // CgroupLink asks BPF_LINK_CREATE for a cgroup connect link with file
 // descriptors that cannot be valid. A kernel with cgroup links (5.7 and
 // later) looks the program up first and answers EBADF; one without
@@ -144,7 +140,7 @@ const bpfCgroupInet4Connect = 10
 // link.AttachRawLink but does not export it.
 func (runningKernel) CgroupLink() error {
 	attr := struct{ progFD, targetFD, attachType, flags uint32 }{
-		progFD: ^uint32(0), targetFD: ^uint32(0), attachType: bpfCgroupInet4Connect}
+		progFD: ^uint32(0), targetFD: ^uint32(0), attachType: uint32(ebpf.AttachCGroupInet4Connect)}
 	fd, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_LINK_CREATE, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr))
 	switch errno {
 	case unix.EBADF:

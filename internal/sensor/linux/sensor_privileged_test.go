@@ -567,8 +567,8 @@ func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
 	res := client(t, cg, "flood", 0)
 	n := lostCount(t, s)
 	want := uint64(res.Connects - ringCapacity - 1)
-	if n < want || n > uint64(res.Connects) {
-		t.Fatalf("%d records lost of %d connects, want at least %d (the ring holds %d)", n, res.Connects, want, ringCapacity)
+	if n < want || n > uint64(res.Connects-ringCapacity) {
+		t.Fatalf("%d records lost of %d connects, want %d or %d (the ring holds %d)", n, res.Connects, want, want+1, ringCapacity)
 	}
 	c := checkNamed(t, s, "lost records")
 	if c.Status != sensor.Fail || !strings.HasPrefix(c.Message, strconv.FormatUint(n, 10)+" connect(s) since zoyyad started") {
