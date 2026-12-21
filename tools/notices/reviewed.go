@@ -50,6 +50,12 @@ var reviewedFiles = []reviewedFile{
 		sha256: "f597097efe3d97021f89170746bd3a0fb9a8b6fb26b82043ed68a4e0283bee6c",
 		note:   "An inventory of the third-party code in the module: Go (BSD-3-Clause), musl libc (MIT, with parts under BSD-2-Clause and public domain), go-netdb (MIT) and nixpkgs (MIT). The musl code is translated to Go and linked with the module. The go-netdb code is copied into the module as the package modernc.org/libc/honnef.co/go/netdb, which is linked on macOS. The file holds no GPL, LGPL or AGPL text. Its text is copied below in full, because it carries the notices of code that is linked.",
 	},
+	{
+		module: "github.com/cilium/ebpf",
+		file:   "examples/headers/LICENSE.BSD-2-Clause",
+		sha256: "6313108c23efffa36948f8b2cff1560a5935373b527b0e1a837cc77e6ed1bacd",
+		note:   "The BSD-2-Clause text in the SPDX form of the Linux kernel, with a placeholder holder, beside the C headers of the module's examples (examples/headers). Those headers and the examples are not linked into any build of zoyya; zoyya's eBPF programs include no header. The module's own licence is the MIT file at its top. It adds no licence id. Its text is copied below in full.",
+	},
 }
 
 // reviewedFor returns the reviewed entry for a file of a module, matched by

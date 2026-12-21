@@ -1,0 +1,138 @@
+package linux
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"sync/atomic"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/features"
+	"github.com/sgnd/zoyya/internal/sensor"
+	"golang.org/x/sys/unix"
+)
+
+// procHost reads /proc, and looks up paths in pid 1's mount namespace
+// through root, /proc/1/root opened at start. The view of /proc/1/root does
+// not depend on the mount namespace or sandbox zoyyad itself runs in.
+type procHost struct {
+	root      *os.File
+	btrfsSeen atomic.Bool // an executable it opened was on btrfs
+}
+
+func openProcHost() (*procHost, error) {
+	fd, err := unix.Open("/proc/1/root", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening /proc/1/root: %w", err)
+	}
+	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root")}, nil
+}
+
+func (h *procHost) Close() error { return h.root.Close() }
+
+// Exe reads the link of /proc/<pid>/exe, then the file it opens (O_PATH: no
+// read access to the file is needed), then the start time.
+func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
+	dir := "/proc/" + strconv.FormatUint(uint64(pid), 10)
+	link, err := os.Readlink(dir + "/exe")
+	if err != nil {
+		return sensor.Exe{}, err
+	}
+	fd, err := unix.Open(dir+"/exe", unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return sensor.Exe{}, err
+	}
+	file, err := fileID(fd)
+	if onBtrfs(fd) {
+		h.btrfsSeen.Store(true)
+	}
+	_ = unix.Close(fd)
+	if err != nil {
+		return sensor.Exe{}, err
+	}
+	stat, err := os.ReadFile(dir + "/stat")
+	if err != nil {
+		return sensor.Exe{}, err
+	}
+	ticks, err := sensor.ParseStartTicks(stat)
+	if err != nil {
+		return sensor.Exe{}, err
+	}
+	return sensor.Exe{Link: link, File: file, StartTicks: ticks}, nil
+}
+
+// InRoot opens path under pid 1's root: absolute names and ".." stay inside
+// it, and no symbolic link is followed.
+func (h *procHost) InRoot(path string) (sensor.FileID, error) {
+	fd, err := unix.Openat2(int(h.root.Fd()), path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return sensor.FileID{}, err
+	}
+	defer unix.Close(fd)
+	return fileID(fd)
+}
+
+// rootOnBtrfs tells whether pid 1's root is on btrfs.
+func (h *procHost) rootOnBtrfs() bool { return onBtrfs(int(h.root.Fd())) }
+
+// onBtrfs tells whether the file of fd is on btrfs; a file whose file
+// system cannot be read counts as not.
+func onBtrfs(fd int) bool {
+	var fs unix.Statfs_t
+	return unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.BTRFS_SUPER_MAGIC
+}
+
+func fileID(fd int) (sensor.FileID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return sensor.FileID{}, err
+	}
+	return sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, nil
+}
+
+// cgroup2Magic is the file system magic of a cgroup v2 tree.
+const cgroup2Magic = 0x63677270
+
+// runningKernel probes the kernel zoyyad runs on.
+type runningKernel struct{}
+
+func (runningKernel) CgroupV2(path string) error {
+	var fs unix.Statfs_t
+	if err := unix.Statfs(path, &fs); err != nil {
+		return err
+	}
+	if fs.Type != cgroup2Magic {
+		return ebpf.ErrNotSupported
+	}
+	return nil
+}
+
+func (runningKernel) KernelBTF() error {
+	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); os.IsNotExist(err) {
+		return ebpf.ErrNotSupported
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (runningKernel) Openat2() error {
+	fd, err := unix.Openat2(unix.AT_FDCWD, "/", &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT})
+	if err == unix.ENOSYS {
+		return ebpf.ErrNotSupported
+	}
+	if err != nil {
+		return err
+	}
+	return unix.Close(fd)
+}
+
+func (runningKernel) ProgramType(t ebpf.ProgramType) error { return features.HaveProgramType(t) }
+func (runningKernel) MapType(t ebpf.MapType) error         { return features.HaveMapType(t) }
+func (runningKernel) Helper(t ebpf.ProgramType, fn asm.BuiltinFunc) error {
+	return features.HaveProgramHelper(t, fn)
+}

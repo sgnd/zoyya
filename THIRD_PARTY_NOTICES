@@ -6,13 +6,13 @@ Linux, macOS and Windows, and the licence of each part. It is written by
 "make notices" from the Go modules those builds link. Do not edit it by
 hand.
 
-Written for: go.sum with SHA-256 ee3d6ae658792450d96338f5c78f302834f194b23655631882d9f9c8378c12e2
+Written for: go.sum with SHA-256 54e614ea5e7461ecc0debff29ce302a0a6993aac3554447b20277ebc5482a2c2
 
 Go standard library and runtime
 Licence: BSD-3-Clause
 Licence text: https://go.dev/LICENSE
 
-Third-party modules: 11
+Third-party modules: 12
 
 ========================================================================
 Module: github.com/BurntSushi/toml
@@ -113,6 +113,77 @@ Copyright:
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
     THE SOFTWARE.
+
+========================================================================
+Module: github.com/cilium/ebpf
+Version: v0.22.0
+Licence: MIT
+Linked on: linux
+Copyright:
+  Copyright (c) 2017 Nathan Sweet
+  Copyright (c) 2018, 2019 Cloudflare
+  Copyright (c) 2019 Authors of Cilium
+Reviewed by hand:
+  examples/headers/LICENSE.BSD-2-Clause: The BSD-2-Clause text in the SPDX form of the Linux kernel, with a placeholder holder, beside the C headers of the module's examples (examples/headers). Those headers and the examples are not linked into any build of zoyya; zoyya's eBPF programs include no header. The module's own licence is the MIT file at its top. It adds no licence id. Its text is copied below in full.
+
+--- LICENSE ---
+    MIT License
+
+    Copyright (c) 2017 Nathan Sweet
+    Copyright (c) 2018, 2019 Cloudflare
+    Copyright (c) 2019 Authors of Cilium
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+--- examples/headers/LICENSE.BSD-2-Clause ---
+    Valid-License-Identifier: BSD-2-Clause
+    SPDX-URL: https://spdx.org/licenses/BSD-2-Clause.html
+    Usage-Guide:
+      To use the BSD 2-clause "Simplified" License put the following SPDX
+      tag/value pair into a comment according to the placement guidelines in
+      the licensing rules documentation:
+        SPDX-License-Identifier: BSD-2-Clause
+    License-Text:
+
+    Copyright (c) <year> <owner> . All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+    LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+    CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+    SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+    INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+    CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+    ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
 Module: github.com/dustin/go-humanize
