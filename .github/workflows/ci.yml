@@ -20,3 +20,44 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+
+  # The Linux sensor: builds the eBPF objects with the pinned clang, runs the
+  # object tests and the privileged tests against them, then fails when the
+  # committed objects differ from this build. The privileged tests attach
+  # only to a cgroup made for the test, and their clients run in network
+  # namespaces of their own.
+  linux-sensor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Kernel, BTF and cgroup of the runner
+        run: |
+          uname -r
+          ls -l /sys/kernel/btf/vmlinux
+          stat -fc %T /sys/fs/cgroup
+      - name: Install the pinned clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18
+      - name: Build the eBPF objects
+        run: make ebpf
+      - name: Object tests
+        run: ZOYYA_REQUIRE_BPF_OBJECTS=1 go test -race -count=1 ./internal/sensor/...
+      - name: Privileged tests
+        run: go test -race -count=1 -tags privileged -exec sudo ./internal/sensor/linux/
+      - name: The committed objects are this build
+        run: |
+          git status --porcelain -- internal/sensor/linux/objects
+          test -z "$(git status --porcelain -- internal/sensor/linux/objects)"
+      - name: Keep the objects of this build
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ebpf-objects
+          path: internal/sensor/linux/objects/*.bpf.o
+          if-no-files-found: ignore
