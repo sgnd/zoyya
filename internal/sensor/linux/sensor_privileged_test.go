@@ -245,9 +245,15 @@ func connectFromALaterThread() error {
 
 // runFromOverlay copies the test binary into the lower layer of an
 // overlayfs mounted in a mount namespace of its own, and runs it from there.
+// The layers are on a tmpfs mounted on dir first: overlayfs refuses an upper
+// layer on overlayfs (EINVAL), and in the VM of the kernel matrix the root,
+// and so the test's temporary folder, is an overlayfs.
 func runFromOverlay(dir string) error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
+	}
+	if err := unix.Mount("tmpfs", dir, "tmpfs", 0, "mode=0700"); err != nil {
+		return fmt.Errorf("mounting a tmpfs on %s: %w", dir, err)
 	}
 	for _, d := range []string{"lower", "upper", "work", "merged"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
@@ -273,7 +279,7 @@ func runFromOverlay(dir string) error {
 		filepath.Join(dir, "lower"), filepath.Join(dir, "upper"), filepath.Join(dir, "work"))
 	merged := filepath.Join(dir, "merged")
 	if err := unix.Mount("overlay", merged, "overlay", 0, opts); err != nil {
-		return err
+		return fmt.Errorf("mounting the overlay: %w", err)
 	}
 	client := filepath.Join(merged, "client")
 	return syscall.Exec(client, []string{client}, asClient())
@@ -611,7 +617,7 @@ func TestAHostPathShownFromAnotherMountNamespaceIsNotProven(t *testing.T) {
 // An executable on overlayfs has the same device and inode in the kernel's
 // record and through /proc/<pid>/exe, so its proof fails only at the host
 // lookup (the overlay is in the client's own mount namespace), never at the
-// first step.
+// first step. Every layer is on one tmpfs.
 func TestAnExecutableOnOverlayfsKeepsItsDeviceAndInode(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := startSensor(t, path)
