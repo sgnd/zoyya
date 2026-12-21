@@ -24,6 +24,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/rules"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
 )
@@ -895,6 +896,35 @@ func TestDoctorPassesOnAHealthyInstallAndSaysTheSensorIsNotInstalled(t *testing.
 	var generic any
 	_ = json.Unmarshal(raw, &generic)
 	checkSnakeKeys(t, generic)
+}
+
+// With a sensor, doctor lists what it found, each line under its own name,
+// and a feature it lacks is a fault.
+func TestDoctorListsWhatTheSensorFound(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	cfg := f.config(nil)
+	cfg.Sensor = &sensor.Fake{Found: []sensor.Check{
+		{Name: "cgroup v2", OK: true, Message: "/sys/fs/cgroup is cgroup v2"},
+		{Name: "helper bpf_get_current_task", OK: false,
+			Message: "program type cgroup_sock_addr lacks helper bpf_get_current_task"},
+	}}
+	h := start(t, cfg, nil)
+	d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
+	if c := checkOf(t, d, "sensor: cgroup v2"); c.Status != api.CheckOK || c.Message != "/sys/fs/cgroup is cgroup v2" {
+		t.Errorf("%+v", c)
+	}
+	c := checkOf(t, d, "sensor: helper bpf_get_current_task")
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "cgroup_sock_addr lacks helper bpf_get_current_task") || c.Fix == "" {
+		t.Errorf("%+v", c)
+	}
+	for _, c := range d.Checks {
+		if c.Name == "sensor" {
+			t.Errorf("a sensor is wired, yet doctor says %+v", c)
+		}
+	}
+	if d.Healthy {
+		t.Error("a missing kernel feature is a fault")
+	}
 }
 
 func TestDoctorSaysHowToFixEachFault(t *testing.T) {

@@ -22,6 +22,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -33,7 +34,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
-	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil)
+	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil, nil); err == nil {
+	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil, nil, nil); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
 	}
@@ -116,7 +117,7 @@ func TestZoyyadRunStopsTheStoreWithTheService(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir)) }()
+	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir), nil) }()
 	cancel()
 	select {
 	case err := <-done:
@@ -261,10 +262,16 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 // use, then stops it.
 func serveOnce(t *testing.T, path string, opts config.Options, use func(context.Context, net.Conn)) {
 	t.Helper()
+	serveOnceWith(t, path, opts, nil, use)
+}
+
+// serveOnceWith is serveOnce with the sensor sen.
+func serveOnceWith(t *testing.T, path string, opts config.Options, sen sensor.Sensor, use func(context.Context, net.Conn)) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, path, opts) }()
+	go func() { done <- run(ctx, path, opts, sen) }()
 	dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer dcancel()
 	var c net.Conn
@@ -330,7 +337,7 @@ func TestASIGHUPDuringTheStartDoesNotEndZoyyad(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts) }()
+	go func() { done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts, nil) }()
 	select {
 	case <-src.again:
 	case err := <-done:
@@ -358,7 +365,7 @@ func storeOptions(dir string) config.Options {
 // zoyyad exits with the exit code the catalog gives an error's code, as
 // zoyya does: PLATFORM_UNSUPPORTED is 2, an error without a code is 1.
 func TestZoyyadExitsWithTheCodesExit(t *testing.T) {
-	_, _, _, err := listen(context.Background(), "", config.Options{}, nil, nil)
+	_, _, _, err := listen(context.Background(), "", config.Options{}, nil, nil, nil)
 	if got := exitCode(err); got != 2 {
 		t.Errorf("PLATFORM_UNSUPPORTED: exit %d; want 2 (err %v)", got, err)
 	}
@@ -407,7 +414,7 @@ func TestZoyyadServeEndsWithLogFailedWhenTheLogDoesNotClose(t *testing.T) {
 	stuck := closer(func() error { return fmt.Errorf("%w: 3 rows dropped", store.ErrCloseTimeout) })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // serve, then stop at once
-	err = serve(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts, nil, log, nil, stuck)
+	err = serve(ctx, filepath.Join(dir, "run", "zoyyad.sock"), opts, nil, log, nil, stuck, nil)
 	var oe *out.Error
 	if !errors.As(err, &oe) || oe.Code != string(out.LogFailed) || exitCode(err) != 5 {
 		t.Fatalf("serve = %v (exit %d); want LOG_FAILED, exit 5", err, exitCode(err))
@@ -476,7 +483,7 @@ func TestTheSocketFolderIs0755UnderAStrictUmask(t *testing.T) {
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
 	old := syscall.Umask(0o077)
-	ln, _, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil)
+	ln, _, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil)
 	syscall.Umask(old)
 	if err != nil {
 		t.Fatal(err)

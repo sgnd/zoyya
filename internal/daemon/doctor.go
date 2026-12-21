@@ -27,10 +27,29 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkConfigFile("settings file", config.SettingsFile),
 		s.checkAudit(ctx),
 		s.checkLastGood(),
-		{Name: "sensor", Status: api.CheckNotInstalled,
-			Message: "the platform sensor is not installed yet: zoyya cannot see or hold connections until it is"},
 	}
+	checks = append(checks, s.sensorChecks()...)
 	return api.DoctorData{Healthy: api.Healthy(checks), Checks: checks}, nil
+}
+
+// sensorChecks are the findings of the platform sensor, each named
+// "sensor: <what>", or one line that this platform has none yet.
+func (s *Server) sensorChecks() []api.Check {
+	if s.cfg.Sensor == nil {
+		return []api.Check{{Name: "sensor", Status: api.CheckNotInstalled,
+			Message: "the platform sensor is not installed yet: zoyya cannot see or hold connections until it is"}}
+	}
+	var checks []api.Check
+	for _, c := range s.cfg.Sensor.Checks() {
+		name := "sensor: " + c.Name
+		if c.OK {
+			checks = append(checks, pass(name, c.Message))
+			continue
+		}
+		checks = append(checks, fail(name, c.Message,
+			"zoyya's sensor needs Linux 5.8 or later with kernel BTF, cgroup v2 and this feature; until it has them, zoyya sees no connection on this system"))
+	}
+	return checks
 }
 
 func fail(name, message, fix string) api.Check {

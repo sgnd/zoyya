@@ -34,6 +34,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
 )
@@ -69,6 +70,9 @@ type Config struct {
 	Paths  config.Paths
 	Owner  uint32
 	Limits Limits
+	// Sensor is the platform's sensor, whose findings `doctor` lists. nil:
+	// this platform has none yet.
+	Sensor sensor.Sensor
 }
 
 // Limits bound the work callers can cause. A zero field takes the default

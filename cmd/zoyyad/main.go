@@ -1,8 +1,9 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
 // and records. This slice opens the log, loads the config store, serves the
 // local socket and answers `status`, `doctor`, `config show`, `config get`,
-// `config set`, `audit list` and `audit check`; it runs as root, under the
-// system's service manager.
+// `config set`, `audit list` and `audit check`; on Linux it runs the sensor,
+// which records each outgoing connect and blocks nothing. It runs as root,
+// under the system's service manager.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -31,7 +33,7 @@ func main() {
 	defer stop()
 	paths, err := config.DefaultPaths()
 	if err == nil {
-		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths})
+		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, platformSensor())
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
@@ -56,8 +58,10 @@ func exitCode(err error) int {
 // does not open is said on stderr and zoyyad serves on without it:
 // enforcement goes on, `status` names the problem, and `audit list` and
 // `audit check` answer AUDIT_INVALID or LOG_FAILED. A log that does not close
-// at the stop, in its deadline or at all, ends run with LOG_FAILED.
-func run(ctx context.Context, path string, opts config.Options) error {
+// at the stop, in its deadline or at all, ends run with LOG_FAILED. The
+// sensor sen (nil: none on this platform) runs beside the server, and each
+// connect it sees goes into the log.
+func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -66,18 +70,20 @@ func run(ctx context.Context, path string, opts config.Options) error {
 	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
-		return serve(ctx, path, opts, hup, nil, logErr, nil)
+		return serve(ctx, path, opts, hup, nil, logErr, nil, sen)
 	}
-	return serve(ctx, path, opts, hup, log, nil, log)
+	return serve(ctx, path, opts, hup, log, nil, log, sen)
 }
 
 // serve serves with the log, or with logErr, why it did not open, until ctx
-// ends, then closes the log through closer (nil: no log to close).
-func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer) (err error) {
+// ends, then closes the log through closer (nil: no log to close). The
+// sensor sen runs until the server stops; it starts after the socket is
+// bound, because listen changes the umask.
+func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer, sen sensor.Sensor) (err error) {
 	if closer != nil {
 		defer func() { err = errors.Join(err, closeLog(closer)) }()
 	}
-	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr)
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen)
 	if err != nil {
 		return err
 	}
@@ -87,10 +93,30 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
+	sensed := runSensor(sctx, sen, daemon.Observer{Log: log})
 	err = srv.Serve(ctx, ln)
 	cancel()
 	<-watched
+	<-sensed
 	return err
+}
+
+// runSensor runs sen into sink until ctx ends, and closes the channel it
+// returns when the sensor has stopped. A sensor that cannot run is said on
+// stderr and in doctor; zoyyad serves on without it.
+func runSensor(ctx context.Context, sen sensor.Sensor, sink sensor.Sink) <-chan struct{} {
+	done := make(chan struct{})
+	if sen == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		if err := sen.Run(ctx, sink); err != nil {
+			fmt.Fprintln(os.Stderr, "zoyyad: the sensor does not run:", err)
+		}
+	}()
+	return done
 }
 
 // closeLog closes the log at the stop. A log that does not close, because
@@ -128,7 +154,7 @@ func recordIn(log *store.Store, logErr error) config.Recorder {
 // the process umask around the bind, so no goroutine of zoyyad may make a
 // file meanwhile: the log's only goroutine writes rows into files that are
 // there already.
-func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error) (*transport.Listener, *daemon.Server, *config.Store, error) {
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
@@ -148,7 +174,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner})
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err
