@@ -38,3 +38,24 @@ func loadSpec() (*ebpf.CollectionSpec, error) {
 	}
 	return spec, nil
 }
+
+// typeOnlySection is the data section of the one global the object has,
+// which only puts struct conn_event into its BTF for the layout test.
+const typeOnlySection = ".bss"
+
+// collectionSpec is the object as zoyyad loads it: without the section
+// that only carries a type, and without the variables in it. NewCollection
+// loads every variable, and one whose section map is gone stops the load.
+func collectionSpec() (*ebpf.CollectionSpec, error) {
+	spec, err := loadSpec()
+	if err != nil {
+		return nil, err
+	}
+	delete(spec.Maps, typeOnlySection)
+	for name, v := range spec.Variables {
+		if v.SectionName == typeOnlySection {
+			delete(spec.Variables, name)
+		}
+	}
+	return spec, nil
+}

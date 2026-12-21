@@ -86,7 +86,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		return out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
 			"the sensor cannot run on this kernel: it lacks %s", strings.Join(missing, ", "))
 	}
-	spec, err := loadSpec()
+	spec, err := collectionSpec()
 	if errors.Is(err, fs.ErrNotExist) {
 		return s.failed(out.Errf(out.PlatformUnsupported, "install a release build of zoyya",
 			"this build of zoyyad has no eBPF objects"))
@@ -94,8 +94,6 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err != nil {
 		return s.failed(err)
 	}
-	// The data section only carries the record's type for the layout test.
-	delete(spec.Maps, ".bss")
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		return s.failed(out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",

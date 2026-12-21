@@ -224,3 +224,32 @@ func resolveJumps(insns asm.Instructions) error {
 	}
 	return nil
 }
+
+// The object as zoyyad loads it keeps both programs and the ring, and has no
+// variable whose section is not among its maps: NewCollection loads every
+// variable, and one without its map stops the load.
+func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
+	if _, err := loadSpec(); errors.Is(err, fs.ErrNotExist) {
+		requireObjects(t)
+	}
+	spec, err := collectionSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range programs {
+		if spec.Programs[name] == nil {
+			t.Errorf("no program %s", name)
+		}
+	}
+	if spec.Maps["conn"] == nil {
+		t.Error("no map conn")
+	}
+	if spec.Maps[typeOnlySection] != nil {
+		t.Errorf("the map %s is still loaded", typeOnlySection)
+	}
+	for name, v := range spec.Variables {
+		if spec.Maps[v.SectionName] == nil {
+			t.Errorf("variable %s is in %s, which is not a map of the object", name, v.SectionName)
+		}
+	}
+}
