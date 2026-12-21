@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -269,7 +270,9 @@ type facts struct {
 	ip      netip.Addr
 	ipOK    bool
 	parents []Program
-	// cut tells that the chain of parents is longer than the engine reads.
+	// cut tells that parents may exist that the engine does not read: the
+	// chain is longer than the engine reads, or the platform does not know
+	// it whole.
 	cut bool
 
 	broadcast, multicast, bonjour bool
@@ -298,7 +301,7 @@ func newFacts(c *Connection) facts {
 		f.bonjour = ip == bonjourV4 || ip == bonjourV6
 		f.private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
-	f.parents = c.Parents
+	f.parents, f.cut = c.Parents, !c.ParentsKnown
 	if len(f.parents) > maxParents {
 		f.parents, f.cut = f.parents[:maxParents], true
 	}
@@ -317,14 +320,15 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 		return d
 	}
 	f := newFacts(&c)
-	var bestManaged, bestLocal *compiled
+	var managed, local candidate
 	for i := range m.rules {
 		r := &m.rules[i]
 		rule := &r.ref.Rule
 		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) || r.ended(&q) {
 			continue
 		}
-		if !r.matches(&c, &f) {
+		how := r.matches(&c, &f)
+		if how == fitNo {
 			continue
 		}
 		if q.Inactive != nil && q.Inactive(r.ref) {
@@ -336,30 +340,49 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 		case ActionNotify:
 			d.Notify = true
 		default:
-			best := &bestLocal
+			best := &local
 			if r.ref.Origin == OriginManaged {
-				best = &bestManaged
+				best = &managed
 			}
-			if *best == nil || r.less(*best) {
-				*best = r
+			if best.rule == nil || r.less(best.rule) {
+				*best = candidate{r, how == fitBlind}
 			}
 		}
 	}
-	win := bestManaged
+	win := managed
 	switch {
-	case bestManaged == nil:
-		win = bestLocal
-	case bestLocal != nil && bestLocal.ref.Rule.Action.strictness() > bestManaged.ref.Rule.Action.strictness():
-		win = bestLocal
+	case managed.rule == nil:
+		win = local
+	case local.rule != nil && local.verdict().strictness() > managed.verdict().strictness():
+		win = local
 	}
-	if win != nil {
+	if win.rule != nil {
 		d.Matched = true
-		d.Verdict = win.ref.Rule.Action
-		d.Origin = win.ref.Origin
-		d.Number = win.ref.Number
-		d.Rule = win.ref.Rule
+		d.Verdict = win.verdict()
+		d.Origin = win.rule.ref.Origin
+		d.Number = win.rule.ref.Number
+		d.Rule = win.rule.ref.Rule
+		d.Unknown = win.blind
 	}
 	return d
+}
+
+// candidate is the rule that wins within one tier so far.
+type candidate struct {
+	rule  *compiled
+	blind bool // it matched only because a fact of a program was not known
+}
+
+// verdict is the action of the rule, or deny when the rule matched only
+// because a fact was not known. Such a rule outranks the rules the true
+// program would match only by its precedence, not by what the program is, so
+// its own action could be looser than theirs (an ask that names another
+// program, over a deny for any program). Deny is never looser.
+func (c candidate) verdict() Action {
+	if c.blind {
+		return ActionDeny
+	}
+	return c.rule.ref.Rule.Action
 }
 
 // ended reports whether the rule's life is over, or cannot be shown to be
@@ -384,116 +407,188 @@ func (r *compiled) ended(q *Query) bool {
 	return false
 }
 
-func (r *compiled) matches(c *Connection, f *facts) bool {
+// fit is how a rule matches a connection.
+type fit uint8
+
+const (
+	fitNo fit = iota
+	// fitBlind: the rule matches only because a fact it reads is not known.
+	fitBlind
+	// fitYes: the rule matches by what is known.
+	fitYes
+)
+
+// fitOf turns a comparison of known facts into a fit.
+func fitOf(ok bool) fit {
+	if ok {
+		return fitYes
+	}
+	return fitNo
+}
+
+// both is the fit of a rule that needs a and b.
+func both(a, b fit) fit { return min(a, b) }
+
+// either is the fit of a rule that needs a or b.
+func either(a, b fit) fit { return max(a, b) }
+
+// notKnown is the fit of a rule with action a when a fact it reads is not
+// known. A rule that holds back (deny, ask) matches whatever the fact is: a
+// program must not escape a deny because the platform could not name it, or
+// by starting itself through a long chain of shells. A rule that lets a
+// connection pass, or only marks it, does not match what it cannot see.
+func notKnown(a Action) fit {
+	if holdsBack(a) {
+		return fitBlind
+	}
+	return fitNo
+}
+
+// holdsBack reports whether the action stops or asks about a connection.
+func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
+
+func (r *compiled) matches(c *Connection, f *facts) fit {
 	rule := &r.ref.Rule
 	if rule.Direction != DirectionAny && rule.Direction != c.Direction {
-		return false
+		return fitNo
 	}
 	switch rule.Owner {
 	case OwnerMe:
 		if c.Account != AccountMe {
-			return false
+			return fitNo
 		}
 	case OwnerSystem:
 		if c.Account != AccountSystem {
-			return false
+			return fitNo
 		}
 	}
 	if !rule.Protocol.matches(c.Protocol) {
-		return false
+		return fitNo
 	}
 	if !rule.Port.IsAny() && !rule.Port.Contains(c.Port) {
-		return false
+		return fitNo
 	}
-	return r.programMatches(c, f) && r.destMatches(c, f)
+	if how := r.programMatches(c, f); how != fitNo && r.destMatches(c, f) {
+		return how
+	}
+	return fitNo
 }
 
-func (r *compiled) programMatches(c *Connection, f *facts) bool {
+func (r *compiled) programMatches(c *Connection, f *facts) fit {
 	rule := &r.ref.Rule
 	switch {
 	case rule.Via != "":
-		if !sameProgram(rule.Via, &c.Program) {
-			return false
+		tool := sameProgram(rule.Via, &c.Program, rule.Action)
+		if tool == fitNo {
+			return fitNo
 		}
+		via := fitNo
 		for i := range f.parents {
-			if r.namedOrGrouped(&f.parents[i]) {
-				return true
-			}
+			via = either(via, r.namedOrGrouped(&f.parents[i]))
 		}
-		return f.cut && holdsBack(rule.Action)
+		if f.cut {
+			via = either(via, notKnown(rule.Action))
+		}
+		return both(tool, via)
 	case !r.anyProgram:
-		if r.namedAndPinned(&c.Program) {
-			return true
-		}
+		got := r.namedAndPinned(&c.Program)
 		if rule.Children {
 			for i := range f.parents {
-				if r.namedAndPinned(&f.parents[i]) {
-					return true
-				}
+				got = either(got, r.namedAndPinned(&f.parents[i]))
 			}
-			return f.cut && holdsBack(rule.Action)
+			if f.cut {
+				got = either(got, notKnown(rule.Action))
+			}
 		}
-		return false
+		return got
 	case rule.Group != "":
-		return hasGroup(&c.Program, rule.Group)
+		return hasGroup(&c.Program, rule.Group, rule.Action)
 	case rule.Signed:
-		return c.Program.Signed
+		switch c.Program.Signature {
+		case SignatureValid:
+			return fitYes
+		case SignatureNone:
+			return fitNo
+		}
+		// SignatureUnknown, or a value past the known states.
+		return notKnown(rule.Action)
 	}
-	return true
+	return fitYes
 }
-
-// holdsBack reports whether the action stops or asks about a connection. When
-// the chain of parents is too long to read, a rule that holds back matches
-// whatever the unread parents are: a program must not escape a deny by
-// starting itself through a long chain of shells. A rule that lets a
-// connection pass does not match what it cannot see.
-func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
 
 // namedOrGrouped is the program side of a via rule: the program or the group
 // of the rule, read against one program of the parent chain.
-func (r *compiled) namedOrGrouped(p *Program) bool {
+func (r *compiled) namedOrGrouped(p *Program) fit {
 	if !r.anyProgram {
-		return sameProgram(r.ref.Rule.Program, p)
+		return sameProgram(r.ref.Rule.Program, p, r.ref.Rule.Action)
 	}
-	return hasGroup(p, r.ref.Rule.Group)
+	return hasGroup(p, r.ref.Rule.Group, r.ref.Rule.Action)
 }
 
-func (r *compiled) namedAndPinned(p *Program) bool {
-	if !sameProgram(r.ref.Rule.Program, p) {
-		return false
+// namedAndPinned reads the program of a rule and its identity pin against a
+// program. A pin to a signer or a hash that the program's facts cannot show
+// is read like an unknown program: a rule that holds back matches by the
+// program alone.
+func (r *compiled) namedAndPinned(p *Program) fit {
+	a := r.ref.Rule.Action
+	named := sameProgram(r.ref.Rule.Program, p, a)
+	if named == fitNo {
+		return fitNo
 	}
+	pin := fitYes
 	switch r.idKind {
 	case 's':
-		return p.Signed && p.Signer == r.idValue
+		switch {
+		case p.Signature == SignatureNone:
+			pin = fitNo
+		case p.Signature != SignatureValid || p.Signer == "":
+			// SignatureUnknown, a value past the known states, or no signer.
+			pin = notKnown(a)
+		default:
+			pin = fitOf(p.Signer == r.idValue)
+		}
 	case 'h':
-		return p.Hash != "" && strings.EqualFold(p.Hash, r.idValue)
-	}
-	return true
-}
-
-func hasGroup(p *Program, group string) bool {
-	for _, g := range p.Groups {
-		if g == group {
-			return true
+		if p.Hash == "" {
+			pin = notKnown(a)
+		} else {
+			pin = fitOf(strings.EqualFold(p.Hash, r.idValue))
 		}
 	}
-	return false
+	return both(named, pin)
+}
+
+// hasGroup reports whether a program is in a group. A program with neither a
+// path nor an identifier is not known at all, so neither are its groups.
+func hasGroup(p *Program, group string, a Action) fit {
+	if p.Path == "" && p.ID == "" {
+		return notKnown(a)
+	}
+	return fitOf(slices.Contains(p.Groups, group))
 }
 
 // sameProgram compares the program of a rule with a program: a path, or an
 // identifier. A Windows path is compared without regard to case or to the
-// kind of slash.
-func sameProgram(rule string, p *Program) bool {
+// kind of slash. When the program lacks the field the rule names (the path
+// for a path, the identifier for an identifier), a rule with action a that
+// holds back matches as if the program were the one it names. A program known
+// to have no identifier matches no rule by identifier.
+func sameProgram(rule string, p *Program, a Action) fit {
 	if strings.ContainsAny(rule, `/\`) {
 		if p.Path == "" {
-			return false
+			return notKnown(a)
 		}
 		if isWindowsPath(rule) {
-			return strings.EqualFold(windowsSlashes(rule), windowsSlashes(p.Path))
+			return fitOf(strings.EqualFold(windowsSlashes(rule), windowsSlashes(p.Path)))
 		}
-		return rule == p.Path
+		return fitOf(rule == p.Path)
 	}
-	return p.ID != "" && rule == p.ID
+	if p.ID == "" {
+		if p.NoID {
+			return fitNo
+		}
+		return notKnown(a)
+	}
+	return fitOf(rule == p.ID)
 }
 
 func isWindowsPath(s string) bool {

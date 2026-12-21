@@ -384,6 +384,95 @@ func TestTiers(t *testing.T) {
 	}
 }
 
+// A program that is not known gets, across the two tiers, a verdict at least as
+// strict as the true program x would: a managed deny stays final, a local deny
+// still tightens a managed allow, and a local allow still cannot loosen a
+// managed ask, which decides as deny when it matched only because the program
+// is not known. The precedence itself does not change: a rule that outranks
+// the deny for x outranks it for an unknown program too.
+func TestTiersWithAnUnknownProgram(t *testing.T) {
+	sets := func(managed, local string) []Set {
+		m, err := ParseAs([]byte(ruleDoc(managed)), OriginManaged)
+		if err != nil {
+			t.Fatalf("ParseAs: %v", err)
+		}
+		l, err := Parse([]byte(ruleDoc(local)))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		return []Set{m, l}
+	}
+	x := Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}
+	cases := []struct {
+		name        string
+		sets        []Set
+		wantVerdict Action // for x
+		wantUnknown Action // for a program that is not known
+		wantOrigin  Origin
+	}{
+		{"a local deny of x tightens a managed allow", sets("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\naction = \"deny\""), ActionDeny, ActionDeny, OriginLocal},
+		{"a managed deny of x is final over a local allow", sets("program = \"/usr/bin/x\"\naction = \"deny\"", "program = \"*\"\naction = \"allow\"\npriority = true"), ActionDeny, ActionDeny, OriginManaged},
+		{"a local allow cannot loosen a managed ask of x", sets("program = \"x\"\naction = \"ask\"", "host = \"h.example\"\nmatch = \"exact\"\naction = \"allow\"\npriority = true"), ActionAsk, ActionDeny, OriginManaged},
+		{"a narrower allow still outranks a deny of x", []Set{mustParse(t, rulesFile("program = \"/usr/bin/x\"\naction = \"deny\"", "host = \"h.example\"\nmatch = \"exact\"\naction = \"allow\""))}, ActionAllow, ActionAllow, OriginLocal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := NewMatcher(tc.sets...)
+			if err != nil {
+				t.Fatalf("NewMatcher: %v", err)
+			}
+			for _, p := range []Program{x, {}} {
+				want := tc.wantVerdict
+				if p.Path == "" {
+					want = tc.wantUnknown
+				}
+				c := baseConn()
+				c.Program, c.Host = p, "h.example"
+				d := m.Match(Query{}, c)
+				if !d.Matched || d.Verdict != want || d.Origin != tc.wantOrigin {
+					t.Fatalf("program %+v: decision = %+v, want %v from %v", p, d, want, tc.wantOrigin)
+				}
+			}
+		})
+	}
+}
+
+// A local ask that matched only because the program is not known decides as
+// deny, so it tightens a managed ask like any local deny would.
+func TestTiersALocalAskOfAnUnknownProgramIsADeny(t *testing.T) {
+	managed, err := ParseAs([]byte(ruleDoc("host = \"h.example\"\naction = \"ask\"")), OriginManaged)
+	if err != nil {
+		t.Fatalf("ParseAs: %v", err)
+	}
+	m, err := NewMatcher(managed, mustParse(t, ruleDoc("program = \"/usr/bin/x\"\naction = \"ask\"")))
+	if err != nil {
+		t.Fatalf("NewMatcher: %v", err)
+	}
+	for _, tc := range []struct {
+		program Program
+		verdict Action
+		origin  Origin
+	}{
+		{Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}, ActionAsk, OriginManaged},
+		{Program{}, ActionDeny, OriginLocal},
+	} {
+		c := baseConn()
+		c.Program, c.Host = tc.program, "h.example"
+		if d := m.Match(Query{}, c); !d.Matched || d.Verdict != tc.verdict || d.Origin != tc.origin {
+			t.Fatalf("program %+v: decision = %+v, want %v from %v", tc.program, d, tc.verdict, tc.origin)
+		}
+	}
+}
+
+func mustParse(t *testing.T, src string) Set {
+	t.Helper()
+	s, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return s
+}
+
 func TestTiersOrderedListsManagedFirst(t *testing.T) {
 	managed, _ := ParseAs([]byte(rulesFile("action = \"ask\"", "host = \"example.com\"\naction = \"allow\"")), OriginManaged)
 	local, _ := Parse([]byte(rulesFile("ip = \"192.0.2.1\"\naction = \"deny\"")))

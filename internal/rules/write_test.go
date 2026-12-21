@@ -374,10 +374,14 @@ func FuzzMatch(f *testing.F) {
 	f.Add("\x00\xff", "", "\x00", "\xff", "\x00", uint16(1), uint8(0), uint8(2), uint8(2), true, "p")
 	f.Fuzz(func(t *testing.T, host, ip, path, id, signer string, port uint16, proto, dir, account uint8, dns bool, profile string) {
 		addr, _ := netip.ParseAddr(ip)
+		sig := SignatureUnknown
+		if signer != "" {
+			sig = SignatureValid
+		}
 		c := Connection{
 			Direction: Direction(dir), Account: Account(account), Host: host, IP: addr, Port: port, Protocol: proto, DNS: dns,
-			Program: Program{Path: path, ID: id, Signer: signer, Signed: signer != "", Hash: id},
-			Parents: []Program{{Path: id, ID: path, Signer: signer, Signed: true}},
+			Program: Program{Path: path, ID: id, Signer: signer, Signature: sig, Hash: id},
+			Parents: []Program{{Path: id, ID: path, Signer: signer, Signature: SignatureValid}},
 		}
 		d := m.Match(Query{Profile: profile}, c)
 		if d.Matched {

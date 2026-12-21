@@ -298,15 +298,33 @@ type Set struct {
 	Rules []Rule
 }
 
+// Signature is what the platform layer knows of the code signature of a
+// program. The zero value is unknown, and so is any value past
+// SignatureValid.
+type Signature uint8
+
+// The states of a signature.
+const (
+	SignatureUnknown Signature = iota
+	// SignatureNone: the program has no valid signature.
+	SignatureNone
+	// SignatureValid: the signature is valid, and Signer names who signed.
+	SignatureValid
+)
+
 // Program is what the platform layer knows about a program that takes part in
-// a connection.
+// a connection. An empty field is a fact the platform does not know, and so
+// is a Signature other than SignatureNone and SignatureValid.
 type Program struct {
-	Path   string
-	ID     string
-	Hash   string // sha256, hex
-	Signer string
-	Signed bool
-	Groups []string
+	Path string
+	ID   string
+	// NoID tells that the program is known to have no identifier. When it
+	// is false, an empty ID is not known. It is read only when ID is empty.
+	NoID      bool
+	Hash      string // sha256, hex
+	Signer    string
+	Signature Signature
+	Groups    []string
 }
 
 // Connection is one connection, as the platform layer describes it.
@@ -316,7 +334,10 @@ type Connection struct {
 	// the nearest first. Only the first 64 count.
 	Program Program
 	Parents []Program
-	Account Account
+	// ParentsKnown tells that Parents is the whole chain. When it is false,
+	// programs the platform does not know may have started this one.
+	ParentsKnown bool
+	Account      Account
 	// Host is the name seen for the remote end, "" when it is not known.
 	Host string
 	// IP is the remote address. Port is the port of the server side: the remote
@@ -371,6 +392,11 @@ type Decision struct {
 	Origin Origin
 	Number int
 	Rule   Rule
+	// Unknown tells that the rule that decided matched only because a fact of
+	// the program or of its parents was not known. The verdict is then deny,
+	// whatever the action of the rule, and the rule may name a program other
+	// than the one that connected.
+	Unknown bool
 	// Hide and Notify tell that a rule with that action matched.
 	Hide   bool
 	Notify bool
