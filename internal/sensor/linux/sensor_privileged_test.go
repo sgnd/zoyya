@@ -684,6 +684,11 @@ const publicBinEnv = "ZOYYA_SENSOR_TEST_PUBLIC_BIN"
 // so a client that runs as another account can run it: go test builds the
 // binary in a folder of its own account only. It returns the folder and the
 // copy.
+//
+// The folder is a tmpfs the test mounts. In the VM of the kernel matrix
+// the temporary folder is on an overlayfs whose layers are on different
+// file systems, where stat and the kernel's record of an executable name
+// different devices and inodes, so a program there is never proven.
 func publicCopy(t *testing.T) (dir, bin string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "zoyya-public-")
@@ -691,9 +696,14 @@ func publicCopy(t *testing.T) (dir, bin string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
+	if err := unix.Mount("tmpfs", dir, "tmpfs", 0, "mode=0755"); err != nil {
+		t.Fatalf("mounting a tmpfs on %s: %v", dir, err)
 	}
+	t.Cleanup(func() { // runs before the folder is removed
+		if err := unix.Unmount(dir, unix.MNT_DETACH); err != nil {
+			t.Errorf("unmounting %s: %v", dir, err)
+		}
+	})
 	self, err := os.Open("/proc/self/exe")
 	if err != nil {
 		t.Fatal(err)
