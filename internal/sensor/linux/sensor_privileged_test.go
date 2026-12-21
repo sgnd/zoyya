@@ -11,12 +11,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,6 +46,9 @@ func TestMain(m *testing.M) {
 type clientResult struct {
 	PID              int
 	TCP4, TCP6, UDP4 int // the ports it connected to
+	// The start, in clock ticks, of the process and of the thread that
+	// connected (mode thread only).
+	LeaderTicks, ThreadTicks uint64
 }
 
 // asClient is the environment of this process with the helper mode set to
@@ -63,6 +68,8 @@ func helper(mode string) error {
 	switch mode {
 	case "connect":
 		return connectClient()
+	case "thread":
+		return connectFromALaterThread()
 	case "mntns":
 		// Show the test binary at /usr/bin/true in a mount namespace of its
 		// own, and run it from there.
@@ -89,21 +96,8 @@ func helper(mode string) error {
 // connects over TCP on IPv4 and IPv6 and over UDP on IPv4. It fails when
 // any connect fails.
 func connectClient() error {
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
+	if err := loopbackUp(); err != nil {
 		return err
-	}
-	ifr, err := unix.NewIfreq("lo")
-	if err == nil {
-		err = unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr)
-	}
-	if err == nil {
-		ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
-		err = unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
-	}
-	_ = unix.Close(fd)
-	if err != nil {
-		return fmt.Errorf("bringing up lo: %w", err)
 	}
 	res := clientResult{PID: os.Getpid()}
 	for _, c := range []struct {
@@ -137,6 +131,87 @@ func connectClient() error {
 	_ = conn.Close()
 	res.UDP4 = pc.LocalAddr().(*net.UDPAddr).Port
 	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// loopbackUp brings up the loopback of the client's new network namespace.
+func loopbackUp() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err == nil {
+		err = unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr)
+	}
+	if err == nil {
+		ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+		err = unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+	}
+	if err != nil {
+		return fmt.Errorf("bringing up lo: %w", err)
+	}
+	return nil
+}
+
+func ticksOf(stat string) (uint64, error) {
+	b, err := os.ReadFile(stat)
+	if err != nil {
+		return 0, err
+	}
+	return sensor.ParseStartTicks(b)
+}
+
+// connectFromALaterThread waits, then pins goroutines to threads of their
+// own until one runs on a thread started at a later clock tick than the
+// process, and connects over TCP on IPv4 from that thread. Each pinned
+// goroutine keeps its thread until the end, so the runtime must start new
+// ones.
+func connectFromALaterThread() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	leader, err := ticksOf("/proc/self/stat")
+	if err != nil {
+		return err
+	}
+	time.Sleep(200 * time.Millisecond)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	type outcome struct {
+		thread uint64
+		err    error
+	}
+	done := make(chan outcome)
+	release := make(chan struct{})
+	defer close(release)
+	for range 64 {
+		go func() {
+			runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+			o := outcome{}
+			o.thread, o.err = ticksOf(fmt.Sprintf("/proc/self/task/%d/stat", unix.Gettid()))
+			if o.err == nil && o.thread != leader {
+				var conn net.Conn
+				if conn, o.err = net.Dial("tcp4", ln.Addr().String()); o.err == nil {
+					_ = conn.Close()
+				}
+			}
+			done <- o
+			<-release
+		}()
+		o := <-done
+		if o.err != nil {
+			return fmt.Errorf("connect from a later thread: %w", o.err)
+		}
+		if o.thread != leader {
+			res := clientResult{PID: os.Getpid(), TCP4: ln.Addr().(*net.TCPAddr).Port, LeaderTicks: leader, ThreadTicks: o.thread}
+			return json.NewEncoder(os.Stdout).Encode(res)
+		}
+	}
+	return errors.New("no thread started later than the process")
 }
 
 // runFromOverlay copies the test binary into the lower layer of an
@@ -337,6 +412,33 @@ func TestTheSensorSeesEachConnectAndAllowsIt(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Errorf("no event for %v", want)
+	}
+}
+
+// A program that connects from a thread started after the process is
+// still proven: the kernel records the start of the process (the thread
+// group's leader), which /proc/<pid>/stat prints, not that of the thread.
+func TestAConnectFromALaterThreadIsProven(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	res := client(t, cg, "thread", 0)
+	if res.ThreadTicks == res.LeaderTicks {
+		t.Fatalf("the client's thread started at tick %d, as the process did", res.ThreadTicks)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := eventsOf(t, sink, res.PID, 1)[0]
+	if ev.Port != uint16(res.TCP4) || ev.Protocol != 6 {
+		t.Errorf("event %+v, want TCP to port %d", ev, res.TCP4)
+	}
+	if ticks := ev.Process.Start / 10_000_000; ticks != res.LeaderTicks {
+		t.Errorf("the recorded start is tick %d, the process started at %d (the thread at %d)",
+			ticks, res.LeaderTicks, res.ThreadTicks)
+	}
+	if ev.Program.Why != sensor.WhyProven || ev.Program.Path != self {
+		t.Errorf("program %+v, want the proven path %s", ev.Program, self)
 	}
 }
 

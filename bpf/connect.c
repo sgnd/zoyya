@@ -54,6 +54,7 @@ struct mm_struct {
 struct task_struct {
 	__u64 start_boottime;
 	struct mm_struct *mm;
+	struct task_struct *group_leader;
 } __attribute__((preserve_access_index));
 
 // The helpers used, by their number in the kernel's list.
@@ -109,6 +110,7 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx)
 	__u64 id = bpf_get_current_pid_tgid();
 	__u64 ug = bpf_get_current_uid_gid();
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct task_struct *leader = 0;
 	struct mm_struct *mm = 0;
 	struct file *exe = 0;
 	struct inode *ino = 0;
@@ -121,7 +123,10 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx)
 	ev->cgroup_id = bpf_get_current_cgroup_id();
 	ev->cookie = bpf_get_socket_cookie(ctx);
 	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
-	read(ev->start_boottime, task->start_boottime);
+	// The start of the process, its thread group's leader, as
+	// /proc/<pid>/stat prints it; a thread has a start of its own.
+	read(leader, task->group_leader);
+	read(ev->start_boottime, leader->start_boottime);
 	read(mm, task->mm);
 	read(exe, mm->exe_file);
 	read(ino, exe->f_inode);
