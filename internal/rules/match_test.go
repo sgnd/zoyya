@@ -1,7 +1,9 @@
 package rules
 
 import (
+	"math/rand"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -453,6 +455,13 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			unknown: func(c *Connection) { c.Program = Program{} },
 		},
 		{
+			name:    "signed, a signature state out of range",
+			rule:    `signed = true`,
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Signature = SignatureNone },
+			unknown: func(c *Connection) { c.Program.Signature = SignatureValid + 1 },
+		},
+		{
 			name:    "signer pin",
 			rule:    "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"",
 			match:   func(c *Connection) {},
@@ -472,6 +481,13 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			match:   func(c *Connection) {},
 			other:   func(c *Connection) { c.Program.Path, c.Program.Signature = "/usr/bin/wget", SignatureUnknown },
 			unknown: func(c *Connection) { c.Program.Path, c.Program.Signature = "", SignatureUnknown },
+		},
+		{
+			name:    "signer pin, a signature state out of range",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Signer = "Other" },
+			unknown: func(c *Connection) { c.Program.Signature = SignatureValid + 1 },
 		},
 		{
 			name:    "hash pin",
@@ -560,6 +576,11 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 					if got := d.Matched || d.Hide || d.Notify; got != s.want[action] {
 						t.Fatalf("matched = %v, want %v (%+v)", got, s.want[action], d)
 					}
+					// A rule that matched only because the fact is not known
+					// decides as deny, and the decision says so.
+					if blind := s.name == "unknown"; d.Matched && (d.Unknown != blind || blind && d.Verdict != ActionDeny) {
+						t.Fatalf("decision = %+v, want a deny marked unknown: %v", d, blind)
+					}
 				})
 			}
 		}
@@ -581,33 +602,240 @@ func TestMatchUnknownProgramLeavesAnyProgramRules(t *testing.T) {
 	}
 }
 
-// Two set-ups where a program that cannot be named would get through a deny
-// if an unknown program matched no rule that names one.
+// Set-ups where a program that cannot be named would get a looser verdict
+// than the true program: through no rule at all, or through an ask that names
+// another program and is more specific than the deny. Each runs as the
+// person's own rules and as managed rules.
 func TestMatchUnknownProgramKeepsItsDeny(t *testing.T) {
 	x := Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}
 	other := Program{Path: "/usr/bin/y", ID: "y", Signature: SignatureNone}
+	denyX := "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\"")
+	allowAnyDenyX := "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\"")
+	denyAnyAskY := rulesFile("host = \"h.example\"\naction = \"deny\"", "program = \"/usr/bin/y\"\nhost = \"h.example\"\naction = \"ask\"")
+	askY := "mode = \"silent-deny\"\n" + ruleDoc("program = \"/usr/bin/y\"\naction = \"ask\"")
 	cases := []struct {
 		name    string
 		file    string
 		program Program
 		want    Action // ActionNone: no rule decides and the mode does
 	}{
-		{"silent-allow, deny x: x", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), x, ActionDeny},
-		{"silent-allow, deny x: unknown", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), Program{}, ActionDeny},
-		{"silent-allow, deny x: another program", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), other, ActionNone},
-		{"silent-deny, allow any to h, deny x to h: x", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), x, ActionDeny},
-		{"silent-deny, allow any to h, deny x to h: unknown", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), Program{}, ActionDeny},
-		{"silent-deny, allow any to h, deny x to h: another program", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), other, ActionAllow},
+		{"silent-allow, deny x: x", denyX, x, ActionDeny},
+		{"silent-allow, deny x: unknown", denyX, Program{}, ActionDeny},
+		{"silent-allow, deny x: another program", denyX, other, ActionNone},
+		{"silent-deny, allow any to h, deny x to h: x", allowAnyDenyX, x, ActionDeny},
+		{"silent-deny, allow any to h, deny x to h: unknown", allowAnyDenyX, Program{}, ActionDeny},
+		{"silent-deny, allow any to h, deny x to h: another program", allowAnyDenyX, other, ActionAllow},
+		{"deny any to h, ask y to h: x", denyAnyAskY, x, ActionDeny},
+		{"deny any to h, ask y to h: unknown", denyAnyAskY, Program{}, ActionDeny},
+		{"deny any to h, ask y to h: y", denyAnyAskY, other, ActionAsk},
+		{"silent-deny, ask y: x", askY, x, ActionNone},
+		{"silent-deny, ask y: unknown", askY, Program{}, ActionDeny},
+		{"silent-deny, ask y: y", askY, other, ActionAsk},
+	}
+	for _, origin := range []Origin{OriginLocal, OriginManaged} {
+		for _, tc := range cases {
+			t.Run(origin.String()+"/"+tc.name, func(t *testing.T) {
+				set, err := ParseAs([]byte(tc.file), origin)
+				if err != nil {
+					t.Fatalf("ParseAs: %v", err)
+				}
+				m, err := NewMatcher(set)
+				if err != nil {
+					t.Fatalf("NewMatcher: %v", err)
+				}
+				c := baseConn()
+				c.Program, c.Host = tc.program, "h.example"
+				d := m.Match(Query{}, c)
+				if d.Matched != (tc.want != ActionNone) || d.Verdict != tc.want || (d.Matched && d.Origin != origin) {
+					t.Fatalf("decision = %+v, want verdict %v from %v", d, tc.want, origin)
+				}
+			})
+		}
+	}
+}
+
+// The decision says when the rule that decided matched only because a fact of
+// the program was not known, so a log line or a notice does not name another
+// program as if it had connected.
+func TestMatchDecisionSaysAFactWasNotKnown(t *testing.T) {
+	x := Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}
+	cases := []struct {
+		name        string
+		rule        string
+		program     Program
+		wantVerdict Action
+		wantUnknown bool
+	}{
+		{"deny x: x", "program = \"/usr/bin/x\"\naction = \"deny\"", x, ActionDeny, false},
+		{"deny x: unknown", "program = \"/usr/bin/x\"\naction = \"deny\"", Program{}, ActionDeny, true},
+		{"ask x: x", "program = \"/usr/bin/x\"\naction = \"ask\"", x, ActionAsk, false},
+		{"ask x: unknown", "program = \"/usr/bin/x\"\naction = \"ask\"", Program{}, ActionDeny, true},
+		{"deny any program: unknown", `action = "deny"`, Program{}, ActionDeny, false},
+		{"ask any program: unknown", `action = "ask"`, Program{}, ActionAsk, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := baseConn()
-			c.Program, c.Host = tc.program, "h.example"
-			d := matcherFor(t, tc.file).Match(Query{}, c)
-			if d.Matched != (tc.want != ActionNone) || d.Verdict != tc.want {
-				t.Fatalf("decision = %+v, want verdict %v", d, tc.want)
+			c.Program = tc.program
+			d := matcherFor(t, ruleDoc(tc.rule)).Match(Query{}, c)
+			if !d.Matched || d.Verdict != tc.wantVerdict || d.Unknown != tc.wantUnknown || d.Number != 1 {
+				t.Fatalf("decision = %+v, want rule 1, %v, unknown %v", d, tc.wantVerdict, tc.wantUnknown)
 			}
 		})
+	}
+}
+
+// A small world of programs, so that random rules and connections meet often.
+var (
+	worldPaths   = []string{"/usr/bin/x", "/usr/bin/y", "/bin/sh"}
+	worldIDs     = []string{"x", "y", "sh"}
+	worldSigners = []string{"A", "B"}
+	worldHashes  = []string{strings.Repeat("ab", 32), strings.Repeat("cd", 32)}
+	worldGroups  = []string{GroupSystem, GroupSimulators}
+	worldActions = []Action{ActionAllow, ActionDeny, ActionAsk, ActionHide, ActionNotify}
+)
+
+func pickOf[T any](r *rand.Rand, xs []T) T { return xs[r.Intn(len(xs))] }
+
+// worldRule is a random valid rule that may read any fact of a program.
+func worldRule(r *rand.Rand, origin Origin) Rule {
+	rule := Rule{Action: pickOf(r, worldActions), Origin: origin, Priority: r.Intn(5) == 0}
+	switch r.Intn(6) {
+	case 1:
+		rule.Program = pickOf(r, worldPaths)
+	case 2:
+		rule.Program = pickOf(r, worldIDs)
+	case 3:
+		rule.Group = pickOf(r, worldGroups)
+	case 4:
+		rule.Signed = true
+	case 5:
+		rule.Program = "*"
+	}
+	named := rule.Program != "" && rule.Program != "*"
+	if (named || rule.Group != "") && r.Intn(3) == 0 {
+		rule.Via = pickOf(r, append(slices.Clone(worldPaths), worldIDs...))
+	}
+	if named && rule.Via == "" {
+		rule.Children = r.Intn(3) == 0
+		switch r.Intn(4) {
+		case 0:
+			rule.Identity = "signer:" + pickOf(r, worldSigners)
+		case 1:
+			rule.Identity = "sha256:" + pickOf(r, worldHashes)
+		}
+	}
+	switch r.Intn(3) {
+	case 1:
+		rule.Host = "h.example"
+	case 2:
+		rule.Host = "a.h.example"
+	}
+	return rule
+}
+
+// worldProgram is a program whose every fact is known.
+func worldProgram(r *rand.Rand) Program {
+	i := r.Intn(len(worldPaths))
+	p := Program{Path: worldPaths[i], Hash: pickOf(r, worldHashes), Signature: SignatureNone}
+	if r.Intn(4) != 0 {
+		p.ID = worldIDs[i]
+	}
+	if r.Intn(2) == 0 {
+		p.Signature, p.Signer = SignatureValid, pickOf(r, worldSigners)
+	}
+	for _, g := range worldGroups {
+		if r.Intn(3) == 0 {
+			p.Groups = append(p.Groups, g)
+		}
+	}
+	return p
+}
+
+// blankProgram forgets some facts of a program, or all of them.
+func blankProgram(r *rand.Rand, p *Program) {
+	if r.Intn(4) == 0 {
+		*p = Program{}
+		return
+	}
+	if r.Intn(3) == 0 {
+		p.Path = ""
+	}
+	if r.Intn(3) == 0 {
+		p.ID = ""
+	}
+	if r.Intn(3) == 0 {
+		p.Hash = ""
+	}
+	if r.Intn(3) == 0 {
+		p.Signer = ""
+	}
+	if r.Intn(3) == 0 {
+		p.Signature = SignatureUnknown
+	}
+	if p.Path == "" && p.ID == "" {
+		p.Groups = nil
+	}
+}
+
+// laxer reports whether the verdict for a program some of whose facts are not
+// known (u) is looser than the verdict for the true program (p). Deny is the
+// strictest, then ask, then allow. No rule at all leaves it to the mode, so
+// it is looser than any rule that holds back for the true program.
+func laxer(u, p Decision) bool {
+	switch {
+	case !u.Matched:
+		return p.Matched && p.Verdict != ActionAllow
+	case u.Verdict == ActionAllow:
+		return !p.Matched || p.Verdict != ActionAllow
+	case u.Verdict == ActionAsk:
+		return !p.Matched || p.Verdict == ActionDeny
+	}
+	return false
+}
+
+// For random rules in both tiers and a random program, the verdict when some
+// facts of the program or of its parents are not known is never looser than
+// the verdict for the true program.
+func TestMatchUnknownProgramNeverLooser(t *testing.T) {
+	r := rand.New(rand.NewSource(20261221))
+	for i := 0; i < 4000; i++ {
+		var sets []Set
+		for _, origin := range []Origin{OriginManaged, OriginLocal} {
+			var s Set
+			for j, n := 0, r.Intn(5); j < n; j++ {
+				s.Rules = append(s.Rules, worldRule(r, origin))
+			}
+			sets = append(sets, s)
+		}
+		m, err := NewMatcher(sets...)
+		if err != nil {
+			t.Fatalf("NewMatcher (iteration %d): %v\n%+v", i, err, sets)
+		}
+		known := baseConn()
+		known.Host, known.Program, known.Parents = "a.h.example", worldProgram(r), nil
+		for j, n := 0, r.Intn(4); j < n; j++ {
+			known.Parents = append(known.Parents, worldProgram(r))
+		}
+		want := m.Match(Query{}, known)
+		for k := 0; k < 4; k++ {
+			unknown := known
+			unknown.Parents = slices.Clone(known.Parents)
+			blankProgram(r, &unknown.Program)
+			for j := range unknown.Parents {
+				if r.Intn(3) == 0 {
+					blankProgram(r, &unknown.Parents[j])
+				}
+			}
+			if r.Intn(3) == 0 {
+				unknown.ParentsKnown = false
+				unknown.Parents = unknown.Parents[:r.Intn(len(unknown.Parents)+1)]
+			}
+			if got := m.Match(Query{}, unknown); laxer(got, want) {
+				t.Fatalf("iteration %d: looser verdict when facts are not known\nunknown: %+v\n  gets %+v\nknown: %+v\n  gets %+v\nrules: %+v",
+					i, unknown, got, known, want, sets)
+			}
+		}
 	}
 }
 

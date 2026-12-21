@@ -96,16 +96,19 @@
 //
 // The platform says what it knows of the program of a connection and of the
 // programs that started it. A fact it leaves empty is not known: the path,
-// the identifier, the hash, the signer, a Signature of SignatureUnknown, the
-// groups of a program with neither a path nor an identifier, and the parents
-// beyond those given when Connection.ParentsKnown is false or beyond the
-// first 64. A rule that names a program (program, group, via, children,
-// identity, signed) and denies or asks matches whatever such a fact is; one
-// that allows does not match. So a program cannot escape a deny or an ask
-// because the platform could not name it. Rules for any program read no fact
-// of the program and are not changed by it. The cost: a rule that denies one
-// named program, with nothing else to limit it, also denies every connection
-// whose program is not known.
+// the identifier, the hash, the signer, a Signature other than SignatureNone
+// and SignatureValid, the groups of a program with neither a path nor an
+// identifier, and the parents beyond those given when Connection.ParentsKnown
+// is false or beyond the first 64. A rule that reads such a fact (program,
+// group, via, children, identity, signed) and denies or asks matches whatever
+// the fact is; one that allows does not match. A rule that wins only that way
+// decides as deny, whatever its action, and Decision.Unknown says so: an ask
+// that names another program must not take the place of a deny the true
+// program would meet. So a program cannot escape a deny because the platform
+// could not name it. Rules with no program, group or signed read no fact of
+// the program and are not changed by it. The cost: a rule that denies or asks
+// about one named program, with nothing else to limit it, denies every
+// connection whose program is not known.
 //
 // # Tiers
 //

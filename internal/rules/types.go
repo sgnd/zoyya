@@ -299,7 +299,8 @@ type Set struct {
 }
 
 // Signature is what the platform layer knows of the code signature of a
-// program. The zero value is unknown.
+// program. The zero value is unknown, and so is any value past
+// SignatureValid.
 type Signature uint8
 
 // The states of a signature.
@@ -313,7 +314,7 @@ const (
 
 // Program is what the platform layer knows about a program that takes part in
 // a connection. An empty field is a fact the platform does not know, and so
-// is the zero Signature.
+// is a Signature other than SignatureNone and SignatureValid.
 type Program struct {
 	Path      string
 	ID        string
@@ -388,6 +389,11 @@ type Decision struct {
 	Origin Origin
 	Number int
 	Rule   Rule
+	// Unknown tells that the rule that decided matched only because a fact of
+	// the program or of its parents was not known. The verdict is then deny,
+	// whatever the action of the rule, and the rule may name a program other
+	// than the one that connected.
+	Unknown bool
 	// Hide and Notify tell that a rule with that action matched.
 	Hide   bool
 	Notify bool
