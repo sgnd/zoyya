@@ -46,8 +46,11 @@ func (s *Server) sensorChecks() []api.Check {
 			checks = append(checks, pass(name, c.Message))
 			continue
 		}
-		checks = append(checks, fail(name, c.Message,
-			"zoyya's sensor needs Linux 5.8 or later with kernel BTF, cgroup v2 and this feature; until it has them, zoyya sees no connection on this system"))
+		fix := c.Fix
+		if fix == "" {
+			fix = "zoyya sees no connection on this system until this is put right"
+		}
+		checks = append(checks, fail(name, c.Message, fix))
 	}
 	return checks
 }

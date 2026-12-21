@@ -38,6 +38,11 @@ var helpers = []struct {
 	{asm.FnRingbufOutput, "bpf_ringbuf_output"},
 }
 
+// kernelFix is the fix of a missing kernel feature. It names the feature
+// floor of the sensor; the message names the feature.
+const kernelFix = "zoyya's sensor needs Linux 5.8 or later with kernel BTF, cgroup v2 and this feature; " +
+	"until it has them, zoyya sees no connection on this system"
+
 // probe checks every feature, in a fixed order, and returns one check per
 // feature and the names of the missing ones.
 func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []string) {
@@ -50,6 +55,7 @@ func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []st
 			c.Message = fmt.Sprintf("the probe for %s failed: %v", name, err)
 		}
 		if !c.OK {
+			c.Fix = kernelFix
 			missing = append(missing, name)
 		}
 		checks = append(checks, c)

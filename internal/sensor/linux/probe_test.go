@@ -74,10 +74,12 @@ func TestProbeNamesWhatIsMissing(t *testing.T) {
 	for _, c := range got {
 		byName[c.Name] = c
 	}
-	if c := byName["helper bpf_get_current_task"]; c.OK || c.Message != "program type cgroup_sock_addr lacks helper bpf_get_current_task" {
+	if c := byName["helper bpf_get_current_task"]; c.OK || c.Message != "program type cgroup_sock_addr lacks helper bpf_get_current_task" ||
+		c.Fix != kernelFix {
 		t.Errorf("%+v", c)
 	}
-	if c := byName["map type ringbuf"]; c.OK || c.Message != "the probe for map type ringbuf failed: operation not permitted" {
+	if c := byName["map type ringbuf"]; c.OK || c.Message != "the probe for map type ringbuf failed: operation not permitted" ||
+		c.Fix != kernelFix {
 		t.Errorf("%+v", c)
 	}
 }

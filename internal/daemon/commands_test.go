@@ -906,7 +906,8 @@ func TestDoctorListsWhatTheSensorFound(t *testing.T) {
 	cfg.Sensor = &sensor.Fake{Found: []sensor.Check{
 		{Name: "cgroup v2", OK: true, Message: "/sys/fs/cgroup is cgroup v2"},
 		{Name: "helper bpf_get_current_task", OK: false,
-			Message: "program type cgroup_sock_addr lacks helper bpf_get_current_task"},
+			Message: "program type cgroup_sock_addr lacks helper bpf_get_current_task",
+			Fix:     "run a kernel that has the helper"},
 	}}
 	h := start(t, cfg, nil)
 	d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
@@ -914,7 +915,8 @@ func TestDoctorListsWhatTheSensorFound(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	c := checkOf(t, d, "sensor: helper bpf_get_current_task")
-	if c.Status != api.CheckFail || !strings.Contains(c.Message, "cgroup_sock_addr lacks helper bpf_get_current_task") || c.Fix == "" {
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "cgroup_sock_addr lacks helper bpf_get_current_task") ||
+		c.Fix != "run a kernel that has the helper" {
 		t.Errorf("%+v", c)
 	}
 	for _, c := range d.Checks {

@@ -70,7 +70,8 @@ func (s *Sensor) addChecks(c ...sensor.Check) {
 
 // failed records why the programs do not run, and returns err.
 func (s *Sensor) failed(err error) error {
-	s.addChecks(sensor.Check{Name: "programs", Message: "the connect programs do not run: " + err.Error()})
+	s.addChecks(sensor.Check{Name: "programs", Message: "the connect programs do not run: " + err.Error(),
+		Fix: "put right the cause named here, then restart zoyyad"})
 	return err
 }
 

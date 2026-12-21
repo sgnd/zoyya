@@ -40,6 +40,7 @@ type Check struct {
 	Name    string
 	OK      bool
 	Message string
+	Fix     string // how to put a failed check right; empty when it passed
 }
 
 // Sensor is the platform's eyes.
