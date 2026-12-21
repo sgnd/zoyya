@@ -21,16 +21,18 @@ func matcherFor(t *testing.T, src string) *Matcher {
 	return m
 }
 
-// baseConn is a connection every test changes one part of.
+// baseConn is a connection every test changes one part of. Every fact of its
+// program is known, and so is the whole chain of parents (none).
 func baseConn() Connection {
 	return Connection{
-		Direction: DirectionOut,
-		Program:   Program{Path: "/usr/bin/curl", ID: "curl", Signed: true, Signer: "Example Corp (ABCDE12345)", Hash: strings.Repeat("ab", 32)},
-		Account:   AccountMe,
-		Host:      "a.example.com",
-		IP:        netip.MustParseAddr("203.0.113.7"),
-		Port:      443,
-		Protocol:  ProtocolTCP,
+		Direction:    DirectionOut,
+		Program:      Program{Path: "/usr/bin/curl", ID: "curl", Signature: SignatureValid, Signer: "Example Corp (ABCDE12345)", Hash: strings.Repeat("ab", 32)},
+		ParentsKnown: true,
+		Account:      AccountMe,
+		Host:         "a.example.com",
+		IP:           netip.MustParseAddr("203.0.113.7"),
+		Port:         443,
+		Protocol:     ProtocolTCP,
 	}
 }
 
@@ -62,7 +64,7 @@ func TestMatchAttributes(t *testing.T) {
 		{"program wildcard", `program = "*"`, nil, true},
 		{"program windows path folds case", `program = 'C:\Tools\Tool.exe'`, func(c *Connection) { c.Program = Program{Path: `c:\tools\tool.EXE`} }, true},
 		{"program windows path slashes", `program = 'C:/Tools/Tool.exe'`, func(c *Connection) { c.Program = Program{Path: `C:\Tools\Tool.exe`} }, true},
-		{"program unknown on the connection", `program = "/usr/bin/curl"`, func(c *Connection) { c.Program = Program{} }, false},
+		{"a deny matches a program that is not known", `program = "/usr/bin/curl"`, func(c *Connection) { c.Program = Program{} }, true},
 
 		// children
 		{"program is a parent without children", `program = "/bin/zsh"`, func(c *Connection) { c.Parents = []Program{{Path: "/bin/zsh"}} }, false},
@@ -82,17 +84,21 @@ func TestMatchAttributes(t *testing.T) {
 		// identity
 		{"identity signer", "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"", nil, true},
 		{"identity signer other", "program = \"/usr/bin/curl\"\nidentity = \"signer:Someone Else\"", nil, false},
-		{"identity signer on an unsigned program", "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"", func(c *Connection) { c.Program.Signed = false }, false},
+		{"identity signer on an unsigned program", "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"", func(c *Connection) { c.Program.Signature = SignatureNone }, false},
 		{"identity hash", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\"", nil, true},
 		{"identity hash ignores case", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("AB", 32) + "\"", nil, true},
 		{"identity hash other", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("cd", 32) + "\"", nil, false},
-		{"identity hash unknown", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\"", func(c *Connection) { c.Program.Hash = "" }, false},
-		{"identity with children checks the parent", "program = \"/bin/zsh\"\nchildren = true\nidentity = \"signer:Shell Corp\"", func(c *Connection) { c.Parents = []Program{{Path: "/bin/zsh", Signed: true, Signer: "Shell Corp"}} }, true},
-		{"identity with children fails on the parent", "program = \"/bin/zsh\"\nchildren = true\nidentity = \"signer:Shell Corp\"", func(c *Connection) { c.Parents = []Program{{Path: "/bin/zsh", Signed: true, Signer: "Other"}} }, false},
+		{"a deny pinned to a hash matches when the hash is not known", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\"", func(c *Connection) { c.Program.Hash = "" }, true},
+		{"identity with children checks the parent", "program = \"/bin/zsh\"\nchildren = true\nidentity = \"signer:Shell Corp\"", func(c *Connection) {
+			c.Parents = []Program{{Path: "/bin/zsh", Signature: SignatureValid, Signer: "Shell Corp"}}
+		}, true},
+		{"identity with children fails on the parent", "program = \"/bin/zsh\"\nchildren = true\nidentity = \"signer:Shell Corp\"", func(c *Connection) {
+			c.Parents = []Program{{Path: "/bin/zsh", Signature: SignatureValid, Signer: "Other"}}
+		}, false},
 
 		// signed any-program rules
 		{"signed", `signed = true`, nil, true},
-		{"signed against an unsigned program", `signed = true`, func(c *Connection) { c.Program.Signed = false }, false},
+		{"signed against an unsigned program", `signed = true`, func(c *Connection) { c.Program.Signature = SignatureNone }, false},
 
 		// groups
 		{"group system", `group = "system"`, func(c *Connection) { c.Program.Groups = []string{GroupSystem} }, true},
@@ -379,7 +385,232 @@ func TestMatchLongParentChainFailsClosed(t *testing.T) {
 	}
 }
 
-// A temporary rule must end without help from the caller. A rule with an end
+// A fact of the program that the platform does not know (its path, its
+// identifier, its hash, its signature, its parents) must never make a rule
+// that names a program less strict than for the true program. Each row names
+// one rule kind and three connections: one whose known facts the rule matches,
+// one whose known facts it does not match, and one where the fact the rule
+// reads is not known. A known match matches every action and a known miss
+// none. An unknown fact matches deny and ask, and never allow; hide and notify
+// do not decide and are left as they are for a chain too long to read.
+func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
+	const curlHash = "sha256:abababababababababababababababababababababababababababababababab"
+	parents := func(known bool, ps ...Program) func(*Connection) {
+		return func(c *Connection) { c.Parents, c.ParentsKnown = ps, known }
+	}
+	cases := []struct {
+		name                  string
+		rule                  string // the body without its action
+		match, other, unknown func(*Connection)
+	}{
+		{
+			name:    "path",
+			rule:    `program = "/opt/x"`,
+			match:   func(c *Connection) { c.Program.Path = "/opt/x" },
+			other:   func(c *Connection) {},
+			unknown: func(c *Connection) { c.Program.Path = "" },
+		},
+		{
+			name:    "path, program unknown as a whole",
+			rule:    `program = "/opt/x"`,
+			match:   func(c *Connection) { c.Program = Program{Path: "/opt/x"} },
+			other:   func(c *Connection) { c.Program = Program{Path: "/opt/y"} },
+			unknown: func(c *Connection) { c.Program = Program{} },
+		},
+		{
+			name:    "windows path",
+			rule:    `program = 'C:\Tools\x.exe'`,
+			match:   func(c *Connection) { c.Program.Path = `c:\tools\X.EXE` },
+			other:   func(c *Connection) { c.Program.Path = `C:\Tools\y.exe` },
+			unknown: func(c *Connection) { c.Program.Path = "" },
+		},
+		{
+			name:    "identifier",
+			rule:    `program = "x"`,
+			match:   func(c *Connection) { c.Program.ID = "x" },
+			other:   func(c *Connection) {},
+			unknown: func(c *Connection) { c.Program.ID = "" },
+		},
+		{
+			name:    "group",
+			rule:    `group = "system"`,
+			match:   func(c *Connection) { c.Program.Groups = []string{GroupSystem} },
+			other:   func(c *Connection) {},
+			unknown: func(c *Connection) { c.Program = Program{} },
+		},
+		{
+			name:    "signed",
+			rule:    `signed = true`,
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Signature = SignatureNone },
+			unknown: func(c *Connection) { c.Program.Signature = SignatureUnknown },
+		},
+		{
+			name:    "signed, program unknown as a whole",
+			rule:    `signed = true`,
+			match:   func(c *Connection) { c.Program = Program{Path: "/opt/x", Signature: SignatureValid} },
+			other:   func(c *Connection) { c.Program = Program{Path: "/opt/x", Signature: SignatureNone} },
+			unknown: func(c *Connection) { c.Program = Program{} },
+		},
+		{
+			name:    "signer pin",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Signer = "Other" },
+			unknown: func(c *Connection) { c.Program.Signature = SignatureUnknown },
+		},
+		{
+			name:    "signer pin, unsigned is known",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Signature, c.Program.Signer = SignatureNone, "" },
+			unknown: func(c *Connection) { c.Program.Signer = "" },
+		},
+		{
+			name:    "signer pin, another path",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Path, c.Program.Signature = "/usr/bin/wget", SignatureUnknown },
+			unknown: func(c *Connection) { c.Program.Path, c.Program.Signature = "", SignatureUnknown },
+		},
+		{
+			name:    "hash pin",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"" + curlHash + "\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Hash = strings.Repeat("cd", 32) },
+			unknown: func(c *Connection) { c.Program.Hash = "" },
+		},
+		{
+			name:    "hash pin, another path",
+			rule:    "program = \"/usr/bin/curl\"\nidentity = \"" + curlHash + "\"",
+			match:   func(c *Connection) {},
+			other:   func(c *Connection) { c.Program.Path, c.Program.Hash = "/usr/bin/wget", "" },
+			unknown: func(c *Connection) { c.Program.Path, c.Program.Hash = "", "" },
+		},
+		{
+			name:    "children, parents not known",
+			rule:    "program = \"/opt/x\"\nchildren = true",
+			match:   parents(true, Program{Path: "/bin/sh"}, Program{Path: "/opt/x"}),
+			other:   parents(true, Program{Path: "/bin/sh"}),
+			unknown: parents(false, Program{Path: "/bin/sh"}),
+		},
+		{
+			name:    "children, a parent not known",
+			rule:    "program = \"/opt/x\"\nchildren = true",
+			match:   parents(true, Program{Path: "/opt/x"}),
+			other:   parents(true, Program{Path: "/bin/sh"}),
+			unknown: parents(true, Program{Path: "/bin/sh"}, Program{}),
+		},
+		{
+			name:    "children, hash of a parent not known",
+			rule:    "program = \"/opt/x\"\nchildren = true\nidentity = \"" + curlHash + "\"",
+			match:   parents(true, Program{Path: "/opt/x", Hash: strings.Repeat("ab", 32)}),
+			other:   parents(true, Program{Path: "/opt/x", Hash: strings.Repeat("cd", 32)}),
+			unknown: parents(true, Program{Path: "/opt/x"}),
+		},
+		{
+			name:    "via, parents not known",
+			rule:    "program = \"/opt/x\"\nvia = \"/usr/bin/curl\"",
+			match:   parents(true, Program{Path: "/opt/x"}),
+			other:   parents(true, Program{Path: "/bin/sh"}),
+			unknown: parents(false),
+		},
+		{
+			name:    "via, a parent not known",
+			rule:    "program = \"x\"\nvia = \"/usr/bin/curl\"",
+			match:   parents(true, Program{ID: "x"}),
+			other:   parents(true, Program{ID: "sh"}),
+			unknown: parents(true, Program{Path: "/bin/sh"}),
+		},
+		{
+			name: "via, the tool not known",
+			rule: "program = \"/opt/x\"\nvia = \"/usr/bin/wget\"",
+			match: func(c *Connection) {
+				c.Program.Path, c.Parents = "/usr/bin/wget", []Program{{Path: "/opt/x"}}
+			},
+			other: func(c *Connection) { c.Parents = []Program{{Path: "/opt/x"}} },
+			unknown: func(c *Connection) {
+				c.Program.Path, c.Parents = "", []Program{{Path: "/opt/x"}}
+			},
+		},
+		{
+			name:    "via a group, a parent not known",
+			rule:    "group = \"system\"\nvia = \"/usr/bin/curl\"",
+			match:   parents(true, Program{Path: "/bin/zsh", Groups: []string{GroupSystem}}),
+			other:   parents(true, Program{Path: "/bin/zsh"}),
+			unknown: parents(true, Program{}),
+		},
+	}
+	type state struct {
+		name   string
+		change func(*Connection)
+		want   map[string]bool
+	}
+	all := map[string]bool{"allow": true, "deny": true, "ask": true, "hide": true, "notify": true}
+	none := map[string]bool{}
+	holdBack := map[string]bool{"deny": true, "ask": true}
+	for _, tc := range cases {
+		for _, s := range []state{{"known match", tc.match, all}, {"known miss", tc.other, none}, {"unknown", tc.unknown, holdBack}} {
+			for _, action := range []string{"allow", "deny", "ask", "hide", "notify"} {
+				t.Run(tc.name+"/"+s.name+"/"+action, func(t *testing.T) {
+					m := matcherFor(t, ruleDoc(tc.rule+"\naction = \""+action+"\""))
+					c := baseConn()
+					s.change(&c)
+					d := m.Match(Query{}, c)
+					if got := d.Matched || d.Hide || d.Notify; got != s.want[action] {
+						t.Fatalf("matched = %v, want %v (%+v)", got, s.want[action], d)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A rule that names no program reads no fact of the program, so a program
+// that is not known matches it as before, allow included.
+func TestMatchUnknownProgramLeavesAnyProgramRules(t *testing.T) {
+	for _, body := range []string{``, `program = "*"`, `host = "a.example.com"`} {
+		for _, action := range []string{"allow", "deny", "ask"} {
+			m := matcherFor(t, ruleDoc(body+"\naction = \""+action+"\""))
+			c := baseConn()
+			c.Program, c.Parents, c.ParentsKnown = Program{}, nil, false
+			if d := m.Match(Query{}, c); !d.Matched || d.Verdict.String() != action {
+				t.Errorf("%q, %s: decision %+v", body, action, d)
+			}
+		}
+	}
+}
+
+// Two set-ups where a program that cannot be named would get through a deny
+// if an unknown program matched no rule that names one.
+func TestMatchUnknownProgramKeepsItsDeny(t *testing.T) {
+	x := Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}
+	other := Program{Path: "/usr/bin/y", ID: "y", Signature: SignatureNone}
+	cases := []struct {
+		name    string
+		file    string
+		program Program
+		want    Action // ActionNone: no rule decides and the mode does
+	}{
+		{"silent-allow, deny x: x", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), x, ActionDeny},
+		{"silent-allow, deny x: unknown", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), Program{}, ActionDeny},
+		{"silent-allow, deny x: another program", "mode = \"silent-allow\"\n" + ruleDoc("program = \"/usr/bin/x\"\naction = \"deny\""), other, ActionNone},
+		{"silent-deny, allow any to h, deny x to h: x", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), x, ActionDeny},
+		{"silent-deny, allow any to h, deny x to h: unknown", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), Program{}, ActionDeny},
+		{"silent-deny, allow any to h, deny x to h: another program", "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\""), other, ActionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseConn()
+			c.Program, c.Host = tc.program, "h.example"
+			d := matcherFor(t, tc.file).Match(Query{}, c)
+			if d.Matched != (tc.want != ActionNone) || d.Verdict != tc.want {
+				t.Fatalf("decision = %+v, want verdict %v", d, tc.want)
+			}
+		})
+	}
+}
+
 // time ends by itself; a rule that ends with an event is skipped when the
 // caller cannot say whether it has happened.
 func TestMatchExpiry(t *testing.T) {

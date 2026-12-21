@@ -269,7 +269,9 @@ type facts struct {
 	ip      netip.Addr
 	ipOK    bool
 	parents []Program
-	// cut tells that the chain of parents is longer than the engine reads.
+	// cut tells that parents may exist that the engine does not read: the
+	// chain is longer than the engine reads, or the platform does not know
+	// it whole.
 	cut bool
 
 	broadcast, multicast, bonjour bool
@@ -298,7 +300,7 @@ func newFacts(c *Connection) facts {
 		f.bonjour = ip == bonjourV4 || ip == bonjourV6
 		f.private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
-	f.parents = c.Parents
+	f.parents, f.cut = c.Parents, !c.ParentsKnown
 	if len(f.parents) > maxParents {
 		f.parents, f.cut = f.parents[:maxParents], true
 	}
@@ -412,7 +414,7 @@ func (r *compiled) programMatches(c *Connection, f *facts) bool {
 	rule := &r.ref.Rule
 	switch {
 	case rule.Via != "":
-		if !sameProgram(rule.Via, &c.Program) {
+		if !sameProgram(rule.Via, &c.Program, rule.Action) {
 			return false
 		}
 		for i := range f.parents {
@@ -435,43 +437,69 @@ func (r *compiled) programMatches(c *Connection, f *facts) bool {
 		}
 		return false
 	case rule.Group != "":
-		return hasGroup(&c.Program, rule.Group)
+		return hasGroup(&c.Program, rule.Group, rule.Action)
 	case rule.Signed:
-		return c.Program.Signed
+		switch c.Program.Signature {
+		case SignatureValid:
+			return true
+		case SignatureUnknown:
+			return holdsBack(rule.Action)
+		}
+		return false
 	}
 	return true
 }
 
 // holdsBack reports whether the action stops or asks about a connection. When
-// the chain of parents is too long to read, a rule that holds back matches
-// whatever the unread parents are: a program must not escape a deny by
-// starting itself through a long chain of shells. A rule that lets a
-// connection pass does not match what it cannot see.
+// a fact a rule reads is not known (a field of the program, or parents beyond
+// those the engine reads), a rule that holds back matches whatever the fact
+// is: a program must not escape a deny because the platform could not name
+// it, or by starting itself through a long chain of shells. A rule that lets
+// a connection pass does not match what it cannot see.
 func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
 
 // namedOrGrouped is the program side of a via rule: the program or the group
 // of the rule, read against one program of the parent chain.
 func (r *compiled) namedOrGrouped(p *Program) bool {
 	if !r.anyProgram {
-		return sameProgram(r.ref.Rule.Program, p)
+		return sameProgram(r.ref.Rule.Program, p, r.ref.Rule.Action)
 	}
-	return hasGroup(p, r.ref.Rule.Group)
+	return hasGroup(p, r.ref.Rule.Group, r.ref.Rule.Action)
 }
 
+// namedAndPinned reads the program of a rule and its identity pin against a
+// program. A pin to a signer or a hash that the program's facts cannot show
+// is read like an unknown program: a rule that holds back matches by the
+// program alone.
 func (r *compiled) namedAndPinned(p *Program) bool {
-	if !sameProgram(r.ref.Rule.Program, p) {
+	a := r.ref.Rule.Action
+	if !sameProgram(r.ref.Rule.Program, p, a) {
 		return false
 	}
 	switch r.idKind {
 	case 's':
-		return p.Signed && p.Signer == r.idValue
+		switch {
+		case p.Signature == SignatureNone:
+			return false
+		case p.Signature == SignatureUnknown || p.Signer == "":
+			return holdsBack(a)
+		}
+		return p.Signer == r.idValue
 	case 'h':
-		return p.Hash != "" && strings.EqualFold(p.Hash, r.idValue)
+		if p.Hash == "" {
+			return holdsBack(a)
+		}
+		return strings.EqualFold(p.Hash, r.idValue)
 	}
 	return true
 }
 
-func hasGroup(p *Program, group string) bool {
+// hasGroup reports whether a program is in a group. A program with neither a
+// path nor an identifier is not known at all, so neither are its groups.
+func hasGroup(p *Program, group string, a Action) bool {
+	if p.Path == "" && p.ID == "" {
+		return holdsBack(a)
+	}
 	for _, g := range p.Groups {
 		if g == group {
 			return true
@@ -482,18 +510,23 @@ func hasGroup(p *Program, group string) bool {
 
 // sameProgram compares the program of a rule with a program: a path, or an
 // identifier. A Windows path is compared without regard to case or to the
-// kind of slash.
-func sameProgram(rule string, p *Program) bool {
+// kind of slash. When the program lacks the field the rule names (the path
+// for a path, the identifier for an identifier), a rule with action a that
+// holds back matches as if the program were the one it names.
+func sameProgram(rule string, p *Program, a Action) bool {
 	if strings.ContainsAny(rule, `/\`) {
 		if p.Path == "" {
-			return false
+			return holdsBack(a)
 		}
 		if isWindowsPath(rule) {
 			return strings.EqualFold(windowsSlashes(rule), windowsSlashes(p.Path))
 		}
 		return rule == p.Path
 	}
-	return p.ID != "" && rule == p.ID
+	if p.ID == "" {
+		return holdsBack(a)
+	}
+	return rule == p.ID
 }
 
 func isWindowsPath(s string) bool {

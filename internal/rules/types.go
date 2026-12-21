@@ -298,15 +298,29 @@ type Set struct {
 	Rules []Rule
 }
 
+// Signature is what the platform layer knows of the code signature of a
+// program. The zero value is unknown.
+type Signature uint8
+
+// The states of a signature.
+const (
+	SignatureUnknown Signature = iota
+	// SignatureNone: the program has no valid signature.
+	SignatureNone
+	// SignatureValid: the signature is valid, and Signer names who signed.
+	SignatureValid
+)
+
 // Program is what the platform layer knows about a program that takes part in
-// a connection.
+// a connection. An empty field is a fact the platform does not know, and so
+// is the zero Signature.
 type Program struct {
-	Path   string
-	ID     string
-	Hash   string // sha256, hex
-	Signer string
-	Signed bool
-	Groups []string
+	Path      string
+	ID        string
+	Hash      string // sha256, hex
+	Signer    string
+	Signature Signature
+	Groups    []string
 }
 
 // Connection is one connection, as the platform layer describes it.
@@ -316,7 +330,10 @@ type Connection struct {
 	// the nearest first. Only the first 64 count.
 	Program Program
 	Parents []Program
-	Account Account
+	// ParentsKnown tells that Parents is the whole chain. When it is false,
+	// programs the platform does not know may have started this one.
+	ParentsKnown bool
+	Account      Account
 	// Host is the name seen for the remote end, "" when it is not known.
 	Host string
 	// IP is the remote address. Port is the port of the server side: the remote

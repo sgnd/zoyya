@@ -384,6 +384,62 @@ func TestTiers(t *testing.T) {
 	}
 }
 
+// A program that is not known gets, across the two tiers, a verdict at least as
+// strict as the true program x would: a managed deny stays final, a local deny
+// still tightens a managed allow, and a local allow still cannot loosen a
+// managed ask. The precedence itself does not change: a rule that outranks the
+// deny for x outranks it for an unknown program too.
+func TestTiersWithAnUnknownProgram(t *testing.T) {
+	sets := func(managed, local string) []Set {
+		m, err := ParseAs([]byte(ruleDoc(managed)), OriginManaged)
+		if err != nil {
+			t.Fatalf("ParseAs: %v", err)
+		}
+		l, err := Parse([]byte(ruleDoc(local)))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		return []Set{m, l}
+	}
+	x := Program{Path: "/usr/bin/x", ID: "x", Signature: SignatureNone}
+	cases := []struct {
+		name        string
+		sets        []Set
+		wantVerdict Action
+		wantOrigin  Origin
+	}{
+		{"a local deny of x tightens a managed allow", sets("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\naction = \"deny\""), ActionDeny, OriginLocal},
+		{"a managed deny of x is final over a local allow", sets("program = \"/usr/bin/x\"\naction = \"deny\"", "program = \"*\"\naction = \"allow\"\npriority = true"), ActionDeny, OriginManaged},
+		{"a local allow cannot loosen a managed ask of x", sets("program = \"x\"\naction = \"ask\"", "host = \"h.example\"\nmatch = \"exact\"\naction = \"allow\"\npriority = true"), ActionAsk, OriginManaged},
+		{"a narrower allow still outranks a deny of x", []Set{mustParse(t, rulesFile("program = \"/usr/bin/x\"\naction = \"deny\"", "host = \"h.example\"\nmatch = \"exact\"\naction = \"allow\""))}, ActionAllow, OriginLocal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := NewMatcher(tc.sets...)
+			if err != nil {
+				t.Fatalf("NewMatcher: %v", err)
+			}
+			for _, p := range []Program{x, {}} {
+				c := baseConn()
+				c.Program, c.Host = p, "h.example"
+				d := m.Match(Query{}, c)
+				if !d.Matched || d.Verdict != tc.wantVerdict || d.Origin != tc.wantOrigin {
+					t.Fatalf("program %+v: decision = %+v, want %v from %v", p, d, tc.wantVerdict, tc.wantOrigin)
+				}
+			}
+		})
+	}
+}
+
+func mustParse(t *testing.T, src string) Set {
+	t.Helper()
+	s, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return s
+}
+
 func TestTiersOrderedListsManagedFirst(t *testing.T) {
 	managed, _ := ParseAs([]byte(rulesFile("action = \"ask\"", "host = \"example.com\"\naction = \"allow\"")), OriginManaged)
 	local, _ := Parse([]byte(rulesFile("ip = \"192.0.2.1\"\naction = \"deny\"")))
