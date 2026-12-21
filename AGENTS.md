@@ -6,7 +6,7 @@ Rules for AI coding agents working in this repository.
 
 - Go module `github.com/sgnd/zoyya`. Entry points `cmd/zoyya` (the command line) and `cmd/zoyyad` (the daemon).
 - `make gate` runs the gofmt check, `go vet`, `go test -race`, the build, and the notices and licence check. Run it before you say a change is ready.
-- `make ebpf` builds the eBPF objects from `bpf/` with the pinned clang. The objects are committed, so the gate needs no clang; CI builds them again and fails on any difference. The privileged sensor tests run in CI only (`go test -tags privileged -exec sudo`).
+- `make ebpf` builds the eBPF objects from `bpf/` with the pinned clang. The objects are committed, so the gate needs no clang; CI builds them again and fails on any difference. The privileged sensor tests run in CI only: on the runner's kernel (`go test -tags privileged -exec sudo`), and on each kernel of the matrix in a VM that vimto boots (job `kernel-matrix`, setup in `.vimto.toml`).
 
 ## Layout
 
@@ -27,7 +27,7 @@ Rules for AI coding agents working in this repository.
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
 | `internal/daemon/transport` | The local socket, its folder and the peer's identity from the kernel, per system (build tags). Modes are set as a file is made or through an open descriptor, never by path. Other systems answer `PLATFORM_UNSUPPORTED` |
 | `internal/sensor` | The seam to the platform sensor: the `Sensor` and `Sink` interfaces, the event of one connect, the proof of a program's path (PID with its start time, the file the kernel ran, the path looked up again in pid 1's mount namespace), and a fake. No platform code |
-| `internal/sensor/linux` | The Linux sensor: loads the eBPF objects (embedded from `objects/`), probes the kernel per program type and helper, attaches to the cgroup tree and reads the ring. This step only observes: every program returns 1 (allow) |
+| `internal/sensor/linux` | The Linux sensor: loads the eBPF objects (embedded from `objects/`), probes the kernel per program type and helper, attaches to the cgroup tree as cgroup links only (never the old attach, whose programs outlive the process), reads the ring and counts the records a full ring lost. This step only observes: every program returns 1 (allow) |
 | `bpf` | The eBPF C sources, GPL-2.0-only, with the licence file and an SPDX line in each file. Written from the kernel's documented interfaces; no kernel header, no copied code |
 | `tools/notices` | The licence check and `THIRD_PARTY_NOTICES`: the modules linked into `zoyya` and `zoyyad` per system, their licence texts, the allow list. A development tool, not part of zoyya; it reads the module cache and starts no process but `go list` |
 
