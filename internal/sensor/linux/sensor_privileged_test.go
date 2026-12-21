@@ -475,17 +475,18 @@ func TestKillingTheSensorChangesNothingOnTheNetwork(t *testing.T) {
 }
 
 // A program that shows a host path from a mount namespace of its own (here
-// the test binary bind-mounted over /usr/bin/true) never gets that path: the
-// host's /usr/bin/true is another file.
+// the test binary bind-mounted over /usr/bin/true) never gets that path. Its
+// process and file pass the first step of the proof; the host lookup is the
+// step that fails, because the host's /usr/bin/true is another file.
 func TestAHostPathShownFromAnotherMountNamespaceIsNotProven(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := startSensor(t, path)
 	res := client(t, cg, "mntns", unix.CLONE_NEWNS)
 	for _, ev := range eventsOf(t, sink, res.PID, 3) {
-		if ev.Program.Path == "/usr/bin/true" || ev.Program.Why == sensor.WhyProven {
-			t.Fatalf("program %+v: the spoofed path was proven", ev.Program)
+		if ev.Program.Path != "" || ev.Program.Why != sensor.WhyNotOnHost {
+			t.Fatalf("program %+v; want the first step passed and the host lookup failed", ev.Program)
 		}
-		t.Logf("program %+v", ev.Program)
+		t.Logf("shown: %q", ev.Program.Shown)
 	}
 }
 
