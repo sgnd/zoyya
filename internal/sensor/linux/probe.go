@@ -25,22 +25,54 @@ type kernelFeatures interface {
 	Helper(ebpf.ProgramType, asm.BuiltinFunc) error
 }
 
-// helpers are the helpers the connect programs call, with their kernel
-// names. A helper is probed on the program type that calls it, because a
-// kernel can have a helper for one type and not for another.
-var helpers = []struct {
-	fn   asm.BuiltinFunc
+// programTypes are the program types of the object, with their kernel
+// names and the helpers their programs call. A helper is probed on the
+// program type that calls it, because a kernel can have a helper for one
+// type and not for another.
+var programTypes = []struct {
+	typ     ebpf.ProgramType
+	name    string
+	helpers []asm.BuiltinFunc
+}{
+	{ebpf.CGroupSockAddr, "cgroup_sock_addr", []asm.BuiltinFunc{
+		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
+		asm.FnGetSocketCookie, asm.FnGetCurrentCgroupId, asm.FnProbeReadKernel, asm.FnRingbufOutput,
+		asm.FnMapLookupElem,
+	}},
+	{ebpf.RawTracepoint, "raw_tracepoint", []asm.BuiltinFunc{
+		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
+		asm.FnCurrentTaskUnderCgroup, asm.FnKtimeGetBootNs, asm.FnProbeReadKernel, asm.FnRingbufOutput,
+		asm.FnMapLookupElem, asm.FnMapUpdateElem, asm.FnMapDeleteElem,
+	}},
+}
+
+// mapTypes are the map types of the object, with their kernel names.
+var mapTypes = []struct {
+	typ  ebpf.MapType
 	name string
 }{
-	{asm.FnGetCurrentPidTgid, "bpf_get_current_pid_tgid"},
-	{asm.FnGetCurrentUidGid, "bpf_get_current_uid_gid"},
-	{asm.FnGetCurrentComm, "bpf_get_current_comm"},
-	{asm.FnGetCurrentTask, "bpf_get_current_task"},
-	{asm.FnGetSocketCookie, "bpf_get_socket_cookie"},
-	{asm.FnGetCurrentCgroupId, "bpf_get_current_cgroup_id"},
-	{asm.FnProbeReadKernel, "bpf_probe_read_kernel"},
-	{asm.FnRingbufOutput, "bpf_ringbuf_output"},
-	{asm.FnMapLookupElem, "bpf_map_lookup_elem"},
+	{ebpf.RingBuf, "ringbuf"},
+	{ebpf.PerCPUArray, "percpu_array"},
+	{ebpf.Hash, "hash"},
+	{ebpf.Array, "array"},
+	{ebpf.CGroupArray, "cgroup_array"},
+}
+
+// helperNames are the kernel names of the helpers the programs call.
+var helperNames = map[asm.BuiltinFunc]string{
+	asm.FnGetCurrentPidTgid:      "bpf_get_current_pid_tgid",
+	asm.FnGetCurrentUidGid:       "bpf_get_current_uid_gid",
+	asm.FnGetCurrentComm:         "bpf_get_current_comm",
+	asm.FnGetCurrentTask:         "bpf_get_current_task",
+	asm.FnGetSocketCookie:        "bpf_get_socket_cookie",
+	asm.FnGetCurrentCgroupId:     "bpf_get_current_cgroup_id",
+	asm.FnProbeReadKernel:        "bpf_probe_read_kernel",
+	asm.FnRingbufOutput:          "bpf_ringbuf_output",
+	asm.FnMapLookupElem:          "bpf_map_lookup_elem",
+	asm.FnMapUpdateElem:          "bpf_map_update_elem",
+	asm.FnMapDeleteElem:          "bpf_map_delete_elem",
+	asm.FnCurrentTaskUnderCgroup: "bpf_current_task_under_cgroup",
+	asm.FnKtimeGetBootNs:         "bpf_ktime_get_boot_ns",
 }
 
 // kernelFix is the fix of a missing kernel feature. It names the feature
@@ -71,15 +103,19 @@ func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []st
 	add("openat2", "the kernel has openat2 with RESOLVE_IN_ROOT", "the kernel lacks openat2 with RESOLVE_IN_ROOT", k.Openat2())
 	add("cgroup links", "the kernel has bpf_link for cgroups",
 		"the kernel lacks bpf_link for cgroups: programs attached the old way would outlive zoyyad", k.CgroupLink())
-	const sockAddr = "cgroup_sock_addr"
-	add("program type "+sockAddr, "the kernel has program type "+sockAddr, "the kernel lacks program type "+sockAddr,
-		k.ProgramType(ebpf.CGroupSockAddr))
-	add("map type ringbuf", "the kernel has map type ringbuf", "the kernel lacks map type ringbuf", k.MapType(ebpf.RingBuf))
-	add("map type percpu_array", "the kernel has map type percpu_array", "the kernel lacks map type percpu_array",
-		k.MapType(ebpf.PerCPUArray))
-	for _, h := range helpers {
-		add("helper "+h.name, "program type "+sockAddr+" has helper "+h.name, "program type "+sockAddr+" lacks helper "+h.name,
-			k.Helper(ebpf.CGroupSockAddr, h.fn))
+	for _, pt := range programTypes {
+		add("program type "+pt.name, "the kernel has program type "+pt.name, "the kernel lacks program type "+pt.name,
+			k.ProgramType(pt.typ))
+	}
+	for _, mt := range mapTypes {
+		add("map type "+mt.name, "the kernel has map type "+mt.name, "the kernel lacks map type "+mt.name, k.MapType(mt.typ))
+	}
+	for _, pt := range programTypes {
+		for _, fn := range pt.helpers {
+			h := helperNames[fn]
+			add("helper "+h+" in "+pt.name, "program type "+pt.name+" has helper "+h,
+				"program type "+pt.name+" lacks helper "+h, k.Helper(pt.typ, fn))
+		}
 	}
 	return checks, missing
 }

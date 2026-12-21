@@ -85,6 +85,58 @@ func TestObserverWritesARowForEachConnect(t *testing.T) {
 	}
 }
 
+// A row names the parents of its program, the nearest first, each proven or
+// marked unknown, and a chain that is not whole ends in "unknown".
+func TestObserverWritesTheParents(t *testing.T) {
+	st, dir := openLog(t)
+	o := Observer{Log: st}
+	git := sensor.Parent{Program: sensor.Program{Path: "/usr/bin/git", Shown: "/usr/bin/git", Why: sensor.WhyProven}, Comm: "git"}
+	fake := sensor.Parent{Program: sensor.Program{Shown: "/usr/bin/git", Why: sensor.WhyNotOnHost}, Comm: "git"}
+	initp := sensor.Parent{Program: sensor.Program{Path: "/sbin/init", Shown: "/sbin/init", Why: sensor.WhyProven}, Comm: "init"}
+	for _, ev := range []sensor.Event{
+		{Parents: []sensor.Parent{git, initp}, ParentsKnown: true},
+		{Parents: []sensor.Parent{fake}, ParentsKnown: false},
+		{},
+	} {
+		ev.Seen, ev.Comm, ev.IP, ev.Port, ev.Protocol = time.Now(), "curl", netip.MustParseAddr("192.0.2.1"), 443, 6
+		o.Observe(ev)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT parents FROM connections ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`["/usr/bin/git","/sbin/init"]`, `["not on the host: /usr/bin/git","unknown"]`, `["unknown"]`}
+	if len(got) != len(want) {
+		t.Fatalf("rows %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d parents %s, want %s", i, got[i], want[i])
+		}
+	}
+}
+
 // With no log, an observed connect is dropped without a fault.
 func TestObserverWithoutALogDropsTheRow(t *testing.T) {
 	Observer{}.Observe(sensor.Event{Comm: "curl"})

@@ -1,0 +1,160 @@
+package linux
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+
+	"github.com/sgnd/zoyya/internal/sensor"
+)
+
+// The exec map of bpf/sensor.c: for each process, the file it ran at its
+// last exec. The process programs keep it; the connect programs read it.
+// The daemon writes an entry for each process that ran before the programs
+// were loaded, and removes the entries of processes that ended without the
+// exit program seeing it.
+const (
+	execMapName      = "exec_map"
+	execAccountsName = "exec_uids"
+	execMissesName   = "exec_misses"
+	execShareUIDName = "exec_share_uid"
+	// execMapSize is how many processes the exec map holds; execShare is
+	// how many of them one account may hold.
+	execMapSize = 131_072
+	execShare   = execMapSize / 4
+	// execCharged marks an entry that counts in exec_uids.
+	execCharged = 1
+)
+
+// The slots of exec_misses.
+const (
+	missFull  = 0 // the exec map was full
+	missShare = 1 // the account held its share
+)
+
+// execKey mirrors struct proc_key: a process, with its start in clock
+// ticks since boot.
+type execKey struct {
+	Start uint64
+	Tgid  uint32
+	Pad   uint32
+}
+
+// execEntry mirrors struct exec_entry.
+type execEntry struct {
+	ExeIno uint64
+	Time   uint64
+	ExeDev uint32
+	UID    uint32
+	Flags  uint32
+	Pad    uint32
+}
+
+// execTable is the exec map, as the seed and the sweep use it.
+type execTable interface {
+	// Add writes v for k, unless k has an entry: the kernel's is newer.
+	Add(k execKey, v execEntry) error
+	// Keys lists the keys. When the map changes under the listing it may
+	// end early: it then returns the keys so far and an error.
+	Keys() ([]execKey, error)
+	// Delete removes the entry of k; one already gone is no error.
+	Delete(k execKey) error
+	// PruneAccounts removes the accounts that hold no entry from
+	// exec_uids, so it keeps room for the accounts in use.
+	PruneAccounts() error
+}
+
+// procs is /proc, as the seed and the sweep read it.
+type procs interface {
+	sensor.Host
+	// PIDs lists the processes running now.
+	PIDs() ([]uint32, error)
+	// Stat reads /proc/<pid>/stat. A process that is gone matches
+	// fs.ErrNotExist.
+	Stat(pid uint32) (sensor.Stat, error)
+}
+
+// seed writes an exec entry and a lineage entry for each process that runs
+// now. The process programs must be attached first, so a process that
+// starts during the seed is theirs. An entry proves only what the process
+// ran when it was read: a process that pointed its executable at another
+// file before the programs were loaded passes for that file.
+//
+// Each process is read twice, its start before and after its executable, so
+// a process that ended or ran exec in between is left out. It returns how
+// many processes got no exec entry because the map refused it.
+func seed(p procs, t execTable, l *sensor.Lineage) (missed uint64, err error) {
+	pids, err := p.PIDs()
+	if err != nil {
+		return 0, fmt.Errorf("listing the processes: %w", err)
+	}
+	for _, pid := range pids {
+		st, err := p.Stat(pid)
+		if err != nil {
+			continue
+		}
+		exe, err := p.Exe(pid)
+		if err != nil || exe.StartTicks != st.StartTicks {
+			continue // a kernel thread, or the process ended or changed
+		}
+		k := sensor.Kernel{Process: sensor.ProcessKey{PID: pid, Start: st.StartTicks * sensor.TickNS},
+			ExeDev: sensor.KernelDev(exe.File.Dev), ExeIno: exe.File.Ino}
+		if err := t.Add(execKey{Start: st.StartTicks, Tgid: pid}, execEntry{ExeIno: k.ExeIno, ExeDev: k.ExeDev}); err != nil {
+			missed++
+		}
+		l.Seed(k.Process, sensor.Identify(p, k), st.Comm, st.PPID == 0)
+	}
+	return missed, nil
+}
+
+// sweep removes the exec entries of processes that are gone: no process has
+// the entry's PID, or the one that has it started at another time. The
+// exit program removes almost every entry; what is left are processes the
+// seed read and that ended before the programs ran, and exits whose read
+// of the process failed. A charged entry removed here keeps its count in
+// exec_uids, so its account may reach its share early: that fails closed.
+func sweep(p procs, t execTable) (removed int, err error) {
+	keys, err := t.Keys()
+	for _, k := range keys {
+		st, serr := p.Stat(k.Tgid)
+		if serr == nil && st.StartTicks == k.Start || serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+			continue
+		}
+		if derr := t.Delete(k); derr != nil {
+			err = errors.Join(err, derr)
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(err, t.PruneAccounts())
+}
+
+// execCheck is the doctor line of the exec records: how many processes
+// started without one since zoyyad started, because the map was full and
+// because their account held its share (uid is the last such account).
+// Their connections show as unknown.
+func execCheck(full, share uint64, uid uint32, err error) sensor.Check {
+	const name = "exec records"
+	switch {
+	case err != nil:
+		return sensor.Check{Name: name, Message: "the count of processes without an exec record cannot be read: " + err.Error(),
+			Fix: "restart zoyyad; if the count still cannot be read, report it"}
+	case full == 0 && share == 0:
+		return sensor.Check{Name: name, Status: sensor.OK, Message: "every process zoyya saw start has an exec record"}
+	}
+	var msg, fix string
+	if full > 0 {
+		msg = fmt.Sprintf("%d process(es) started without an exec record: the exec map of %d processes was full", full, execMapSize)
+		fix = "find what runs so many processes; once they end, new processes get exec records again"
+	}
+	if share > 0 {
+		if msg != "" {
+			msg += "; "
+			fix += "; "
+		}
+		msg += fmt.Sprintf("%d process(es) started without an exec record: their account held its share of %d processes (last: account %d)",
+			share, execShare, uid)
+		fix += fmt.Sprintf("find what account %d runs; once its processes end, it gets exec records again", uid)
+	}
+	return sensor.Check{Name: name, Message: msg + "; their connections show as unknown", Fix: fix}
+}

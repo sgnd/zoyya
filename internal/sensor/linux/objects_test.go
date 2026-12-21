@@ -18,11 +18,44 @@ import (
 // bpfDir is the folder of the eBPF sources, from this package.
 const bpfDir = "../../../bpf"
 
-// programs are the eBPF programs of this step, by name, with the hook each
-// one is attached to.
-var programs = map[string]ebpf.AttachType{
-	"zoyya_connect4": ebpf.AttachCGroupInet4Connect,
-	"zoyya_connect6": ebpf.AttachCGroupInet6Connect,
+// program is what the object says of one program: its type, its hook, and
+// the one value its exit returns. A connect program returns 1, which
+// allows the connect; a process program returns 0, which the kernel
+// ignores on a raw tracepoint.
+type program struct {
+	typ    ebpf.ProgramType
+	attach ebpf.AttachType
+	to     string // the tracepoint of a process program
+	exit   int64
+}
+
+// programs are the eBPF programs of this step, by name.
+var programs = map[string]program{
+	"zoyya_connect4": {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet4Connect, exit: 1},
+	"zoyya_connect6": {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet6Connect, exit: 1},
+	"zoyya_exec":     {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
+	"zoyya_fork":     {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
+	"zoyya_exit":     {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
+}
+
+// The programs the sensor attaches are the programs of the object.
+func TestTheSensorAttachesEveryProgram(t *testing.T) {
+	attached := map[string]bool{}
+	for _, a := range attachments {
+		if p, ok := programs[a.name]; !ok || p.attach != a.attach {
+			t.Errorf("connect program %s on %v", a.name, a.attach)
+		}
+		attached[a.name] = true
+	}
+	for _, tp := range tracepoints {
+		if p, ok := programs[tp.name]; !ok || p.to != tp.tracepoint {
+			t.Errorf("process program %s on %s", tp.name, tp.tracepoint)
+		}
+		attached[tp.name] = true
+	}
+	if len(attached) != len(programs) {
+		t.Errorf("the sensor attaches %v, the object has %d programs", attached, len(programs))
+	}
 }
 
 func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
@@ -59,33 +92,45 @@ func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
 }
 
 var (
-	sectionRe = regexp.MustCompile(`SEC\("cgroup/[a-z0-9_]+"\)`)
+	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|raw_tp)/[a-z0-9_]+"\)\nint (\w+)\(`)
 	returnRe  = regexp.MustCompile(`\breturn\b[^;]*;`)
 )
 
-// The source of every program has one return, and it allows. The object
-// test below checks the same in the built code.
-func TestEveryEBPFProgramReturnsOneInItsSource(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join(bpfDir, "connect.c"))
+// The source of every program has one return, and it returns the program's
+// value: 1 (allow) for a connect program. The functions a program calls
+// are inlined, so their returns are no exits; the object test below checks
+// the built code.
+func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(bpfDir, "sensor.c"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(b)
-	progs := len(sectionRe.FindAllString(src, -1))
-	if progs != len(programs) {
-		t.Fatalf("%d programs in bpf/connect.c, want %d", progs, len(programs))
+	found := programRe.FindAllStringSubmatchIndex(src, -1)
+	if len(found) != len(programs) {
+		t.Fatalf("%d programs in bpf/sensor.c, want %d", len(found), len(programs))
 	}
-	returns := returnRe.FindAllString(src, -1)
-	if len(returns) != progs {
-		t.Fatalf("%d return statements for %d programs: %q", len(returns), progs, returns)
-	}
-	for _, r := range returns {
-		if r != "return 1;" {
-			t.Errorf("%q: every program returns 1 (allow), nothing else", r)
+	for _, m := range found {
+		name := src[m[4]:m[5]]
+		p, ok := programs[name]
+		if !ok {
+			t.Errorf("bpf/sensor.c has a program %s this test does not know", name)
+			continue
+		}
+		body, _, ok := strings.Cut(src[m[1]:], "\n}\n")
+		if !ok {
+			t.Fatalf("no end of %s", name)
+		}
+		returns := returnRe.FindAllString(body, -1)
+		if want := fmt.Sprintf("return %d;", p.exit); len(returns) != 1 || returns[0] != want {
+			t.Errorf("%s returns %q; want one %q and nothing else", name, returns, want)
 		}
 	}
+	if !strings.Contains(src, "__always_inline inline __attribute__((always_inline))") {
+		t.Error("the functions of bpf/sensor.c are not always inlined")
+	}
 	if strings.Contains(src, "goto") {
-		t.Error("bpf/connect.c uses goto")
+		t.Error("bpf/sensor.c uses goto")
 	}
 }
 
@@ -111,34 +156,36 @@ func loadTestSpec(t *testing.T) *ebpf.CollectionSpec {
 	return spec
 }
 
-// In the built code every program ends in "r0 = 1; exit", has no other
-// exit, and no jump lands on the exit past the "r0 = 1".
-func TestEveryEBPFProgramHasOneExitThatAllows(t *testing.T) {
+// In the built code every program ends in "r0 = <its value>; exit", has no
+// other exit, and no jump lands on the exit past that move: a connect
+// program can only allow.
+func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 	spec := loadTestSpec(t)
 	if len(spec.Programs) != len(programs) {
 		t.Fatalf("%d programs in the object, want %d", len(spec.Programs), len(programs))
 	}
-	for name, attach := range programs {
+	for name, want := range programs {
 		p := spec.Programs[name]
 		if p == nil {
 			t.Fatalf("no program %s", name)
 		}
-		if p.Type != ebpf.CGroupSockAddr || p.AttachType != attach {
-			t.Errorf("%s: type %v attach %v", name, p.Type, p.AttachType)
+		if p.Type != want.typ || p.AttachType != want.attach || p.AttachTo != want.to {
+			t.Errorf("%s: type %v attach %v to %q", name, p.Type, p.AttachType, p.AttachTo)
 		}
 		if p.License != "GPL" {
 			t.Errorf("%s: licence %q", name, p.License)
 		}
-		for _, problem := range exitProblems(p.Instructions) {
+		for _, problem := range exitProblems(p.Instructions, want.exit) {
 			t.Errorf("%s: %s", name, problem)
 		}
 	}
 }
 
-// exitProblems says what in insns could return anything but 1: a second
-// exit, an exit not right after r0 = 1, a jump that lands on the exit, or a
-// call to a function of the program's own (which has exits of its own).
-func exitProblems(insns asm.Instructions) []string {
+// exitProblems says what in insns could return anything but want: a second
+// exit, an exit not right after r0 = want, a jump that lands on the exit,
+// or a call to a function of the program's own (which has exits of its
+// own).
+func exitProblems(insns asm.Instructions, want int64) []string {
 	var problems []string
 	exits := 0
 	var exitAt, last asm.RawInstructionOffset
@@ -154,8 +201,8 @@ func exitProblems(insns asm.Instructions) []string {
 			exitAt = iter.Offset
 			// r0 = 1 or w0 = 1: the 32-bit move clears the upper half.
 			movImm := prev.OpCode == asm.Mov.Op(asm.ImmSource) || prev.OpCode == asm.Mov.Op32(asm.ImmSource)
-			if !movImm || prev.Dst != asm.R0 || prev.Constant != 1 {
-				problems = append(problems, fmt.Sprintf("the exit at %d follows %v, not r0 = 1", iter.Offset, prev))
+			if !movImm || prev.Dst != asm.R0 || prev.Constant != want {
+				problems = append(problems, fmt.Sprintf("the exit at %d follows %v, not r0 = %d", iter.Offset, prev, want))
 			}
 		case op == asm.Call && ins.IsFunctionCall():
 			problems = append(problems, fmt.Sprintf("a call of a function of its own at %d", iter.Offset))
@@ -172,7 +219,7 @@ func exitProblems(insns asm.Instructions) []string {
 	case exitAt != last || lastIns.OpCode.JumpOp() != asm.Exit:
 		problems = append(problems, "the exit is not the last instruction")
 	case targets[exitAt]:
-		problems = append(problems, "a jump lands on the exit and skips r0 = 1")
+		problems = append(problems, "a jump lands on the exit and skips the move to r0")
 	}
 	return problems
 }
@@ -190,6 +237,7 @@ func TestExitProblems(t *testing.T) {
 		{"a jump over a helper to r0 = 1", asm.Instructions{asm.JEq.Imm(asm.R1, 0, "allow"), helper,
 			asm.Mov.Imm(asm.R0, 1).WithSymbol("allow"), asm.Return()}, true},
 		{"r0 = 0, exit", asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}, false},
+		{"r0 = 2, exit", asm.Instructions{asm.Mov.Imm(asm.R0, 2), asm.Return()}, false},
 		{"the helper's result returned", asm.Instructions{helper, asm.Return()}, false},
 		{"two exits", asm.Instructions{asm.Mov.Imm(asm.R0, 1), asm.Return(), asm.Mov.Imm(asm.R0, 1), asm.Return()}, false},
 		{"a jump onto the exit", asm.Instructions{helper, asm.JEq.Imm(asm.R0, 0, "out"), asm.Mov.Imm(asm.R0, 1),
@@ -201,7 +249,7 @@ func TestExitProblems(t *testing.T) {
 			if err := resolveJumps(insns); err != nil {
 				t.Fatal(err)
 			}
-			if got := exitProblems(insns); (len(got) == 0) != tt.ok {
+			if got := exitProblems(insns, 1); (len(got) == 0) != tt.ok {
 				t.Fatalf("problems %q, want ok %v", got, tt.ok)
 			}
 		})
@@ -231,10 +279,29 @@ func resolveJumps(insns asm.Instructions) error {
 	return nil
 }
 
-// The object as zoyyad loads it keeps both programs, the ring and the count
-// of lost records, and has no variable whose section is not among its maps: NewCollection loads every
-// variable, and one without its map stops the load.
-func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
+// mapShape is what the daemon and the programs rely on in one map.
+type mapShape struct {
+	typ                         ebpf.MapType
+	keySize, valueSize, entries uint32
+}
+
+// maps are the maps of the object, as the daemon reads and writes them.
+var maps = map[string]mapShape{
+	"events":         {ebpf.RingBuf, 0, 0, 4 << 20},
+	connLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
+	procLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
+	execMapName:      {ebpf.Hash, 16, 32, execMapSize},
+	execAccountsName: {ebpf.Hash, 4, 8, 65_536},
+	execMissesName:   {ebpf.PerCPUArray, 4, 8, 2},
+	execShareUIDName: {ebpf.Array, 4, 4, 1},
+	"sensor_cgroup":  {ebpf.CGroupArray, 4, 4, 1},
+}
+
+// The object as zoyyad loads it keeps every program and every map in the
+// shape the daemon reads it, and has no variable whose section is not
+// among its maps: NewCollection loads every variable, and one without its
+// map stops the load.
+func TestTheLoadedObjectHasItsProgramsAndMaps(t *testing.T) {
 	if _, err := loadSpec(); errors.Is(err, fs.ErrNotExist) {
 		requireObjects(t)
 	}
@@ -247,12 +314,18 @@ func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
 			t.Errorf("no program %s", name)
 		}
 	}
-	if spec.Maps["conn"] == nil {
-		t.Error("no map conn")
+	for name, want := range maps {
+		m := spec.Maps[name]
+		if m == nil || m.Type != want.typ || m.KeySize != want.keySize || m.ValueSize != want.valueSize || m.MaxEntries != want.entries {
+			t.Errorf("map %s is %+v, want %+v", name, m, want)
+		}
 	}
-	// lostRecords reads one uint32 key and one uint64 per CPU.
-	if m := spec.Maps[lostMap]; m == nil || m.Type != ebpf.PerCPUArray || m.MaxEntries != 1 || m.KeySize != 4 || m.ValueSize != 8 {
-		t.Errorf("map %s is %+v, want a per-CPU array of one uint64", lostMap, m)
+	if len(spec.Maps) != len(maps) {
+		t.Errorf("%d maps, want %d", len(spec.Maps), len(maps))
+	}
+	// The share the programs hold an account to is the share doctor names.
+	if execShare != execMapSize/4 || execMapSize != 131_072 {
+		t.Errorf("exec map %d, share %d", execMapSize, execShare)
 	}
 	if spec.Maps[typeOnlySection] != nil {
 		t.Errorf("the map %s is still loaded", typeOnlySection)

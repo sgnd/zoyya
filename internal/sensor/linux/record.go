@@ -5,11 +5,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// connEvent mirrors struct conn_event of bpf/connect.c, field by field; a
+// connEvent mirrors struct conn_event of bpf/sensor.c, field by field; a
 // test compares the two through the object's BTF.
 type connEvent struct {
 	StartBoottime uint64
@@ -26,11 +27,39 @@ type connEvent struct {
 	Family        uint16
 	Protocol      uint16
 	Comm          [16]byte
-	Pad           uint32
+	Flags         uint32
 }
 
-// recordSize is the size of one record on the ring.
-const recordSize = 96
+// procEvent mirrors struct proc_event of bpf/sensor.c.
+type procEvent struct {
+	Start       uint64
+	ParentStart uint64
+	ExeIno      uint64
+	Time        uint64
+	ExeDev      uint32
+	Tgid        uint32
+	ParentTgid  uint32
+	Kind        uint32
+	Comm        [16]byte
+}
+
+// The sizes of the two records on the ring, by which they are told apart.
+const (
+	recordSize     = 96
+	procRecordSize = 64
+)
+
+// The flags of a connect record.
+const (
+	connNoExecRecord = 1 << 0
+	connExeChanged   = 1 << 1
+)
+
+// The kinds of a process record.
+const (
+	procExec = 1
+	procFork = 2
+)
 
 // The address families of the record.
 const (
@@ -45,14 +74,25 @@ type record struct {
 	event  sensor.Event
 }
 
-// decodeRecord reads one record of the ring. The kernel wrote it, so a
-// fault here is a mismatch of this build and its object, not an attack.
+// procRecord is one decoded exec or fork.
+type procRecord struct {
+	kind uint32
+	// exec: the process, the file it now runs, its new name. fork: the new
+	// process.
+	kernel sensor.Kernel
+	comm   string
+	parent sensor.ProcessKey // fork: the process that forked
+}
+
+// decodeRecord reads one connect record of the ring. The kernel wrote it,
+// so a fault here is a mismatch of this build and its object, not an
+// attack.
 func decodeRecord(raw []byte) (record, error) {
-	if len(raw) < recordSize {
-		return record{}, fmt.Errorf("a record of %d bytes, want %d", len(raw), recordSize)
+	if len(raw) != recordSize {
+		return record{}, fmt.Errorf("a connect record of %d bytes, want %d", len(raw), recordSize)
 	}
 	var e connEvent
-	if err := binary.Read(bytes.NewReader(raw[:recordSize]), binary.LittleEndian, &e); err != nil {
+	if err := binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e); err != nil {
 		return record{}, err
 	}
 	var ip netip.Addr
@@ -64,12 +104,94 @@ func decodeRecord(raw []byte) (record, error) {
 	default:
 		return record{}, fmt.Errorf("a record of address family %d", e.Family)
 	}
+	if e.Flags&^(connNoExecRecord|connExeChanged) != 0 {
+		return record{}, fmt.Errorf("a record with flags %#x", e.Flags)
+	}
 	process := sensor.ProcessKey{PID: e.Tgid, Start: e.StartBoottime}
-	comm, _, _ := bytes.Cut(e.Comm[:], []byte{0})
 	return record{
-		kernel: sensor.Kernel{Process: process, ExeDev: e.ExeDev, ExeIno: e.ExeIno},
-		event: sensor.Event{Process: process, UID: e.UID, GID: e.GID, Comm: string(comm),
+		kernel: sensor.Kernel{Process: process, ExeDev: e.ExeDev, ExeIno: e.ExeIno,
+			NoExecRecord: e.Flags&connNoExecRecord != 0, ExeChanged: e.Flags&connExeChanged != 0},
+		event: sensor.Event{Process: process, UID: e.UID, GID: e.GID, Comm: cString(e.Comm[:]),
 			CgroupID: e.CgroupID, Cookie: e.Cookie, IP: ip, Port: binary.BigEndian.Uint16(e.Port[:2]),
 			Protocol: uint8(e.Protocol)},
 	}, nil
+}
+
+// decodeProcRecord reads one process record of the ring.
+func decodeProcRecord(raw []byte) (procRecord, error) {
+	if len(raw) != procRecordSize {
+		return procRecord{}, fmt.Errorf("a process record of %d bytes, want %d", len(raw), procRecordSize)
+	}
+	var e procEvent
+	if err := binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e); err != nil {
+		return procRecord{}, err
+	}
+	r := procRecord{kind: e.Kind, kernel: sensor.Kernel{Process: sensor.ProcessKey{PID: e.Tgid, Start: e.Start}}}
+	switch e.Kind {
+	case procExec:
+		r.kernel.ExeDev, r.kernel.ExeIno, r.comm = e.ExeDev, e.ExeIno, cString(e.Comm[:])
+	case procFork:
+		r.parent = sensor.ProcessKey{PID: e.ParentTgid, Start: e.ParentStart}
+	default:
+		return procRecord{}, fmt.Errorf("a process record of kind %d", e.Kind)
+	}
+	return r, nil
+}
+
+// records turns the records of the ring into lineage entries and events.
+// The sensor's reader owns it.
+type records struct {
+	host    sensor.Host
+	lineage *sensor.Lineage
+	sink    sensor.Sink
+	// procLost reads how many process records the ring had no room for.
+	procLost func() (uint64, error)
+	lost     uint64 // that count when the lineage last forgot
+}
+
+// handle takes one record of the ring, seen at now. A process record goes
+// into the lineage: an exec with its program proven at once, while the
+// process still runs that file, a fork as who forked whom. A connect
+// record goes to the sink as an event, with its program proven and its
+// parents from the lineage. The ring keeps the order the kernel wrote the
+// records in, so a process's fork and exec come before its connects.
+//
+// Before a connect takes its parents, the count of lost process records is
+// read: when it grew, or cannot be read, the lineage forgets what a lost
+// exec record could make wrong. A program counts the loss in the same run
+// in which its record found no room, so a process whose exec record was
+// lost, and its children, connect only after the count grew.
+func (r *records) handle(raw []byte, now time.Time) error {
+	if len(raw) == procRecordSize {
+		p, err := decodeProcRecord(raw)
+		if err != nil {
+			return err
+		}
+		if p.kind == procExec {
+			r.lineage.Exec(p.kernel.Process, sensor.Identify(r.host, p.kernel), p.comm)
+		} else {
+			r.lineage.Fork(p.kernel.Process, p.parent)
+		}
+		return nil
+	}
+	c, err := decodeRecord(raw)
+	if err != nil {
+		return err
+	}
+	if n, err := r.procLost(); err != nil || n != r.lost {
+		r.lineage.Forget()
+		r.lost = n
+	}
+	ev := c.event
+	ev.Seen = now
+	ev.Program = sensor.Identify(r.host, c.kernel)
+	ev.Parents, ev.ParentsKnown = r.lineage.Parents(ev.Process)
+	r.sink.Observe(ev)
+	return nil
+}
+
+// cString is the text of a NUL-terminated name.
+func cString(b []byte) string {
+	s, _, _ := bytes.Cut(b, []byte{0})
+	return string(s)
 }

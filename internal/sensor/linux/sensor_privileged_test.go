@@ -9,7 +9,9 @@ package linux
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +26,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/sys/unix"
@@ -45,19 +49,29 @@ func TestMain(m *testing.M) {
 
 // clientResult is what the connect helper did.
 type clientResult struct {
-	PID              int
+	PID, PPID        int
 	TCP4, TCP6, UDP4 int // the ports it connected to
 	// The start, in clock ticks, of the process and of the thread that
-	// connected (mode thread only).
+	// connected (modes thread and threads).
 	LeaderTicks, ThreadTicks uint64
 	Connects                 int // the UDP connects it made (mode flood only)
+	// Mode swap: the child that swapped its executable, the grandchild it
+	// forked, what /proc/self/exe showed the child after the swap, and
+	// whether the kernel has prctl(PR_SET_MM_MAP) at all.
+	Child, Grandchild   int
+	Shown               string
+	NoCheckpointRestore bool
 }
 
 // asClient is the environment of this process with the helper mode set to
-// connect. The first of two equal names would win in the program that
-// execs, so the old one is taken out.
-func asClient() []string {
-	env := []string{helperEnv + "=connect"}
+// connect.
+func asClient() []string { return withMode("connect") }
+
+// withMode is the environment of this process with the helper mode set to
+// mode. The first of two equal names would win in the program that execs,
+// so the old one is taken out.
+func withMode(mode string) []string {
+	env := []string{helperEnv + "=" + mode}
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, helperEnv+"=") {
 			env = append(env, kv)
@@ -90,6 +104,25 @@ func helper(mode string) error {
 		return syscall.Exec("/usr/bin/true", []string{"/usr/bin/true"}, asClient())
 	case "overlay":
 		return runFromOverlay(os.Getenv("ZOYYA_SENSOR_TEST_DIR"))
+	case "threads":
+		return connectAfterAThreadEnded()
+	case "swap":
+		return connectAfterASwap()
+	case "fakeparent":
+		// Show the public copy of the test binary at /usr/bin/true in a mount
+		// namespace of this account's own, and run it from there as the
+		// parent of a client.
+		if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+			return err
+		}
+		if err := unix.Mount(os.Getenv(publicBinEnv), "/usr/bin/true", "", unix.MS_BIND, ""); err != nil {
+			return err
+		}
+		return syscall.Exec("/usr/bin/true", []string{"/usr/bin/true"}, withMode("spawn"))
+	case "spawn":
+		cmd := exec.Command(os.Getenv(publicBinEnv), "-test.run=^$")
+		cmd.Env, cmd.Stdout, cmd.Stderr = withMode("connect"), os.Stdout, os.Stderr
+		return cmd.Run()
 	case "sensor":
 		return runSensorUntilKilled(os.Getenv("ZOYYA_SENSOR_TEST_CGROUP"))
 	}
@@ -103,7 +136,7 @@ func connectClient() error {
 	if err := loopbackUp(); err != nil {
 		return err
 	}
-	res := clientResult{PID: os.Getpid()}
+	res := clientResult{PID: os.Getpid(), PPID: os.Getppid()}
 	for _, c := range []struct {
 		network, addr string
 		port          *int
@@ -138,7 +171,7 @@ func connectClient() error {
 }
 
 // floodConnects is how many connects the flood helper makes: half again as
-// many as the ring "conn" holds.
+// many as the ring "events" holds.
 const floodConnects = 60_000
 
 // flood connects a UDP socket floodConnects times. A UDP connect only sets
@@ -188,7 +221,8 @@ func ticksOf(stat string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return sensor.ParseStartTicks(b)
+	st, err := sensor.ParseStat(b)
+	return st.StartTicks, err
 }
 
 // connectFromALaterThread waits, then pins goroutines to threads of their
@@ -353,9 +387,16 @@ func testCgroup(t *testing.T) (string, *os.File) {
 // startSensor runs a sensor on the test cgroup until the test ends.
 func startSensor(t *testing.T, cgroup string) chanSink {
 	t.Helper()
-	sink := make(chanSink, 256)
-	runSensor(t, cgroup, sink)
+	sink, _ := watch(t, cgroup)
 	return sink
+}
+
+// watch runs a sensor on the test cgroup until the test ends, and returns
+// its events and the sensor.
+func watch(t *testing.T, cgroup string) (chanSink, *Sensor) {
+	t.Helper()
+	sink := make(chanSink, 256)
+	return sink, runSensor(t, cgroup, sink)
 }
 
 // runSensor runs a sensor with sink on the test cgroup until the test ends,
@@ -548,14 +589,17 @@ type heldSink chan struct{}
 
 func (h heldSink) Observe(sensor.Event) { <-h }
 
-// ringCapacity is how many records the ring "conn" holds: each takes an
-// 8-byte header and the record, rounded up to 8 bytes.
+// ringCapacity is how many connect records the ring "events" holds: each
+// takes an 8-byte header and the record, rounded up to 8 bytes. The
+// client's exec record comes before its connects, and the reader takes it
+// before it is stuck.
 const ringCapacity = (4 << 20) / (8 + recordSize)
 
 // When zoyyad reads the ring slower than connects come, the programs count
 // each record the full ring had no room for, the connect goes on, and
 // doctor shows the count. The reader here takes one record and is stuck, so
-// every connect past the ring's room is lost.
+// every connect past the ring's room is lost. No process record is lost:
+// the client's exec record comes before the flood.
 func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
 	path, cg := testCgroup(t)
 	held := make(heldSink)
@@ -574,6 +618,9 @@ func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
 	if c.Status != sensor.Fail || !strings.HasPrefix(c.Message, strconv.FormatUint(n, 10)+" connect(s) since zoyyad started") {
 		t.Fatalf("after %d lost: %+v", n, c)
 	}
+	if c := checkNamed(t, s, "lost process records"); c.Status != sensor.OK {
+		t.Fatalf("process records lost: %+v", c)
+	}
 }
 
 func checkNamed(t *testing.T, s *Sensor, name string) sensor.Check {
@@ -591,7 +638,7 @@ func lostCount(t *testing.T, s *Sensor) uint64 {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n, err := lostRecords(s.lost)
+	n, err := perCPUSum(s.live.connLost, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,6 +672,605 @@ func TestAnExecutableOnOverlayfsKeepsItsDeviceAndInode(t *testing.T) {
 	for _, ev := range eventsOf(t, sink, res.PID, 3) {
 		if ev.Program.Why != sensor.WhyNotOnHost {
 			t.Fatalf("program %+v; want the first step passed and the host lookup failed", ev.Program)
+		}
+	}
+}
+
+// publicBinEnv names, for a helper, the copy of the test binary that every
+// account may run.
+const publicBinEnv = "ZOYYA_SENSOR_TEST_PUBLIC_BIN"
+
+// publicCopy copies the test binary into a folder every account may enter,
+// so a client that runs as another account can run it: go test builds the
+// binary in a folder of its own account only. It returns the folder and the
+// copy.
+func publicCopy(t *testing.T) (dir, bin string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "zoyya-public-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Open("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer self.Close()
+	bin = filepath.Join(dir, "client")
+	dst, err := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, self); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dir, bin
+}
+
+// nobody is the account the unprivileged clients run as.
+const nobody = 65534
+
+// clientSpec is how to start a client.
+type clientSpec struct {
+	bin  string // the program; "" is the test binary
+	mode string
+	ns   uintptr // namespaces beyond the network namespace every client gets
+	// unprivileged runs the client as nobody, root of a user namespace of
+	// its own, as `unshare -Ur` does: it may set up its own network and mount
+	// namespaces, and is nobody on the host.
+	unprivileged bool
+	env          []string
+}
+
+// runClient runs a client in the cgroup and returns what it did; it fails
+// the test when the client failed.
+func runClient(t *testing.T, cg *os.File, c clientSpec) clientResult {
+	t.Helper()
+	bin := c.bin
+	if bin == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin = self
+	}
+	cmd := exec.Command(bin, "-test.run=^$")
+	cmd.Env = append(withMode(c.mode), c.env...)
+	attr := &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()), Cloneflags: unix.CLONE_NEWNET | c.ns}
+	if c.unprivileged {
+		attr.Cloneflags |= unix.CLONE_NEWUSER
+		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: nobody, Size: 1}}
+		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 0, HostID: nobody, Size: 1}}
+		attr.GidMappingsEnableSetgroups = false
+		attr.Credential = &syscall.Credential{Uid: 0, Gid: 0, NoSetGroups: true}
+	}
+	cmd.SysProcAttr = attr
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the client in mode %s failed: %v", c.mode, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatalf("the client said %q: %v", b, err)
+	}
+	return res
+}
+
+// newestMap opens the map named name that was made last: the one of the
+// sensor this test runs. Map IDs only grow.
+func newestMap(t *testing.T, name string) *ebpf.Map {
+	t.Helper()
+	var newest *ebpf.Map
+	for id := ebpf.MapID(0); ; {
+		next, err := ebpf.MapGetNextID(id)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = next
+		m, err := ebpf.NewMapFromID(next)
+		if err != nil {
+			continue // gone since
+		}
+		if info, err := m.Info(); err == nil && info.Name == name {
+			if newest != nil {
+				_ = newest.Close()
+			}
+			newest = m
+			continue
+		}
+		_ = m.Close()
+	}
+	if newest == nil {
+		t.Fatalf("no map %s", name)
+	}
+	t.Cleanup(func() { _ = newest.Close() })
+	return newest
+}
+
+// connectAfterAThreadEnded starts a thread, lets it end, then connects over
+// TCP on IPv4 from the process that is left.
+func connectAfterAThreadEnded() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	leader, err := ticksOf("/proc/self/stat")
+	if err != nil {
+		return err
+	}
+	tids := make(chan int)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+		tids <- unix.Gettid()
+	}()
+	task := fmt.Sprintf("/proc/self/task/%d", <-tids)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, err := os.Stat(task); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the thread %s did not end", task)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	conn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		return fmt.Errorf("connect after a thread ended: %w", err)
+	}
+	_ = conn.Close()
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), TCP4: ln.Addr().(*net.TCPAddr).Port, LeaderTicks: leader})
+}
+
+// An exec right before a connect finds its entry, and a process keeps its
+// entry when one of its threads ends: its connect after that is proven,
+// not "no exec record". When its last thread ends, the entry goes.
+func TestAProcessKeepsItsExecEntryUntilItsLastThreadEnds(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	execMap := newestMap(t, execMapName)
+	res := runClient(t, cg, clientSpec{mode: "threads"})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := eventsOf(t, sink, res.PID, 1)[0]
+	if ev.Program.Why != sensor.WhyProven || ev.Program.Path != self {
+		t.Fatalf("program %+v after a thread ended, want the proven path %s", ev.Program, self)
+	}
+	key := execKey{Start: res.LeaderTicks, Tgid: uint32(res.PID)}
+	var entry execEntry
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		err := execMap.Lookup(key, &entry)
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the exec entry %+v of the client stays after it ended: %+v", key, entry)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// When the exec map is full, a new process gets no entry: its connects are
+// "no exec record", unknown, and doctor counts it. The test fills the map
+// with keys no process has, and keeps it full while the client runs.
+func TestAFullExecMapLeavesANewProcessWithoutARecord(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink, s := watch(t, path)
+	execMap := newestMap(t, execMapName)
+	var added []execKey
+	t.Cleanup(func() {
+		for _, k := range added {
+			_ = execMap.Delete(k)
+		}
+	})
+	fill := func() {
+		for i := uint64(len(added)); ; i++ {
+			k := execKey{Start: i, Tgid: ^uint32(0)} // no PID is this high
+			if err := execMap.Update(k, execEntry{}, ebpf.UpdateNoExist); err != nil {
+				return // full
+			}
+			added = append(added, k)
+		}
+	}
+	fill()
+	if len(added) == 0 {
+		t.Fatal("the test added no entry")
+	}
+	stop := make(chan struct{})
+	filled := make(chan struct{})
+	go func() { // a process of the runner that ends frees an entry: take it at once
+		defer close(filled)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				fill()
+			}
+		}
+	}()
+	res := runClient(t, cg, clientSpec{mode: "connect"})
+	close(stop)
+	<-filled
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Why != sensor.WhyNoExecRecord || ev.Program.Path != "" {
+			t.Fatalf("program %+v; want no exec record", ev.Program)
+		}
+	}
+	c := checkNamed(t, s, "exec records")
+	if c.Status != sensor.Fail || !strings.Contains(c.Message, "the exec map of 131072 processes was full") {
+		t.Fatalf("doctor: %+v", c)
+	}
+}
+
+// One account past its share of the exec map cannot take the rest: its new
+// process gets no entry, another account's still does, and doctor names
+// the account. The test sets nobody's count to the share; nobody's own
+// processes never reach 32,768 on the runner.
+func TestAnAccountPastItsShareCannotTakeTheRest(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink, s := watch(t, path)
+	accounts := newestMap(t, execAccountsName)
+	if err := accounts.Put(uint32(nobody), uint64(execShare)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = accounts.Delete(uint32(nobody)) })
+	_, bin := publicCopy(t)
+	res := runClient(t, cg, clientSpec{bin: bin, mode: "connect", unprivileged: true})
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.UID != nobody || ev.Program.Why != sensor.WhyNoExecRecord {
+			t.Fatalf("event of uid %d, program %+v; want nobody with no exec record", ev.UID, ev.Program)
+		}
+	}
+	root := runClient(t, cg, clientSpec{mode: "connect"})
+	for _, ev := range eventsOf(t, sink, root.PID, 3) {
+		if ev.Program.Why != sensor.WhyProven {
+			t.Fatalf("root's client: program %+v; want it proven", ev.Program)
+		}
+	}
+	c := checkNamed(t, s, "exec records")
+	if c.Status != sensor.Fail || !strings.Contains(c.Message, fmt.Sprintf("(last: account %d)", nobody)) {
+		t.Fatalf("doctor: %+v", c)
+	}
+}
+
+// A fake parent (end-to-end check 11): an unprivileged client shows its own
+// binary at /usr/bin/true in a mount namespace of its own and runs a real
+// host program from it. That program is proven; its parent is not, so a
+// rule that allows the children of /usr/bin/true does not match through it.
+func TestAFakeParentGetsNoPath(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	_, bin := publicCopy(t)
+	res := runClient(t, cg, clientSpec{bin: bin, mode: "fakeparent", ns: unix.CLONE_NEWNS, unprivileged: true,
+		env: []string{publicBinEnv + "=" + bin}})
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Why != sensor.WhyProven || ev.Program.Path != bin {
+			t.Fatalf("program %+v; want the proven %s", ev.Program, bin)
+		}
+		if len(ev.Parents) == 0 {
+			t.Fatalf("no parent: %+v", ev)
+		}
+		p := ev.Parents[0]
+		if p.Process.PID != uint32(res.PPID) || p.Program.Path != "" || p.Program.Why != sensor.WhyNotOnHost ||
+			p.Program.Shown != "/usr/bin/true" {
+			t.Fatalf("parent %+v; want the fake /usr/bin/true, not on the host", p)
+		}
+		if ev.ParentsKnown {
+			t.Fatalf("parents %+v known; the fake parent's own parent was forked outside the cgroup", ev.Parents)
+		}
+	}
+}
+
+// prctlMmMap is struct prctl_mm_map of the kernel's prctl interface.
+type prctlMmMap struct {
+	StartCode, EndCode, StartData, EndData, StartBrk, Brk, StartStack uint64
+	ArgStart, ArgEnd, EnvStart, EnvEnd                                uint64
+	Auxv                                                              uint64
+	AuxvSize, ExeFD                                                   uint32
+}
+
+// rawIovec is struct iovec, with the address as a number.
+type rawIovec struct{ base, len uintptr }
+
+// swapPlan is what the child of connectAfterASwap needs, made before the
+// fork: the child runs raw system calls only and allocates nothing.
+type swapPlan struct {
+	// For each mapping of the executable: its place and protection, and a
+	// scratch mapping of the same size to copy it into.
+	start, size, prot []uintptr
+	local, remote     []rawIovec
+	mm                prctlMmMap
+	sa                unix.RawSockaddrInet4
+	pipe              uintptr // written by the child: the grandchild's PID, then its /proc/self/exe
+	report            [4 + 256]byte
+	self              [16]byte // "/proc/self/exe\x00"
+}
+
+// planSwap reads the mappings of this process's executable and its memory
+// layout, and maps a scratch mapping for each. to is the file the child
+// points its executable at.
+func planSwap(to *os.File, sa unix.RawSockaddrInet4, pipe int) (*swapPlan, func(), error) {
+	exe, err := os.Readlink("/proc/self/exe")
+	if err != nil {
+		return nil, nil, err
+	}
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &swapPlan{sa: sa, pipe: uintptr(pipe)}
+	copy(p.self[:], "/proc/self/exe")
+	var scratch [][]byte
+	unmap := func() {
+		for _, b := range scratch {
+			_ = unix.Munmap(b)
+		}
+	}
+	for _, line := range strings.Split(string(maps), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 6 || f[5] != exe {
+			continue
+		}
+		var lo, hi uint64
+		if _, err := fmt.Sscanf(f[0], "%x-%x", &lo, &hi); err != nil {
+			unmap()
+			return nil, nil, err
+		}
+		prot := uintptr(0)
+		for i, bit := range []uintptr{unix.PROT_READ, unix.PROT_WRITE, unix.PROT_EXEC} {
+			if f[1][i] != '-' {
+				prot |= bit
+			}
+		}
+		b, err := unix.Mmap(-1, 0, int(hi-lo), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
+		if err != nil {
+			unmap()
+			return nil, nil, err
+		}
+		scratch = append(scratch, b)
+		at := uintptr(unsafe.Pointer(&b[0]))
+		p.start, p.size, p.prot = append(p.start, uintptr(lo)), append(p.size, uintptr(hi-lo)), append(p.prot, prot)
+		p.local = append(p.local, rawIovec{at, uintptr(hi - lo)})
+		p.remote = append(p.remote, rawIovec{uintptr(lo), uintptr(hi - lo)})
+	}
+	if len(p.start) == 0 {
+		return nil, nil, fmt.Errorf("no mapping of %s", exe)
+	}
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		unmap()
+		return nil, nil, err
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	// The fields of stat, by their number in proc(5); the state is field 3.
+	for dst, field := range map[*uint64]int{&p.mm.StartCode: 26, &p.mm.EndCode: 27, &p.mm.StartStack: 28,
+		&p.mm.StartData: 45, &p.mm.EndData: 46, &p.mm.StartBrk: 47,
+		&p.mm.ArgStart: 48, &p.mm.ArgEnd: 49, &p.mm.EnvStart: 50, &p.mm.EnvEnd: 51} {
+		if *dst, err = strconv.ParseUint(fields[field-3], 10, 64); err != nil {
+			unmap()
+			return nil, nil, err
+		}
+	}
+	p.mm.Brk = p.mm.StartBrk
+	p.mm.ExeFD = uint32(to.Fd())
+	return p, unmap, nil
+}
+
+// swapAndConnect forks a child that moves every mapping of the executable
+// to anonymous memory with the same bytes at the same place (the old
+// executable must not be mapped for the swap), points its executable at
+// the file of p.mm.ExeFD with prctl(PR_SET_MM, PR_SET_MM_MAP), as
+// checkpoint and restore does, connects to p.sa, and forks a grandchild
+// that connects too. The child is single-threaded, so nothing writes the
+// data it moves. It runs raw system calls only, since the Go runtime does
+// not run in a child forked this way. Its exit code names the step that
+// failed.
+//
+//go:norace
+//go:nosplit
+func swapAndConnect(p *swapPlan) (pid uintptr, errno syscall.Errno) {
+	r, _, e := syscall.RawSyscall6(unix.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+	if e != 0 || r != 0 {
+		return r, e
+	}
+	self, _, _ := syscall.RawSyscall(unix.SYS_GETPID, 0, 0, 0)
+	code := uintptr(0)
+	for i := range p.start {
+		if p.prot[i] != 0 {
+			n, _, e := syscall.RawSyscall6(unix.SYS_PROCESS_VM_READV, self, uintptr(unsafe.Pointer(&p.local[i])), 1,
+				uintptr(unsafe.Pointer(&p.remote[i])), 1, 0)
+			if e != 0 || n != p.size[i] {
+				code = 10
+				break
+			}
+		}
+		if _, _, e := syscall.RawSyscall(unix.SYS_MPROTECT, p.local[i].base, p.size[i], p.prot[i]); e != 0 {
+			code = 11
+			break
+		}
+		if _, _, e := syscall.RawSyscall6(unix.SYS_MREMAP, p.local[i].base, p.size[i], p.size[i],
+			unix.MREMAP_MAYMOVE|unix.MREMAP_FIXED, p.start[i], 0); e != 0 {
+			code = 12
+			break
+		}
+	}
+	if code == 0 {
+		if _, _, e := syscall.RawSyscall6(unix.SYS_PRCTL, unix.PR_SET_MM, unix.PR_SET_MM_MAP,
+			uintptr(unsafe.Pointer(&p.mm)), unsafe.Sizeof(p.mm), 0, 0); e != 0 {
+			code = 13
+		}
+	}
+	if code == 0 {
+		code = rawConnect(&p.sa)
+	}
+	if code == 0 {
+		g, _, e := syscall.RawSyscall6(unix.SYS_CLONE, uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		switch {
+		case e != 0:
+			code = 14
+		case g == 0:
+			syscall.RawSyscall(unix.SYS_EXIT_GROUP, rawConnect(&p.sa), 0, 0)
+		default:
+			var status int32
+			if _, _, e := syscall.RawSyscall6(unix.SYS_WAIT4, g, uintptr(unsafe.Pointer(&status)), 0, 0, 0, 0); e != 0 || status != 0 {
+				code = 15
+			}
+			p.report[0], p.report[1], p.report[2], p.report[3] = byte(g), byte(g>>8), byte(g>>16), byte(g>>24)
+		}
+	}
+	if code == 0 {
+		cwd := int(unix.AT_FDCWD)
+		n, _, e := syscall.RawSyscall6(unix.SYS_READLINKAT, uintptr(cwd), uintptr(unsafe.Pointer(&p.self[0])),
+			uintptr(unsafe.Pointer(&p.report[4])), uintptr(len(p.report)-4), 0, 0)
+		if e != 0 {
+			code = 16
+		} else if _, _, e := syscall.RawSyscall(unix.SYS_WRITE, p.pipe, uintptr(unsafe.Pointer(&p.report[0])), 4+n); e != 0 {
+			code = 17
+		}
+	}
+	syscall.RawSyscall(unix.SYS_EXIT_GROUP, code, 0, 0)
+	return 0, 0
+}
+
+// rawConnect connects a new TCP socket to sa; 0 when it could.
+//
+//go:norace
+//go:nosplit
+func rawConnect(sa *unix.RawSockaddrInet4) uintptr {
+	fd, _, e := syscall.RawSyscall(unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_STREAM, 0)
+	if e != 0 {
+		return 20
+	}
+	if _, _, e := syscall.RawSyscall(unix.SYS_CONNECT, fd, uintptr(unsafe.Pointer(sa)), unix.SizeofSockaddrInet4); e != 0 {
+		return 21
+	}
+	syscall.RawSyscall(unix.SYS_CLOSE, fd, 0, 0)
+	return 0
+}
+
+// swapTarget is the file the swapping child points its executable at: a
+// host program, so /proc then shows a path that names that file on the
+// host, and every later step of the proof would pass.
+const swapTarget = "/usr/bin/true"
+
+// connectAfterASwap connects as itself, then has a child swap its
+// executable to swapTarget and connect, and a grandchild of that child
+// connect. It says the child's and the grandchild's PIDs and what
+// /proc/self/exe showed the child after the swap.
+func connectAfterASwap() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	var size uint32
+	if _, _, e := syscall.Syscall6(unix.SYS_PRCTL, unix.PR_SET_MM, unix.PR_SET_MM_MAP_SIZE, uintptr(unsafe.Pointer(&size)), 0, 0, 0); e != 0 {
+		res.NoCheckpointRestore = true // the kernel lacks CONFIG_CHECKPOINT_RESTORE
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	if uintptr(size) != unsafe.Sizeof(prctlMmMap{}) {
+		return fmt.Errorf("struct prctl_mm_map is %d bytes, want %d", size, unsafe.Sizeof(prctlMmMap{}))
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	res.TCP4 = ln.Addr().(*net.TCPAddr).Port
+	conn, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		return fmt.Errorf("connect before the swap: %w", err)
+	}
+	_ = conn.Close()
+	to, err := os.Open(swapTarget)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_CLOEXEC); err != nil {
+		return err
+	}
+	r := os.NewFile(uintptr(fds[0]), "report")
+	defer r.Close()
+	sa := unix.RawSockaddrInet4{Family: unix.AF_INET, Addr: [4]byte{127, 0, 0, 1}}
+	binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&sa.Port))[:], uint16(res.TCP4))
+	plan, unmap, err := planSwap(to, sa, fds[1])
+	if err != nil {
+		_ = unix.Close(fds[1])
+		return err
+	}
+	defer unmap()
+	runtime.LockOSThread()
+	pid, errno := swapAndConnect(plan)
+	runtime.UnlockOSThread()
+	_ = unix.Close(fds[1])
+	if errno != 0 {
+		return fmt.Errorf("fork: %w", errno)
+	}
+	var ws unix.WaitStatus
+	if _, err := unix.Wait4(int(pid), &ws, 0, nil); err != nil {
+		return err
+	}
+	if !ws.Exited() || ws.ExitStatus() != 0 {
+		return fmt.Errorf("the swapping child ended with %v (exit code %d)", ws, ws.ExitStatus())
+	}
+	report, err := io.ReadAll(r)
+	if err != nil || len(report) < 5 {
+		return fmt.Errorf("the child reported %q: %v", report, err)
+	}
+	res.Child, res.Grandchild = int(pid), int(binary.LittleEndian.Uint32(report))
+	res.Shown = string(report[4:])
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// The executable swap of end-to-end check 11: an unprivileged client, root
+// of its own user namespace, forks a child that points its executable at a
+// host program with prctl(PR_SET_MM_MAP), as checkpoint and restore does.
+// The client's own connect is proven, which shows the test reaches the
+// connect. After the swap /proc shows the host program, a path every later
+// step of the proof would pass, and the exec record makes the child's
+// connect unknown. A grandchild it forks after the swap is caught the same
+// way.
+func TestAnExecutableSwapIsCaught(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	_, bin := publicCopy(t)
+	res := runClient(t, cg, clientSpec{bin: bin, mode: "swap", unprivileged: true})
+	if res.NoCheckpointRestore {
+		t.Skip("this kernel has no CONFIG_CHECKPOINT_RESTORE: prctl(PR_SET_MM_MAP) does not exist, so no process can swap its executable")
+	}
+	if p := eventsOf(t, sink, res.PID, 1)[0].Program; p.Why != sensor.WhyProven || p.Path != bin {
+		t.Fatalf("before the swap: program %+v, want the proven %s", p, bin)
+	}
+	if res.Shown != swapTarget {
+		t.Fatalf("after the swap /proc/self/exe shows %q, want %s", res.Shown, swapTarget)
+	}
+	for _, pid := range []int{res.Child, res.Grandchild} {
+		ev := eventsOf(t, sink, pid, 1)[0]
+		if p := ev.Program; p.Why != sensor.WhyExeChanged || p.Path != "" {
+			t.Fatalf("pid %d after the swap: program %+v, want the executable changed", pid, p)
+		}
+		if got := ev.Program.Display(ev.Comm); !strings.HasPrefix(got, "unknown, executable changed") {
+			t.Fatalf("pid %d: the row says %q", pid, got)
 		}
 	}
 }

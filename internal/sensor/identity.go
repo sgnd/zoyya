@@ -21,6 +21,14 @@ type Kernel struct {
 	Process ProcessKey
 	ExeDev  uint32 // the device of the executable, in the kernel's encoding
 	ExeIno  uint64 // its inode
+	// NoExecRecord: the kernel holds no record of the file the process ran
+	// at its exec (the exec map was full, or the process is older than the
+	// programs and the daemon could not read it).
+	NoExecRecord bool
+	// ExeChanged: the executable is not the file the process ran at its
+	// exec. prctl(PR_SET_MM, PR_SET_MM_MAP) with exe_fd points it at any
+	// file the caller may run, without an exec.
+	ExeChanged bool
 }
 
 // FileID is a file as stat names it: its device, in the encoding user space
@@ -54,6 +62,14 @@ type Why uint8
 const (
 	// WhyGone: /proc gave nothing: the process ended, or the read was refused.
 	WhyGone Why = iota
+	// WhyNoExecRecord: the kernel holds no record of the process's exec.
+	WhyNoExecRecord
+	// WhyExeChanged: the process points its executable at another file than
+	// the one it ran at its exec.
+	WhyExeChanged
+	// WhyRecordLost: a record of the process's exec may have been lost, so
+	// the program the sensor holds for it may not be the one it runs.
+	WhyRecordLost
 	// WhyExeDiffers: the process runs another file than the kernel recorded,
 	// or its PID belongs to another process now.
 	WhyExeDiffers
@@ -70,10 +86,12 @@ type Program struct {
 	Why   Why
 }
 
-// Identify proves the path of the program the kernel recorded, in three
+// Identify proves the path of the program the kernel recorded, in four
 // steps; the first that fails leaves the path empty, so the program is
 // unknown and every rule that names a program treats it that way:
 //
+//  0. The kernel holds the record of the process's exec, and the
+//     executable it recorded at the hook is the file of that exec.
 //  1. /proc/<pid>/exe opens the file the kernel recorded, and the process
 //     has the start time the kernel recorded. Else the process ended, ran
 //     exec, or its PID was reused.
@@ -85,6 +103,12 @@ type Program struct {
 //     a host path for another file fails here, and so does a deleted file
 //     (" (deleted)" in the link).
 func Identify(h Host, k Kernel) Program {
+	switch {
+	case k.NoExecRecord:
+		return Program{Why: WhyNoExecRecord}
+	case k.ExeChanged:
+		return Program{Why: WhyExeChanged}
+	}
 	exe, err := h.Exe(k.Process.PID)
 	if err != nil {
 		return Program{Why: WhyGone}
@@ -113,41 +137,78 @@ func userDev(kernel uint32) uint64 {
 	return minor&0xff | major<<8 | (minor&^0xff)<<12
 }
 
+// KernelDev turns a device number as stat gives it to user space into the
+// kernel's own encoding, the one the programs record: the inverse of
+// userDev for every device the kernel's encoding holds (a major below 4096,
+// a minor below 2^20).
+func KernelDev(user uint64) uint32 {
+	major := (user >> 8) & 0xfff
+	minor := user&0xff | (user>>12)&0xfff00
+	return uint32(major<<20 | minor)
+}
+
+// TickNS is one clock tick of /proc/<pid>/stat in ns: USER_HZ is 100 on
+// every architecture zoyya supports.
+const TickNS = 1_000_000_000 / 100
+
 // startTicks turns a start time in ns since boot into the clock ticks
-// /proc/<pid>/stat prints. USER_HZ is 100 on every architecture zoyya
-// supports. zoyyad reads /proc from the host's time namespace, so no offset
-// applies.
-func startTicks(ns uint64) uint64 { return ns / (1_000_000_000 / 100) }
+// /proc/<pid>/stat prints. zoyyad reads /proc from the host's time
+// namespace, so no offset applies.
+func startTicks(ns uint64) uint64 { return ns / TickNS }
 
-// statStartField is the place of the start time among the fields after the
-// name in /proc/<pid>/stat: field 22, where the state is field 3.
-const statStartField = 22 - 3
+// Stat is what zoyya reads from /proc/<pid>/stat.
+type Stat struct {
+	Comm       string // the name the process gave itself
+	PPID       uint32 // its parent now; 0 for the first process and kthreadd
+	StartTicks uint64 // its start, in clock ticks since boot
+}
 
-// ParseStartTicks reads the start time from the text of /proc/<pid>/stat.
-// The name in parentheses is the program's own and may hold any character,
-// so the fields are counted after its last closing parenthesis.
-func ParseStartTicks(stat []byte) (uint64, error) {
+// The places of the fields read, among the fields after the name in
+// /proc/<pid>/stat, where the state (field 3) is the first.
+const (
+	statPPIDField  = 4 - 3
+	statStartField = 22 - 3
+)
+
+// ParseStat reads the text of /proc/<pid>/stat. The name in parentheses is
+// the program's own and may hold any character, so the fields are counted
+// after its last closing parenthesis.
+func ParseStat(stat []byte) (Stat, error) {
+	open := bytes.IndexByte(stat, '(')
 	end := bytes.LastIndexByte(stat, ')')
-	if end < 0 {
-		return 0, errors.New("no name in the stat line")
+	if open < 0 || end < open {
+		return Stat{}, errors.New("no name in the stat line")
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) <= statStartField {
-		return 0, fmt.Errorf("%d fields after the name in the stat line", len(fields))
+		return Stat{}, fmt.Errorf("%d fields after the name in the stat line", len(fields))
 	}
-	return strconv.ParseUint(fields[statStartField], 10, 64)
+	ppid, err := strconv.ParseUint(fields[statPPIDField], 10, 32)
+	if err != nil {
+		return Stat{}, fmt.Errorf("the parent in the stat line: %w", err)
+	}
+	start, err := strconv.ParseUint(fields[statStartField], 10, 64)
+	if err != nil {
+		return Stat{}, fmt.Errorf("the start in the stat line: %w", err)
+	}
+	return Stat{Comm: string(stat[open+1 : end]), PPID: uint32(ppid), StartTicks: start}, nil
 }
 
 // Display is the text of the program for the log: the proven path, the path
 // shown but not on the host after "not on the host: ", or the name the
-// process gave itself, marked as unknown. Only a proven path starts with
-// "/", so no other text can pass for one.
+// process gave itself, marked as unknown, with the cause when the kernel
+// gave it. Only a proven path starts with "/", so no other text can pass
+// for one.
 func (p Program) Display(comm string) string {
 	switch {
 	case p.Why == WhyProven:
 		return p.Path
 	case p.Why == WhyNotOnHost && p.Shown != "":
 		return "not on the host: " + p.Shown
+	case p.Why == WhyExeChanged:
+		return "unknown, executable changed (" + comm + ")"
+	case p.Why == WhyNoExecRecord:
+		return "unknown, no exec record (" + comm + ")"
 	}
 	return "unknown (" + comm + ")"
 }

@@ -53,15 +53,35 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	stat, err := os.ReadFile(dir + "/stat")
+	st, err := h.Stat(pid)
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	ticks, err := sensor.ParseStartTicks(stat)
+	return sensor.Exe{Link: link, File: file, StartTicks: st.StartTicks}, nil
+}
+
+// Stat reads /proc/<pid>/stat.
+func (h *procHost) Stat(pid uint32) (sensor.Stat, error) {
+	b, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
 	if err != nil {
-		return sensor.Exe{}, err
+		return sensor.Stat{}, err
 	}
-	return sensor.Exe{Link: link, File: file, StartTicks: ticks}, nil
+	return sensor.ParseStat(b)
+}
+
+// PIDs lists the processes in /proc.
+func (h *procHost) PIDs() ([]uint32, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var pids []uint32
+	for _, e := range entries {
+		if pid, err := strconv.ParseUint(e.Name(), 10, 32); err == nil && e.IsDir() {
+			pids = append(pids, uint32(pid))
+		}
+	}
+	return pids, nil
 }
 
 // InRoot opens path under pid 1's root: absolute names and ".." stay inside
@@ -94,6 +114,77 @@ func fileID(fd int) (sensor.FileID, error) {
 		return sensor.FileID{}, err
 	}
 	return sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, nil
+}
+
+// bpfExecMap is the exec map and its count of entries per account, as the
+// seed and the sweep use them.
+type bpfExecMap struct {
+	entries, accounts *ebpf.Map
+}
+
+func (m bpfExecMap) Add(k execKey, v execEntry) error {
+	if err := m.entries.Update(k, v, ebpf.UpdateNoExist); err != nil && !errors.Is(err, ebpf.ErrKeyExist) {
+		return err
+	}
+	return nil
+}
+
+func (m bpfExecMap) Keys() ([]execKey, error) {
+	var (
+		keys []execKey
+		k    execKey
+		v    execEntry
+	)
+	it := m.entries.Iterate()
+	for it.Next(&k, &v) {
+		keys = append(keys, k)
+	}
+	return keys, it.Err()
+}
+
+func (m bpfExecMap) Delete(k execKey) error {
+	if err := m.entries.Delete(k); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+		return err
+	}
+	return nil
+}
+
+// PruneAccounts removes the accounts whose count is 0. A process of that
+// account that starts between the read and the delete loses its count, so
+// its account may later hold one entry more than its share: a race of
+// microseconds once an hour, against a share of 32,768.
+func (m bpfExecMap) PruneAccounts() error {
+	var (
+		idle []uint32
+		uid  uint32
+		n    uint64
+	)
+	it := m.accounts.Iterate()
+	for it.Next(&uid, &n) {
+		if n == 0 {
+			idle = append(idle, uid)
+		}
+	}
+	err := it.Err()
+	for _, uid := range idle {
+		if derr := m.accounts.Delete(uid); derr != nil && !errors.Is(derr, ebpf.ErrKeyNotExist) {
+			err = errors.Join(err, derr)
+		}
+	}
+	return err
+}
+
+// perCPUSum sums the per-CPU counts in slot of m.
+func perCPUSum(m *ebpf.Map, slot uint32) (uint64, error) {
+	var perCPU []uint64
+	if err := m.Lookup(slot, &perCPU); err != nil {
+		return 0, err
+	}
+	var n uint64
+	for _, c := range perCPU {
+		n += c
+	}
+	return n, nil
 }
 
 // cgroup2Magic is the file system magic of a cgroup v2 tree.

@@ -1,18 +1,22 @@
 package linux
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
 // rawEvent builds the bytes of one record as the C struct conn_event lays
-// them out, from the offsets written beside each field in bpf/connect.c.
+// them out, from the offsets written beside each field in bpf/sensor.c.
 func rawEvent(family, proto uint16, addr []byte, port uint16) []byte {
 	b := make([]byte, 96)
 	le := binary.LittleEndian
@@ -33,6 +37,12 @@ func rawEvent(family, proto uint16, addr []byte, port uint16) []byte {
 	return b
 }
 
+// withFlags sets the flags of a connect record.
+func withFlags(b []byte, flags uint32) []byte {
+	binary.LittleEndian.PutUint32(b[92:], flags)
+	return b
+}
+
 func TestDecodeRecord(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -46,6 +56,8 @@ func TestDecodeRecord(t *testing.T) {
 		{"UDP over IPv6", rawEvent(10, 17, netip.MustParseAddr("2001:db8::53").AsSlice(), 53), "2001:db8::53", 53, 17, false},
 		{"an unknown family", rawEvent(1, 6, nil, 1), "", 0, 0, true},
 		{"a short record", rawEvent(2, 6, nil, 1)[:95], "", 0, 0, true},
+		{"a long record", append(rawEvent(2, 6, nil, 1), 0), "", 0, 0, true},
+		{"a flag this build does not know", withFlags(rawEvent(2, 6, nil, 1), 4), "", 0, 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,31 +84,215 @@ func TestDecodeRecord(t *testing.T) {
 	}
 }
 
-// The Go mirror of conn_event has the fields of the C type's BTF, in order,
-// at the same offsets and with the same sizes.
-func TestTheRecordMirrorsTheCType(t *testing.T) {
-	spec := loadTestSpec(t)
-	var st *btf.Struct
-	if err := spec.Types.TypeByName("conn_event", &st); err != nil {
+// The flags of a connect record become the kernel's facts for the proof.
+func TestDecodeRecordFlags(t *testing.T) {
+	tests := []struct {
+		flags              uint32
+		noRecord, exeSwaps bool
+	}{
+		{0, false, false},
+		{connNoExecRecord, true, false},
+		{connExeChanged, false, true},
+	}
+	for _, tt := range tests {
+		r, err := decodeRecord(withFlags(rawEvent(2, 6, []byte{192, 0, 2, 1}, 443), tt.flags))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.kernel.NoExecRecord != tt.noRecord || r.kernel.ExeChanged != tt.exeSwaps {
+			t.Errorf("flags %#x: kernel %+v", tt.flags, r.kernel)
+		}
+	}
+}
+
+// rawProc builds the bytes of one process record as struct proc_event lays
+// them out.
+func rawProc(kind uint32) []byte {
+	b := make([]byte, 64)
+	le := binary.LittleEndian
+	le.PutUint64(b[0:], 12_340_000_000) // start
+	le.PutUint64(b[8:], 5_000_000_000)  // parent_start
+	le.PutUint64(b[16:], 1234)          // exe_ino
+	le.PutUint64(b[24:], 99)            // time
+	le.PutUint32(b[32:], 8<<20|1)       // exe_dev
+	le.PutUint32(b[36:], 42)            // tgid
+	le.PutUint32(b[40:], 7)             // parent_tgid
+	le.PutUint32(b[44:], kind)
+	copy(b[48:64], "git\x00garbage")
+	return b
+}
+
+func TestDecodeProcRecord(t *testing.T) {
+	p, err := decodeProcRecord(rawProc(procExec))
+	if err != nil {
 		t.Fatal(err)
 	}
-	goType := reflect.TypeFor[connEvent]()
-	if uintptr(st.Size) != goType.Size() || goType.Size() != recordSize {
-		t.Fatalf("C size %d, Go size %d, recordSize %d", st.Size, goType.Size(), recordSize)
+	want := sensor.Kernel{Process: sensor.ProcessKey{PID: 42, Start: 12_340_000_000}, ExeDev: 8<<20 | 1, ExeIno: 1234}
+	if p.kind != procExec || p.kernel != want || p.comm != "git" || p.parent != (sensor.ProcessKey{}) {
+		t.Errorf("exec %+v", p)
+	}
+	p, err = decodeProcRecord(rawProc(procFork))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.kind != procFork || p.kernel.Process != want.Process || p.kernel.ExeIno != 0 ||
+		p.parent != (sensor.ProcessKey{PID: 7, Start: 5_000_000_000}) {
+		t.Errorf("fork %+v", p)
+	}
+	for _, raw := range [][]byte{rawProc(3), rawProc(0), rawProc(procExec)[:63]} {
+		if p, err := decodeProcRecord(raw); err == nil {
+			t.Errorf("decoded %+v", p)
+		}
+	}
+}
+
+// The Go mirrors have the fields of the C types' BTF, in order, at the same
+// offsets and with the same sizes: the two records, and the key and value
+// of the exec map.
+func TestTheMirrorsMatchTheCTypes(t *testing.T) {
+	spec := loadTestSpec(t)
+	compareStruct(t, spec, "conn_event", reflect.TypeFor[connEvent](), recordSize)
+	compareStruct(t, spec, "proc_event", reflect.TypeFor[procEvent](), procRecordSize)
+	compareStruct(t, spec, "proc_key", reflect.TypeFor[execKey](), 16)
+	compareStruct(t, spec, "exec_entry", reflect.TypeFor[execEntry](), 32)
+}
+
+func compareStruct(t *testing.T, spec *ebpf.CollectionSpec, name string, goType reflect.Type, size uintptr) {
+	t.Helper()
+	var st *btf.Struct
+	if err := spec.Types.TypeByName(name, &st); err != nil {
+		t.Fatal(err)
+	}
+	if uintptr(st.Size) != goType.Size() || goType.Size() != size {
+		t.Fatalf("%s: C size %d, Go size %d, want %d", name, st.Size, goType.Size(), size)
 	}
 	if len(st.Members) != goType.NumField() {
-		t.Fatalf("C has %d fields, Go %d", len(st.Members), goType.NumField())
+		t.Fatalf("%s: C has %d fields, Go %d", name, len(st.Members), goType.NumField())
 	}
 	for i, m := range st.Members {
 		f := goType.Field(i)
-		size, err := btf.Sizeof(m.Type)
+		msize, err := btf.Sizeof(m.Type)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.EqualFold(strings.ReplaceAll(m.Name, "_", ""), f.Name) ||
-			uintptr(m.Offset.Bytes()) != f.Offset || uintptr(size) != f.Type.Size() {
-			t.Errorf("field %d: C %s at %d size %d, Go %s at %d size %d",
-				i, m.Name, m.Offset.Bytes(), size, f.Name, f.Offset, f.Type.Size())
+			uintptr(m.Offset.Bytes()) != f.Offset || uintptr(msize) != f.Type.Size() {
+			t.Errorf("%s field %d: C %s at %d size %d, Go %s at %d size %d",
+				name, i, m.Name, m.Offset.Bytes(), msize, f.Name, f.Offset, f.Type.Size())
 		}
+	}
+}
+
+// procBytes encodes e as the ring carries it.
+func procBytes(t *testing.T, e procEvent) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := binary.Write(&b, binary.LittleEndian, e); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+type sliceSink []sensor.Event
+
+func (s *sliceSink) Observe(ev sensor.Event) { *s = append(*s, ev) }
+
+// The records of the ring, in the kernel's order: the first process (read
+// at start) forks git, git forks a child that runs curl, and curl connects.
+// The connect's event has curl proven, git and the first process as its
+// parents, and the chain whole. A parent whose exec could not be proven (it
+// ended before its record was read) is in the chain without a path.
+func TestHandleRecordGivesEachConnectItsParents(t *testing.T) {
+	const s = 1_000_000_000
+	gitFile := sensor.FileID{Dev: 0x801, Ino: 40}
+	host := fakeProcs{
+		procs: map[uint32]fakeProc{
+			7:  {exe: exeAt("/usr/bin/git", gitFile, 5*s/sensor.TickNS)},
+			42: {exe: exeAt("/usr/bin/curl", curlID, 12_340_000_000/sensor.TickNS)},
+		},
+		files: map[string]sensor.FileID{"/usr/bin/git": gitFile, "/usr/bin/curl": curlID},
+	}
+	l := sensor.NewLineage(16)
+	l.Seed(sensor.ProcessKey{PID: 1, Start: 2 * sensor.TickNS}, sensor.Program{Path: "/sbin/init", Shown: "/sbin/init", Why: sensor.WhyProven}, "init", true)
+	var sink sliceSink
+	lost := uint64(0)
+	recs := &records{host: host, lineage: l, sink: &sink, procLost: func() (uint64, error) { return lost, nil }}
+	raws := [][]byte{
+		procBytes(t, procEvent{Kind: procFork, Tgid: 7, Start: 5 * s, ParentTgid: 1, ParentStart: 2 * sensor.TickNS}),
+		procBytes(t, procEvent{Kind: procExec, Tgid: 7, Start: 5 * s, ExeDev: 8<<20 | 1, ExeIno: 40, Comm: [16]byte{'g', 'i', 't'}}),
+		procBytes(t, procEvent{Kind: procFork, Tgid: 42, Start: 12_340_000_000, ParentTgid: 7, ParentStart: 5 * s}),
+		procBytes(t, procEvent{Kind: procExec, Tgid: 42, Start: 12_340_000_000, ExeDev: 8<<20 | 1, ExeIno: 30, Comm: [16]byte{'c', 'u', 'r', 'l'}}),
+		rawEvent(2, 6, []byte{192, 0, 2, 1}, 443),
+	}
+	for _, raw := range raws {
+		if err := recs.handle(raw, time.Unix(1, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sink) != 1 {
+		t.Fatalf("%d events, want 1", len(sink))
+	}
+	ev := sink[0]
+	if len(ev.Parents) != 2 || ev.Parents[0].Program.Path != "/usr/bin/git" || ev.Parents[0].Comm != "git" ||
+		ev.Parents[1].Program.Path != "/sbin/init" || !ev.ParentsKnown || !ev.Seen.Equal(time.Unix(1, 0)) {
+		t.Fatalf("event %+v; want git and init as parents, the chain whole", ev)
+	}
+	// git ends: a new exec record of curl's parent can no longer be proven.
+	delete(host.procs, 7)
+	if err := recs.handle(procBytes(t, procEvent{Kind: procExec, Tgid: 7, Start: 5 * s, ExeDev: 8<<20 | 1, ExeIno: 40}),
+		time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := recs.handle(rawEvent(2, 6, []byte{192, 0, 2, 1}, 443), time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if p := sink[1].Parents[0].Program; p.Path != "" || p.Why != sensor.WhyGone {
+		t.Fatalf("parent %+v; want no path", p)
+	}
+	if err := recs.handle(make([]byte, 80), time.Unix(3, 0)); err == nil {
+		t.Fatal("a record of 80 bytes was taken")
+	}
+}
+
+// When a process record was lost, the next connect finds the parent that
+// has its program from a fork alone not known: its exec record may be the
+// lost one. A count that cannot be read counts as a loss.
+func TestALostProcessRecordMakesInheritedParentsNotKnown(t *testing.T) {
+	const s = 1_000_000_000
+	gitFile := sensor.FileID{Dev: 0x801, Ino: 40}
+	host := fakeProcs{
+		procs: map[uint32]fakeProc{7: {exe: exeAt("/usr/bin/git", gitFile, 5*s/sensor.TickNS)}},
+		files: map[string]sensor.FileID{"/usr/bin/git": gitFile},
+	}
+	for _, tt := range []struct {
+		name string
+		lost func() (uint64, error)
+	}{
+		{"the count grew", func() (uint64, error) { return 1, nil }},
+		{"the count cannot be read", func() (uint64, error) { return 0, errors.New("bad file descriptor") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := sensor.NewLineage(16)
+			l.Seed(sensor.ProcessKey{PID: 1, Start: 2 * sensor.TickNS},
+				sensor.Program{Path: "/sbin/init", Shown: "/sbin/init", Why: sensor.WhyProven}, "init", true)
+			var sink sliceSink
+			recs := &records{host: host, lineage: l, sink: &sink, procLost: tt.lost}
+			for _, raw := range [][]byte{
+				procBytes(t, procEvent{Kind: procFork, Tgid: 7, Start: 5 * s, ParentTgid: 1, ParentStart: 2 * sensor.TickNS}),
+				procBytes(t, procEvent{Kind: procExec, Tgid: 7, Start: 5 * s, ExeDev: 8<<20 | 1, ExeIno: 40}),
+				// 41 forked by git: its exec record is the one lost.
+				procBytes(t, procEvent{Kind: procFork, Tgid: 41, Start: 6 * s, ParentTgid: 7, ParentStart: 5 * s}),
+				procBytes(t, procEvent{Kind: procFork, Tgid: 42, Start: 12_340_000_000, ParentTgid: 41, ParentStart: 6 * s}),
+				rawEvent(2, 6, []byte{192, 0, 2, 1}, 443),
+			} {
+				if err := recs.handle(raw, time.Unix(1, 0)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ps := sink[0].Parents
+			if len(ps) != 3 || ps[0].Program.Why != sensor.WhyRecordLost || ps[1].Program.Path != "/usr/bin/git" {
+				t.Fatalf("parents %+v; want 41 not known, then the proven git", ps)
+			}
+		})
 	}
 }

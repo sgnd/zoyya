@@ -35,3 +35,19 @@ func TestLostCheck(t *testing.T) {
 		})
 	}
 }
+
+// A lost exec or fork record makes the parents it may concern not known.
+func TestLostProcCheck(t *testing.T) {
+	if c := lostProcCheck(0, nil); c.Name != "lost process records" || c.Status != sensor.OK || c.Fix != "" {
+		t.Fatalf("%+v", c)
+	}
+	c := lostProcCheck(3, nil)
+	if c.Status != sensor.Fail || c.Fix == "" ||
+		c.Message != "3 exec or fork record(s) since zoyyad started were lost: the ring was full, and parents whose record may be among them show as not known" {
+		t.Fatalf("%+v", c)
+	}
+	if c := lostProcCheck(0, errors.New("bad file descriptor")); c.Status != sensor.Fail ||
+		c.Message != "the count of lost process records cannot be read: bad file descriptor" {
+		t.Fatalf("%+v", c)
+	}
+}

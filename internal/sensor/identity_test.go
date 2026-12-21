@@ -110,35 +110,97 @@ func TestStartTicks(t *testing.T) {
 	}
 }
 
-func TestParseStartTicks(t *testing.T) {
+func TestParseStat(t *testing.T) {
 	tests := []struct {
 		name string
 		stat string
-		want uint64
+		want Stat
 		err  bool
 	}{
-		{"a plain line", "42 (curl) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000 10 18446744073709551615", 1234, false},
-		{"a name with spaces and parentheses", "42 (a) b) (c) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000", 1234, false},
-		{"too few fields", "42 (curl) S 1 42", 0, true},
-		{"no name", "42 curl S 1", 0, true},
-		{"not a number", "42 (curl) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 x 1000", 0, true},
+		{"a plain line", "42 (curl) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000 10 18446744073709551615",
+			Stat{Comm: "curl", PPID: 1, StartTicks: 1234}, false},
+		{"a name with spaces and parentheses", "42 (a) b) (c) S 7 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000",
+			Stat{Comm: "a) b) (c", PPID: 7, StartTicks: 1234}, false},
+		{"the first process", "1 (systemd) S 0 1 1 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 2 1000",
+			Stat{Comm: "systemd", PPID: 0, StartTicks: 2}, false},
+		{"too few fields", "42 (curl) S 1 42", Stat{}, true},
+		{"no name", "42 curl S 1", Stat{}, true},
+		{"a closing parenthesis before the opening one", "42 )curl( S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234", Stat{}, true},
+		{"a start that is not a number", "42 (curl) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 x 1000", Stat{}, true},
+		{"a parent that is not a number", "42 (curl) S p 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000", Stat{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseStartTicks([]byte(tt.stat))
+			got, err := ParseStat([]byte(tt.stat))
 			if (err != nil) != tt.err || got != tt.want {
-				t.Fatalf("ParseStartTicks = %d, %v; want %d, error %v", got, err, tt.want, tt.err)
+				t.Fatalf("ParseStat = %+v, %v; want %+v, error %v", got, err, tt.want, tt.err)
 			}
 		})
 	}
 }
 
-func FuzzParseStartTicks(f *testing.F) {
+func FuzzParseStat(f *testing.F) {
 	f.Add([]byte("42 (curl) S 1 42 42 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 1234 1000"))
 	f.Add([]byte("1 ())) R"))
+	f.Add([]byte(")("))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		_, _ = ParseStartTicks(b)
+		_, _ = ParseStat(b)
 	})
+}
+
+// KernelDev is the inverse of userDev for every device the kernel's own
+// encoding holds: the daemon writes exec entries for the processes it reads
+// from /proc in the encoding the programs record.
+func TestKernelDev(t *testing.T) {
+	tests := []struct {
+		name string
+		user uint64
+		want uint32
+	}{
+		{"8:1", 0x801, 8<<20 | 1},
+		{"259:3", 0x10303, 259<<20 | 3},
+		{"0:300", 0x10002c, 300},
+		{"4095:1048575, the largest", 0xffff_ffff, 4095<<20 | 1048575},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := KernelDev(tt.user)
+			if got != tt.want {
+				t.Fatalf("KernelDev(%#x) = %#x, want %#x", tt.user, got, tt.want)
+			}
+			if back := userDev(got); back != tt.user {
+				t.Fatalf("userDev(KernelDev(%#x)) = %#x", tt.user, back)
+			}
+		})
+	}
+}
+
+// What the kernel says at the hook decides before /proc is read: a process
+// without an exec record, or whose executable is not the file of its exec,
+// is unknown even when /proc and the host agree on a path.
+func TestIdentifyTrustsTheExecRecordFirst(t *testing.T) {
+	h := fakeHost{exe: map[uint32]Exe{42: {Link: "/usr/bin/curl", File: curlFile, StartTicks: 1234}},
+		files: map[string]FileID{"/usr/bin/curl": curlFile}}
+	tests := []struct {
+		name string
+		k    func(*Kernel)
+		why  Why
+	}{
+		{"no exec record", func(k *Kernel) { k.NoExecRecord = true }, WhyNoExecRecord},
+		{"the executable changed since the exec", func(k *Kernel) { k.ExeChanged = true }, WhyExeChanged},
+		{"both", func(k *Kernel) { k.NoExecRecord, k.ExeChanged = true, true }, WhyNoExecRecord},
+		{"neither", func(*Kernel) {}, WhyProven},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := curlKernel
+			tt.k(&k)
+			got := Identify(h, k)
+			if got.Why != tt.why || (got.Path != "") != (tt.why == WhyProven) {
+				t.Fatalf("Identify = %+v, want why %v", got, tt.why)
+			}
+		})
+	}
 }
 
 func TestDisplay(t *testing.T) {
@@ -152,6 +214,8 @@ func TestDisplay(t *testing.T) {
 		{"not on the host", Program{Shown: "/usr/bin/curl", Why: WhyNotOnHost}, "curl", "not on the host: /usr/bin/curl"},
 		{"gone", Program{Why: WhyGone}, "curl", "unknown (curl)"},
 		{"another file", Program{Shown: "/usr/bin/wget", Why: WhyExeDiffers}, "wget", "unknown (wget)"},
+		{"the executable changed", Program{Why: WhyExeChanged}, "curl", "unknown, executable changed (curl)"},
+		{"no exec record", Program{Why: WhyNoExecRecord}, "curl", "unknown, no exec record (curl)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
