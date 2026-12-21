@@ -75,7 +75,7 @@ static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 f
 #define BPF_MAP_TYPE_RINGBUF 27
 
 // conn is the ring the daemon reads events from. A full ring loses the
-// event, which the daemon counts; the connect goes on.
+// event, and nothing counts the loss yet; the connect goes on.
 struct {
 	int (*type)[BPF_MAP_TYPE_RINGBUF];
 	int (*max_entries)[4 << 20];
