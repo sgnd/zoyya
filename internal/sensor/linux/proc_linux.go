@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
@@ -16,7 +17,8 @@ import (
 // through root, /proc/1/root opened at start. The view of /proc/1/root does
 // not depend on the mount namespace or sandbox zoyyad itself runs in.
 type procHost struct {
-	root *os.File
+	root      *os.File
+	btrfsSeen atomic.Bool // an executable it opened was on btrfs
 }
 
 func openProcHost() (*procHost, error) {
@@ -42,6 +44,9 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 		return sensor.Exe{}, err
 	}
 	file, err := fileID(fd)
+	if onBtrfs(fd) {
+		h.btrfsSeen.Store(true)
+	}
 	_ = unix.Close(fd)
 	if err != nil {
 		return sensor.Exe{}, err
@@ -69,6 +74,16 @@ func (h *procHost) InRoot(path string) (sensor.FileID, error) {
 	}
 	defer unix.Close(fd)
 	return fileID(fd)
+}
+
+// rootOnBtrfs tells whether pid 1's root is on btrfs.
+func (h *procHost) rootOnBtrfs() bool { return onBtrfs(int(h.root.Fd())) }
+
+// onBtrfs tells whether the file of fd is on btrfs; a file whose file
+// system cannot be read counts as not.
+func onBtrfs(fd int) bool {
+	var fs unix.Statfs_t
+	return unix.Fstatfs(fd, &fs) == nil && fs.Type == unix.BTRFS_SUPER_MAGIC
 }
 
 func fileID(fd int) (sensor.FileID, error) {

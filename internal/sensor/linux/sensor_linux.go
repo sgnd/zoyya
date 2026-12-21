@@ -43,6 +43,8 @@ type Sensor struct {
 
 	mu     sync.Mutex
 	checks []sensor.Check
+	host   *procHost // set once the host is open: then the btrfs line is known
+	rootFS bool      // the root file system is btrfs
 }
 
 // New makes a sensor. Nothing is probed or loaded until Run.
@@ -54,12 +56,16 @@ func New(o Options) *Sensor {
 	return &Sensor{cgroup: cg}
 }
 
-// Checks returns what the sensor found so far: the probes, then whether the
-// programs are attached.
+// Checks returns what the sensor found so far: the probes, whether the
+// programs are attached, and whether programs are on btrfs.
 func (s *Sensor) Checks() []sensor.Check {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.checks)
+	checks := slices.Clone(s.checks)
+	if s.host != nil {
+		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load()))
+	}
+	return checks
 }
 
 func (s *Sensor) addChecks(c ...sensor.Check) {
@@ -106,6 +112,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		return s.failed(err)
 	}
 	defer host.Close()
+	s.mu.Lock()
+	s.host, s.rootFS = host, host.rootOnBtrfs()
+	s.mu.Unlock()
 	rd, err := ringbuf.NewReader(coll.Maps["conn"])
 	if err != nil {
 		return s.failed(fmt.Errorf("reading the ring: %w", err))
