@@ -69,7 +69,7 @@ func TestObserverWritesARowForEachConnect(t *testing.T) {
 	got := connRows(t, dir)
 	want := []connRow{
 		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "allow", "mode", "silent-allow", 443},
-		{"/usr/bin/git (not on the host)", "1001", "out", "", "unknown", "198.51.100.7", "udp", "allow", "mode", "silent-allow", 53},
+		{"not on the host: /usr/bin/git", "1001", "out", "", "unknown", "198.51.100.7", "udp", "allow", "mode", "silent-allow", 53},
 		{"unknown (gone)", "0", "out", "", "unknown", "2001:db8::1", "132", "allow", "mode", "silent-allow", 80},
 	}
 	if len(got) != len(want) {

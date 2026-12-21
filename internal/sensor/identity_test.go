@@ -149,7 +149,7 @@ func TestDisplay(t *testing.T) {
 		want string
 	}{
 		{"proven", Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: WhyProven}, "curl", "/usr/bin/curl"},
-		{"not on the host", Program{Shown: "/usr/bin/curl", Why: WhyNotOnHost}, "curl", "/usr/bin/curl (not on the host)"},
+		{"not on the host", Program{Shown: "/usr/bin/curl", Why: WhyNotOnHost}, "curl", "not on the host: /usr/bin/curl"},
 		{"gone", Program{Why: WhyGone}, "curl", "unknown (curl)"},
 		{"another file", Program{Shown: "/usr/bin/wget", Why: WhyExeDiffers}, "wget", "unknown (wget)"},
 	}

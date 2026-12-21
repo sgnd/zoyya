@@ -139,14 +139,15 @@ func ParseStartTicks(stat []byte) (uint64, error) {
 }
 
 // Display is the text of the program for the log: the proven path, the path
-// shown but not on the host, marked so, or the name the process gave
-// itself, marked as unknown. Only a proven path starts with "/".
+// shown but not on the host after "not on the host: ", or the name the
+// process gave itself, marked as unknown. Only a proven path starts with
+// "/", so no other text can pass for one.
 func (p Program) Display(comm string) string {
 	switch {
 	case p.Why == WhyProven:
 		return p.Path
 	case p.Why == WhyNotOnHost && p.Shown != "":
-		return p.Shown + " (not on the host)"
+		return "not on the host: " + p.Shown
 	}
 	return "unknown (" + comm + ")"
 }
