@@ -374,27 +374,31 @@ static __always_inline void exec_drop(struct proc_key *key)
 // place of any entry key has. An account past its share, a full map, or a
 // full exec_uids leaves the process without an entry, and the miss is
 // counted: the last two as a full map.
+//
+// Every path runs on to the one count at the end, with no return before
+// it: clang laid out an early return of this function as a block after the
+// program's exit, which jumped back into the program.
 static __always_inline void exec_put(struct proc_key *key, struct exec_entry *val)
 {
 	__u32 zero = 0;
-	int charged;
+	int charged, miss = -1;
 
 	exec_drop(key);
 	charged = charge(val->uid);
 	if (charged == AT_SHARE) {
-		count(&exec_misses, MISS_SHARE);
+		miss = MISS_SHARE;
 		bpf_map_update_elem(&exec_share_uid, &zero, &val->uid, BPF_ANY);
-		return;
+	} else if (charged == NO_ROOM) {
+		miss = MISS_FULL;
+	} else {
+		val->flags = EXEC_CHARGED;
+		if (bpf_map_update_elem(&exec_map, key, val, BPF_ANY) != 0) {
+			uncharge(val->uid);
+			miss = MISS_FULL;
+		}
 	}
-	if (charged == NO_ROOM) {
-		count(&exec_misses, MISS_FULL);
-		return;
-	}
-	val->flags = EXEC_CHARGED;
-	if (bpf_map_update_elem(&exec_map, key, val, BPF_ANY) != 0) {
-		uncharge(val->uid);
-		count(&exec_misses, MISS_FULL);
-	}
+	if (miss >= 0)
+		count(&exec_misses, miss);
 }
 
 // watched tells whether the current task is in the sensor's cgroup.
