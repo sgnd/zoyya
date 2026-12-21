@@ -799,6 +799,12 @@ func newestMap(t *testing.T, name string) *ebpf.Map {
 
 // connectAfterAThreadEnded starts a thread, lets it end, then connects over
 // TCP on IPv4 from the process that is left.
+//
+// A goroutine that exits while locked to its thread ends that thread, but
+// never the main thread: the Go runtime wedges the main thread instead
+// (mexit), and the main goroutine waiting below leaves the main thread
+// free to run the goroutine. So a goroutine that lands on the main thread
+// keeps it, locked, and the next one runs on another thread, which ends.
 func connectAfterAThreadEnded() error {
 	if err := loopbackUp(); err != nil {
 		return err
@@ -807,18 +813,26 @@ func connectAfterAThreadEnded() error {
 	if err != nil {
 		return err
 	}
+	pid := os.Getpid()
 	tids := make(chan int)
-	go func() {
-		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
-		tids <- unix.Gettid()
-	}()
-	task := fmt.Sprintf("/proc/self/task/%d", <-tids)
+	tid := pid
+	for tid == pid {
+		go func() {
+			runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+			tids <- unix.Gettid()
+			if unix.Gettid() == pid {
+				select {} // keep the main thread, so the next goroutine runs on another
+			}
+		}()
+		tid = <-tids
+	}
+	task := fmt.Sprintf("/proc/self/task/%d", tid)
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		if _, err := os.Stat(task); errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the thread %s did not end", task)
+			return fmt.Errorf("the thread %s of process %d did not end", task, pid)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
