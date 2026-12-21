@@ -45,6 +45,8 @@ Under that license, PT Efolusi Dunia Teknologi may:
 - release them without publishing their source code under the AGPL.
 
 The zoyya in this repository stays open source under the AGPL-3.0.
+The eBPF programs in the `bpf/` folder are under the GPL-2.0-only instead;
+they have the same copyright holder, and a commercial license covers them too.
 Contributions are covered by the [CLA](CLA.md), which lets the copyright
 holder license them this way.
 

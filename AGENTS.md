@@ -6,6 +6,7 @@ Rules for AI coding agents working in this repository.
 
 - Go module `github.com/sgnd/zoyya`. Entry points `cmd/zoyya` (the command line) and `cmd/zoyyad` (the daemon).
 - `make gate` runs the gofmt check, `go vet`, `go test -race`, the build, and the notices and licence check. Run it before you say a change is ready.
+- `make ebpf` builds the eBPF objects from `bpf/` with the pinned clang. The objects are committed, so the gate needs no clang; CI builds them again and fails on any difference. The privileged sensor tests run in CI only (`go test -tags privileged -exec sudo`).
 
 ## Layout
 
@@ -25,6 +26,9 @@ Rules for AI coding agents working in this repository.
 | `internal/daemon` | The daemon core: caller identity, tier checks and the handlers. The account comes from the kernel, never from a request; the caller kind comes from `internal/caller`, and an unknown caller is stopped like an agent. A plain handler is read tier; a command above read tier is a change command with an evaluator, whose tier for each call must be one its row in `internal/tier` names, and a call that loosens needs the person check |
 | `internal/daemon/api` | The socket's wire format: one JSON request per line, answered by the `internal/out` envelope plus the request id. No platform code |
 | `internal/daemon/transport` | The local socket, its folder and the peer's identity from the kernel, per system (build tags). Modes are set as a file is made or through an open descriptor, never by path. Other systems answer `PLATFORM_UNSUPPORTED` |
+| `internal/sensor` | The seam to the platform sensor: the `Sensor` and `Sink` interfaces, the event of one connect, the proof of a program's path (PID with its start time, the file the kernel ran, the path looked up again in pid 1's mount namespace), and a fake. No platform code |
+| `internal/sensor/linux` | The Linux sensor: loads the eBPF objects (embedded from `objects/`), probes the kernel per program type and helper, attaches to the cgroup tree and reads the ring. This step only observes: every program returns 1 (allow) |
+| `bpf` | The eBPF C sources, GPL-2.0-only, with the licence file and an SPDX line in each file. Written from the kernel's documented interfaces; no kernel header, no copied code |
 | `tools/notices` | The licence check and `THIRD_PARTY_NOTICES`: the modules linked into `zoyya` and `zoyyad` per system, their licence texts, the allow list. A development tool, not part of zoyya; it reads the module cache and starts no process but `go list` |
 
 ## Commands
@@ -41,7 +45,7 @@ Rules for AI coding agents working in this repository.
 - zoyya is written from its own feature list. Never copy code from LuLu (GPL-3.0), Little Snitch (closed) or any project under another licence.
 - Only code under a licence on the allow list in `tools/notices/allow.go` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, and public domain for the SQLite source) may be linked as a library.
 - A change that adds or updates a module runs `make notices` and commits `THIRD_PARTY_NOTICES` in the same change. Never edit that file or the allow list to make the check pass.
-- eBPF programs, when they come, live in their own folder under GPL-2.0, with the licence file beside them. Everything else is AGPL-3.0 (see `LICENSE`).
+- eBPF programs live in `bpf/` under GPL-2.0-only, with the licence file beside them and an SPDX line in each file. Every program has one exit; until the sensor enforces rules, it returns 1 (allow). Everything else is AGPL-3.0 (see `LICENSE`).
 - The free command line stores no credential and no secret. Paid code never enters this repository.
 - Do not weaken a test, a gate or a policy to make a change pass.
 - Do not change repository settings, CI permissions or release files unless the task says so.

@@ -1,0 +1,3 @@
+The eBPF objects in this folder are built by `make ebpf` from the sources
+in bpf/ and are under the GPL-2.0-only, as those sources are (bpf/LICENSE).
+zoyyad carries them as data and loads them into the kernel.

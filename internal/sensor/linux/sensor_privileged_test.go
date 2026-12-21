@@ -1,0 +1,403 @@
+//go:build linux && privileged
+
+// The privileged tests load the programs into the running kernel. They run
+// as root in CI (go test -tags privileged -exec sudo), and attach only to a
+// cgroup made for the test; each client runs inside it and in a network
+// namespace of its own, so no mistake here reaches the runner's own network.
+
+package linux
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/sensor"
+	"golang.org/x/sys/unix"
+)
+
+const helperEnv = "ZOYYA_SENSOR_TEST_HELPER"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(helperEnv); mode != "" {
+		if err := helper(mode); err != nil {
+			fmt.Fprintln(os.Stderr, "helper:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// clientResult is what the connect helper did.
+type clientResult struct {
+	PID              int
+	TCP4, TCP6, UDP4 int // the ports it connected to
+}
+
+// asClient is the environment of this process with the helper mode set to
+// connect. The first of two equal names would win in the program that
+// execs, so the old one is taken out.
+func asClient() []string {
+	env := []string{helperEnv + "=connect"}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, helperEnv+"=") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+func helper(mode string) error {
+	switch mode {
+	case "connect":
+		return connectClient()
+	case "mntns":
+		// Show the test binary at /usr/bin/true in a mount namespace of its
+		// own, and run it from there.
+		if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+			return err
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := unix.Mount(self, "/usr/bin/true", "", unix.MS_BIND, ""); err != nil {
+			return err
+		}
+		return syscall.Exec("/usr/bin/true", []string{"/usr/bin/true"}, asClient())
+	case "overlay":
+		return runFromOverlay(os.Getenv("ZOYYA_SENSOR_TEST_DIR"))
+	case "sensor":
+		return runSensorUntilKilled(os.Getenv("ZOYYA_SENSOR_TEST_CGROUP"))
+	}
+	return fmt.Errorf("no helper %q", mode)
+}
+
+// connectClient brings up the loopback of its new network namespace, then
+// connects over TCP on IPv4 and IPv6 and over UDP on IPv4. It fails when
+// any connect fails.
+func connectClient() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	ifr, err := unix.NewIfreq("lo")
+	if err == nil {
+		err = unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr)
+	}
+	if err == nil {
+		ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+		err = unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+	}
+	_ = unix.Close(fd)
+	if err != nil {
+		return fmt.Errorf("bringing up lo: %w", err)
+	}
+	res := clientResult{PID: os.Getpid()}
+	for _, c := range []struct {
+		network, addr string
+		port          *int
+	}{{"tcp4", "127.0.0.1:0", &res.TCP4}, {"tcp6", "[::1]:0", &res.TCP6}} {
+		ln, err := net.Listen(c.network, c.addr)
+		if err != nil {
+			return err
+		}
+		conn, err := net.Dial(c.network, ln.Addr().String())
+		if err != nil {
+			return fmt.Errorf("connect over %s: %w", c.network, err)
+		}
+		_ = conn.Close()
+		_ = ln.Close()
+		*c.port = ln.Addr().(*net.TCPAddr).Port
+	}
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer pc.Close()
+	conn, err := net.Dial("udp4", pc.LocalAddr().String())
+	if err != nil {
+		return fmt.Errorf("connect over udp4: %w", err)
+	}
+	if _, err := conn.Write([]byte("x")); err != nil {
+		return err
+	}
+	_ = conn.Close()
+	res.UDP4 = pc.LocalAddr().(*net.UDPAddr).Port
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// runFromOverlay copies the test binary into the lower layer of an
+// overlayfs mounted in a mount namespace of its own, and runs it from there.
+func runFromOverlay(dir string) error {
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return err
+	}
+	for _, d := range []string{"lower", "upper", "work", "merged"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			return err
+		}
+	}
+	self, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer self.Close()
+	dst, err := os.OpenFile(filepath.Join(dir, "lower", "client"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, self); err != nil {
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s",
+		filepath.Join(dir, "lower"), filepath.Join(dir, "upper"), filepath.Join(dir, "work"))
+	merged := filepath.Join(dir, "merged")
+	if err := unix.Mount("overlay", merged, "overlay", 0, opts); err != nil {
+		return err
+	}
+	client := filepath.Join(merged, "client")
+	return syscall.Exec(client, []string{client}, asClient())
+}
+
+// runSensorUntilKilled runs a sensor on cgroup, says "attached" once its
+// programs are attached, and runs until it is killed.
+func runSensorUntilKilled(cgroup string) error {
+	s := New(Options{Cgroup: cgroup})
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(context.Background(), discard{}) }()
+	for range 200 {
+		select {
+		case err := <-errc:
+			return fmt.Errorf("the sensor stopped: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if attached(s) {
+			fmt.Println("attached")
+			return <-errc
+		}
+	}
+	return fmt.Errorf("the programs were not attached: %+v", s.Checks())
+}
+
+type discard struct{}
+
+func (discard) Observe(sensor.Event) {}
+
+// chanSink hands events to the test; when the test does not keep up, they
+// are dropped, as the log's queue drops them.
+type chanSink chan sensor.Event
+
+func (c chanSink) Observe(ev sensor.Event) {
+	select {
+	case c <- ev:
+	default:
+	}
+}
+
+func attached(s *Sensor) bool {
+	for _, c := range s.Checks() {
+		if c.Name == "programs" && c.OK {
+			return true
+		}
+	}
+	return false
+}
+
+// testCgroup makes a cgroup for the test under the root and returns its
+// path and an open handle to start clients in it.
+func testCgroup(t *testing.T) (string, *os.File) {
+	t.Helper()
+	path := filepath.Join(rootCgroup, "zoyya-test-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = f.Close()
+		if err := os.Remove(path); err != nil {
+			t.Errorf("removing the test cgroup: %v", err)
+		}
+	})
+	return path, f
+}
+
+// startSensor runs a sensor on the test cgroup until the test ends.
+func startSensor(t *testing.T, cgroup string) chanSink {
+	t.Helper()
+	s := New(Options{Cgroup: cgroup})
+	sink := make(chanSink, 256)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(ctx, sink) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-errc; err != nil {
+			t.Errorf("the sensor: %v", err)
+		}
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for !attached(s) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the programs were not attached: %+v", s.Checks())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return sink
+}
+
+// client runs the helper mode in the cgroup and a new network namespace
+// (and a new mount namespace when ns says so), and returns what it did. It
+// fails the test when a connect failed.
+func client(t *testing.T, cg *os.File, mode string, ns uintptr, env ...string) clientResult {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = append(append(os.Environ(), helperEnv+"="+mode), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()), Cloneflags: unix.CLONE_NEWNET | ns}
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the client in mode %s failed: %v", mode, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatalf("the client said %q: %v", b, err)
+	}
+	return res
+}
+
+// eventsOf collects the events of pid until n came or 5 seconds passed.
+func eventsOf(t *testing.T, sink chanSink, pid int, n int) []sensor.Event {
+	t.Helper()
+	var evs []sensor.Event
+	timeout := time.After(5 * time.Second)
+	for len(evs) < n {
+		select {
+		case ev := <-sink:
+			if ev.Process.PID == uint32(pid) {
+				evs = append(evs, ev)
+			}
+		case <-timeout:
+			t.Fatalf("%d events of pid %d, want %d: %+v", len(evs), pid, n, evs)
+		}
+	}
+	return evs
+}
+
+// With the programs attached, a client in the cgroup makes every connect it
+// tries, and the sensor names it: its proven path, its PID with its start
+// time, where it connected.
+func TestTheSensorSeesEachConnectAndAllowsIt(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	res := client(t, cg, "connect", 0)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		fmt.Sprintf("127.0.0.1:%d/6", res.TCP4):  true,
+		fmt.Sprintf("::1:%d/6", res.TCP6):        true,
+		fmt.Sprintf("127.0.0.1:%d/17", res.UDP4): true,
+	}
+	for _, ev := range eventsOf(t, sink, res.PID, len(want)) {
+		key := fmt.Sprintf("%s:%d/%d", ev.IP, ev.Port, ev.Protocol)
+		if !want[key] {
+			t.Errorf("an event for %s, which the client did not connect to", key)
+		}
+		delete(want, key)
+		if ev.Program.Why != sensor.WhyProven || ev.Program.Path != self {
+			t.Errorf("program %+v, want the proven path %s", ev.Program, self)
+		}
+		if ev.Process.Start == 0 || ev.UID != 0 || ev.Cookie == 0 || ev.CgroupID == 0 {
+			t.Errorf("event %+v", ev)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("no event for %v", want)
+	}
+}
+
+// The programs are not pinned and only allow, so killing the process that
+// holds them changes nothing on the network: connects succeed while it runs
+// and after it is gone.
+func TestKillingTheSensorChangesNothingOnTheNetwork(t *testing.T) {
+	path, cg := testCgroup(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = append(os.Environ(), helperEnv+"=sensor", "ZOYYA_SENSOR_TEST_CGROUP="+path)
+	cmd.Stderr = os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "attached\n" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("the sensor process said %q: %v", line, err)
+	}
+	client(t, cg, "connect", 0)
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	client(t, cg, "connect", 0)
+}
+
+// A program that shows a host path from a mount namespace of its own (here
+// the test binary bind-mounted over /usr/bin/true) never gets that path: the
+// host's /usr/bin/true is another file.
+func TestAHostPathShownFromAnotherMountNamespaceIsNotProven(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	res := client(t, cg, "mntns", unix.CLONE_NEWNS)
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Path == "/usr/bin/true" || ev.Program.Why == sensor.WhyProven {
+			t.Fatalf("program %+v: the spoofed path was proven", ev.Program)
+		}
+		t.Logf("program %+v", ev.Program)
+	}
+}
+
+// An executable on overlayfs has the same device and inode in the kernel's
+// record and through /proc/<pid>/exe, so its proof fails only at the host
+// lookup (the overlay is in the client's own mount namespace), never at the
+// first step.
+func TestAnExecutableOnOverlayfsKeepsItsDeviceAndInode(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	res := client(t, cg, "overlay", unix.CLONE_NEWNS, "ZOYYA_SENSOR_TEST_DIR="+t.TempDir())
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Why != sensor.WhyNotOnHost {
+			t.Fatalf("program %+v; want the first step passed and the host lookup failed", ev.Program)
+		}
+	}
+}

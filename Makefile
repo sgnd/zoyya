@@ -1,5 +1,5 @@
 # The test gate. CI runs exactly this target.
-.PHONY: gate fmt-check vet test build notices notices-check
+.PHONY: gate fmt-check vet test build notices notices-check ebpf
 
 gate: fmt-check vet test build notices-check
 
@@ -26,3 +26,18 @@ notices-check:
 	go mod download
 	go mod verify
 	go run ./tools/notices -check
+
+# The eBPF objects, from the GPL-2.0-only sources in bpf/. They are committed,
+# so the gate needs no clang; CI builds them again with the same clang and
+# fails on any byte of difference. Paths in the debug data are relative, so
+# the object does not depend on where the checkout is.
+CLANG ?= clang-18
+CLANG_VERSION := 18.1.3
+EBPF_OBJECTS := internal/sensor/linux/objects
+
+ebpf:
+	@$(CLANG) --version | grep -q 'clang version $(CLANG_VERSION)\b' || \
+		{ echo "make ebpf needs clang $(CLANG_VERSION) (CLANG=$(CLANG))"; exit 1; }
+	$(CLANG) -target bpfel -mcpu=v3 -O2 -g -Wall -Werror \
+		-fdebug-compilation-dir=. -fdebug-prefix-map=$(CURDIR)=. \
+		-c bpf/connect.c -o $(EBPF_OBJECTS)/connect.bpf.o

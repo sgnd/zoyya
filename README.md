@@ -63,6 +63,7 @@ not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
 available. Contributors sign a short
 [Contributor License Agreement](CLA.md) once.
 
-Kernel (eBPF) programs, when they come, will be GPL-2.0 in their own folder.
+The kernel (eBPF) programs in `bpf/` are under the GPL-2.0-only, with the
+licence file beside them.
 
 © Sugeng Agung Suganda
