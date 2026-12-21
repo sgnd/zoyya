@@ -231,7 +231,8 @@ func resolveJumps(insns asm.Instructions) error {
 	return nil
 }
 
-// The object as zoyyad loads it keeps both programs and the ring, and has no
+// The object as zoyyad loads it keeps both programs, the ring and the count
+// of lost records, and has no
 // variable whose section is not among its maps: NewCollection loads every
 // variable, and one without its map stops the load.
 func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
@@ -249,6 +250,10 @@ func TestTheLoadedObjectHasNoVariableWithoutItsMap(t *testing.T) {
 	}
 	if spec.Maps["conn"] == nil {
 		t.Error("no map conn")
+	}
+	// lostRecords reads one uint32 key and one uint64 per CPU.
+	if m := spec.Maps[lostMap]; m == nil || m.Type != ebpf.PerCPUArray || m.MaxEntries != 1 || m.KeySize != 4 || m.ValueSize != 8 {
+		t.Errorf("map %s is %+v, want a per-CPU array of one uint64", lostMap, m)
 	}
 	if spec.Maps[typeOnlySection] != nil {
 		t.Errorf("the map %s is still loaded", typeOnlySection)

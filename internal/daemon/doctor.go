@@ -12,6 +12,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -42,8 +43,12 @@ func (s *Server) sensorChecks() []api.Check {
 	var checks []api.Check
 	for _, c := range s.cfg.Sensor.Checks() {
 		name := "sensor: " + c.Name
-		if c.OK {
+		switch c.Status {
+		case sensor.OK:
 			checks = append(checks, pass(name, c.Message))
+			continue
+		case sensor.NotInstalled:
+			checks = append(checks, api.Check{Name: name, Status: api.CheckNotInstalled, Message: c.Message})
 			continue
 		}
 		fix := c.Fix

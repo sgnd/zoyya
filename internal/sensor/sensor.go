@@ -34,13 +34,24 @@ type Sink interface {
 	Observe(ev Event)
 }
 
+// Status is how one finding of a sensor stands.
+type Status uint8
+
+// The statuses of a Check. The zero value is Fail, so a check whose status
+// nobody set counts as a fault.
+const (
+	Fail         Status = iota
+	OK                  // the check passed
+	NotInstalled        // a part that comes later: not a fault
+)
+
 // Check is one finding of a sensor about the system it runs on, for
 // `doctor`.
 type Check struct {
 	Name    string
-	OK      bool
+	Status  Status
 	Message string
-	Fix     string // how to put a failed check right; empty when it passed
+	Fix     string // how to put a failed check right; empty otherwise
 }
 
 // Sensor is the platform's eyes.

@@ -16,6 +16,10 @@ type kernelFeatures interface {
 	CgroupV2(path string) error
 	KernelBTF() error
 	Openat2() error
+	// CgroupLink is bpf_link for cgroups. Without it cilium/ebpf would
+	// attach the old way, whose programs outlive zoyyad and add up across
+	// restarts, so the sensor does not attach at all.
+	CgroupLink() error
 	ProgramType(ebpf.ProgramType) error
 	MapType(ebpf.MapType) error
 	Helper(ebpf.ProgramType, asm.BuiltinFunc) error
@@ -36,6 +40,7 @@ var helpers = []struct {
 	{asm.FnGetCurrentCgroupId, "bpf_get_current_cgroup_id"},
 	{asm.FnProbeReadKernel, "bpf_probe_read_kernel"},
 	{asm.FnRingbufOutput, "bpf_ringbuf_output"},
+	{asm.FnMapLookupElem, "bpf_map_lookup_elem"},
 }
 
 // kernelFix is the fix of a missing kernel feature. It names the feature
@@ -47,15 +52,15 @@ const kernelFix = "zoyya's sensor needs Linux 5.8 or later with kernel BTF, cgro
 // feature and the names of the missing ones.
 func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []string) {
 	add := func(name, has, lacks string, err error) {
-		c := sensor.Check{Name: name, OK: err == nil, Message: has}
+		c := sensor.Check{Name: name, Status: sensor.OK, Message: has}
 		switch {
 		case errors.Is(err, ebpf.ErrNotSupported):
 			c.Message = lacks
 		case err != nil:
 			c.Message = fmt.Sprintf("the probe for %s failed: %v", name, err)
 		}
-		if !c.OK {
-			c.Fix = kernelFix
+		if err != nil {
+			c.Status, c.Fix = sensor.Fail, kernelFix
 			missing = append(missing, name)
 		}
 		checks = append(checks, c)
@@ -64,10 +69,14 @@ func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []st
 	add("kernel BTF", "the kernel describes its types (/sys/kernel/btf/vmlinux)",
 		"the kernel does not describe its types: /sys/kernel/btf/vmlinux is missing", k.KernelBTF())
 	add("openat2", "the kernel has openat2 with RESOLVE_IN_ROOT", "the kernel lacks openat2 with RESOLVE_IN_ROOT", k.Openat2())
+	add("cgroup links", "the kernel has bpf_link for cgroups",
+		"the kernel lacks bpf_link for cgroups: programs attached the old way would outlive zoyyad", k.CgroupLink())
 	const sockAddr = "cgroup_sock_addr"
 	add("program type "+sockAddr, "the kernel has program type "+sockAddr, "the kernel lacks program type "+sockAddr,
 		k.ProgramType(ebpf.CGroupSockAddr))
 	add("map type ringbuf", "the kernel has map type ringbuf", "the kernel lacks map type ringbuf", k.MapType(ebpf.RingBuf))
+	add("map type percpu_array", "the kernel has map type percpu_array", "the kernel lacks map type percpu_array",
+		k.MapType(ebpf.PerCPUArray))
 	for _, h := range helpers {
 		add("helper "+h.name, "program type "+sockAddr+" has helper "+h.name, "program type "+sockAddr+" lacks helper "+h.name,
 			k.Helper(ebpf.CGroupSockAddr, h.fn))

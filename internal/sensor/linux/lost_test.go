@@ -1,0 +1,37 @@
+package linux
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/sensor"
+)
+
+// A lost record is a connect with no log row, so any count above zero is a
+// fault; a count that cannot be read is one too.
+func TestLostCheck(t *testing.T) {
+	tests := []struct {
+		name   string
+		n      uint64
+		err    error
+		status sensor.Status
+		msg    string
+	}{
+		{"none", 0, nil, sensor.OK, "no connect was lost since zoyyad started"},
+		{"one", 1, nil, sensor.Fail, "1 connect(s) since zoyyad started are not in the log: the ring was full"},
+		{"many", 12345, nil, sensor.Fail, "12345 connect(s) since zoyyad started are not in the log: the ring was full"},
+		{"unreadable", 0, errors.New("bad file descriptor"), sensor.Fail,
+			"the count of lost records cannot be read: bad file descriptor"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := lostCheck(tt.n, tt.err)
+			if c.Name != "lost records" || c.Status != tt.status || c.Message != tt.msg {
+				t.Fatalf("%+v", c)
+			}
+			if (c.Status == sensor.Fail) != (c.Fix != "") {
+				t.Fatalf("%+v: a fault has a fix, a pass has none", c)
+			}
+		})
+	}
+}

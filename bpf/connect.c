@@ -58,6 +58,7 @@ struct task_struct {
 } __attribute__((preserve_access_index));
 
 // The helpers used, by their number in the kernel's list.
+static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*bpf_get_current_uid_gid)(void) = (void *)15;
 static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
@@ -72,14 +73,24 @@ static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 f
 #define read(dst, src) \
 	bpf_probe_read_kernel(&(dst), sizeof(dst), __builtin_preserve_access_index(&(src)))
 
+#define BPF_MAP_TYPE_PERCPU_ARRAY 6
 #define BPF_MAP_TYPE_RINGBUF 27
 
 // conn is the ring the daemon reads events from. A full ring loses the
-// event, and nothing counts the loss yet; the connect goes on.
+// event, conn_lost counts it, and the connect goes on.
 struct {
 	int (*type)[BPF_MAP_TYPE_RINGBUF];
 	int (*max_entries)[4 << 20];
 } conn SEC(".maps");
+
+// conn_lost counts, per CPU, the events conn had no room for. The daemon
+// adds up the CPUs and shows the sum in doctor.
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u64 *value;
+} conn_lost SEC(".maps");
 
 // conn_event is one connect. internal/sensor/linux mirrors it, and a test
 // compares that mirror with this type's BTF.
@@ -135,6 +146,19 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx)
 	read(ev->exe_dev, sb->s_dev);
 }
 
+// output puts ev on the ring, or counts it as lost when the ring is full.
+static __always_inline void output(struct conn_event *ev)
+{
+	__u32 key = 0;
+	__u64 *lost;
+
+	if (bpf_ringbuf_output(&conn, ev, sizeof(*ev), 0) != 0) {
+		lost = bpf_map_lookup_elem(&conn_lost, &key);
+		if (lost)
+			__sync_fetch_and_add(lost, 1);
+	}
+}
+
 SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
@@ -145,7 +169,7 @@ int zoyya_connect4(struct bpf_sock_addr *ctx)
 	ev.protocol = ctx->protocol;
 	ev.port = ctx->user_port;
 	*(__u32 *)&ev.addr[0] = ctx->user_ip4;
-	bpf_ringbuf_output(&conn, &ev, sizeof(ev), 0);
+	output(&ev);
 	return 1;
 }
 
@@ -162,7 +186,7 @@ int zoyya_connect6(struct bpf_sock_addr *ctx)
 	*(__u32 *)&ev.addr[4] = ctx->user_ip6[1];
 	*(__u32 *)&ev.addr[8] = ctx->user_ip6[2];
 	*(__u32 *)&ev.addr[12] = ctx->user_ip6[3];
-	bpf_ringbuf_output(&conn, &ev, sizeof(ev), 0);
+	output(&ev);
 	return 1;
 }
 

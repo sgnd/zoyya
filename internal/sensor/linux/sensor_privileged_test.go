@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf/link"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/sys/unix"
 )
@@ -49,6 +50,7 @@ type clientResult struct {
 	// The start, in clock ticks, of the process and of the thread that
 	// connected (mode thread only).
 	LeaderTicks, ThreadTicks uint64
+	Connects                 int // the UDP connects it made (mode flood only)
 }
 
 // asClient is the environment of this process with the helper mode set to
@@ -68,6 +70,8 @@ func helper(mode string) error {
 	switch mode {
 	case "connect":
 		return connectClient()
+	case "flood":
+		return flood()
 	case "thread":
 		return connectFromALaterThread()
 	case "mntns":
@@ -131,6 +135,31 @@ func connectClient() error {
 	_ = conn.Close()
 	res.UDP4 = pc.LocalAddr().(*net.UDPAddr).Port
 	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// floodConnects is how many connects the flood helper makes: half again as
+// many as the ring "conn" holds.
+const floodConnects = 60_000
+
+// flood connects a UDP socket floodConnects times. A UDP connect only sets
+// the peer and sends nothing, so it is quick and needs no listener.
+func flood() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	to := &unix.SockaddrInet4{Port: 9, Addr: [4]byte{127, 0, 0, 1}}
+	for range floodConnects {
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		err = unix.Connect(fd, to)
+		_ = unix.Close(fd)
+		if err != nil {
+			return fmt.Errorf("connect over udp4: %w", err)
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Connects: floodConnects})
 }
 
 // loopbackUp brings up the loopback of the client's new network namespace.
@@ -287,7 +316,7 @@ func (c chanSink) Observe(ev sensor.Event) {
 
 func attached(s *Sensor) bool {
 	for _, c := range s.Checks() {
-		if c.Name == "programs" && c.OK {
+		if c.Name == "programs" && c.Status == sensor.OK {
 			return true
 		}
 	}
@@ -318,8 +347,16 @@ func testCgroup(t *testing.T) (string, *os.File) {
 // startSensor runs a sensor on the test cgroup until the test ends.
 func startSensor(t *testing.T, cgroup string) chanSink {
 	t.Helper()
-	s := New(Options{Cgroup: cgroup})
 	sink := make(chanSink, 256)
+	runSensor(t, cgroup, sink)
+	return sink
+}
+
+// runSensor runs a sensor with sink on the test cgroup until the test ends,
+// and returns once its programs are attached.
+func runSensor(t *testing.T, cgroup string, sink sensor.Sink) *Sensor {
+	t.Helper()
+	s := New(Options{Cgroup: cgroup})
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, sink) }()
@@ -336,7 +373,7 @@ func startSensor(t *testing.T, cgroup string) chanSink {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return sink
+	return s
 }
 
 // client runs the helper mode in the cgroup and a new network namespace
@@ -467,11 +504,92 @@ func TestKillingTheSensorChangesNothingOnTheNetwork(t *testing.T) {
 		t.Fatalf("the sensor process said %q: %v", line, err)
 	}
 	client(t, cg, "connect", 0)
+	if n := attachedPrograms(t, cg); n != len(attachments) {
+		t.Fatalf("%d programs attached to the test cgroup while the sensor runs, want %d", n, len(attachments))
+	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
 	client(t, cg, "connect", 0)
+	// The programs are attached as links, which end with the process. The
+	// old attach would leave them on the cgroup.
+	deadline := time.Now().Add(5 * time.Second)
+	for attachedPrograms(t, cg) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d programs are still attached to the test cgroup after the sensor was killed", attachedPrograms(t, cg))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// attachedPrograms counts the programs on the connect hooks of cg.
+func attachedPrograms(t *testing.T, cg *os.File) int {
+	t.Helper()
+	n := 0
+	for _, a := range attachments {
+		res, err := link.QueryPrograms(link.QueryOptions{Target: int(cg.Fd()), Attach: a.attach})
+		if err != nil {
+			t.Fatalf("querying %v: %v", a.attach, err)
+		}
+		n += len(res.Programs)
+	}
+	return n
+}
+
+// heldSink takes no event until it is closed: a reader that is stuck.
+type heldSink chan struct{}
+
+func (h heldSink) Observe(sensor.Event) { <-h }
+
+// ringCapacity is how many records the ring "conn" holds: each takes an
+// 8-byte header and the record, rounded up to 8 bytes.
+const ringCapacity = (4 << 20) / (8 + recordSize)
+
+// When zoyyad reads the ring slower than connects come, the programs count
+// each record the full ring had no room for, the connect goes on, and
+// doctor shows the count. The reader here takes one record and is stuck, so
+// every connect past the ring's room is lost.
+func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
+	path, cg := testCgroup(t)
+	held := make(heldSink)
+	s := runSensor(t, path, held)
+	t.Cleanup(func() { close(held) }) // runs before the sensor is stopped
+	if c := checkNamed(t, s, "lost records"); c.Status != sensor.OK {
+		t.Fatalf("before any connect: %+v", c)
+	}
+	res := client(t, cg, "flood", 0)
+	n := lostCount(t, s)
+	want := uint64(res.Connects - ringCapacity - 1)
+	if n < want || n > uint64(res.Connects) {
+		t.Fatalf("%d records lost of %d connects, want at least %d (the ring holds %d)", n, res.Connects, want, ringCapacity)
+	}
+	c := checkNamed(t, s, "lost records")
+	if c.Status != sensor.Fail || !strings.HasPrefix(c.Message, strconv.FormatUint(n, 10)+" connect(s) since zoyyad started") {
+		t.Fatalf("after %d lost: %+v", n, c)
+	}
+}
+
+func checkNamed(t *testing.T, s *Sensor, name string) sensor.Check {
+	t.Helper()
+	for _, c := range s.Checks() {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("no check %q: %+v", name, s.Checks())
+	return sensor.Check{}
+}
+
+func lostCount(t *testing.T, s *Sensor) uint64 {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, err := lostRecords(s.lost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // A program that shows a host path from a mount namespace of its own (here
