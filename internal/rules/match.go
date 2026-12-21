@@ -570,7 +570,8 @@ func hasGroup(p *Program, group string, a Action) fit {
 // identifier. A Windows path is compared without regard to case or to the
 // kind of slash. When the program lacks the field the rule names (the path
 // for a path, the identifier for an identifier), a rule with action a that
-// holds back matches as if the program were the one it names.
+// holds back matches as if the program were the one it names. A program known
+// to have no identifier matches no rule by identifier.
 func sameProgram(rule string, p *Program, a Action) fit {
 	if strings.ContainsAny(rule, `/\`) {
 		if p.Path == "" {
@@ -582,6 +583,9 @@ func sameProgram(rule string, p *Program, a Action) fit {
 		return fitOf(rule == p.Path)
 	}
 	if p.ID == "" {
+		if p.NoID {
+			return fitNo
+		}
 		return notKnown(a)
 	}
 	return fitOf(rule == p.ID)

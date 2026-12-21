@@ -63,6 +63,7 @@ func TestMatchAttributes(t *testing.T) {
 		{"program id", `program = "curl"`, nil, true},
 		{"program id other", `program = "wget"`, nil, false},
 		{"program id is not a path suffix", `program = "url"`, nil, false},
+		{"program id given, NoID is not read", `program = "curl"`, func(c *Connection) { c.Program.NoID = true }, true},
 		{"program wildcard", `program = "*"`, nil, true},
 		{"program windows path folds case", `program = 'C:\Tools\Tool.exe'`, func(c *Connection) { c.Program = Program{Path: `c:\tools\tool.EXE`} }, true},
 		{"program windows path slashes", `program = 'C:/Tools/Tool.exe'`, func(c *Connection) { c.Program = Program{Path: `C:\Tools\Tool.exe`} }, true},
@@ -434,6 +435,13 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			unknown: func(c *Connection) { c.Program.ID = "" },
 		},
 		{
+			name:    "identifier, the program has none",
+			rule:    `program = "x"`,
+			match:   func(c *Connection) { c.Program.ID = "x" },
+			other:   func(c *Connection) { c.Program.ID, c.Program.NoID = "", true },
+			unknown: func(c *Connection) { c.Program.ID = "" },
+		},
+		{
 			name:    "group",
 			rule:    `group = "system"`,
 			match:   func(c *Connection) { c.Program.Groups = []string{GroupSystem} },
@@ -518,6 +526,13 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			unknown: parents(true, Program{Path: "/bin/sh"}, Program{}),
 		},
 		{
+			name:    "children, a parent with no identifier",
+			rule:    "program = \"x\"\nchildren = true",
+			match:   parents(true, Program{Path: "/opt/x", ID: "x"}),
+			other:   parents(true, Program{Path: "/bin/sh", NoID: true}),
+			unknown: parents(true, Program{Path: "/bin/sh"}),
+		},
+		{
 			name:    "children, hash of a parent not known",
 			rule:    "program = \"/opt/x\"\nchildren = true\nidentity = \"" + curlHash + "\"",
 			match:   parents(true, Program{Path: "/opt/x", Hash: strings.Repeat("ab", 32)}),
@@ -537,6 +552,20 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			match:   parents(true, Program{ID: "x"}),
 			other:   parents(true, Program{ID: "sh"}),
 			unknown: parents(true, Program{Path: "/bin/sh"}),
+		},
+		{
+			name:    "via, a parent with no identifier",
+			rule:    "program = \"x\"\nvia = \"/usr/bin/curl\"",
+			match:   parents(true, Program{ID: "x"}),
+			other:   parents(true, Program{Path: "/bin/sh", NoID: true}),
+			unknown: parents(true, Program{Path: "/bin/sh"}),
+		},
+		{
+			name:    "via an identifier, the tool has none",
+			rule:    "program = \"/opt/x\"\nvia = \"curl\"",
+			match:   parents(true, Program{Path: "/opt/x"}),
+			other:   func(c *Connection) { c.Program.ID, c.Program.NoID, c.Parents = "", true, []Program{{Path: "/opt/x"}} },
+			unknown: func(c *Connection) { c.Program.ID, c.Parents = "", []Program{{Path: "/opt/x"}} },
 		},
 		{
 			name: "via, the tool not known",
@@ -613,6 +642,7 @@ func TestMatchUnknownProgramKeepsItsDeny(t *testing.T) {
 	allowAnyDenyX := "mode = \"silent-deny\"\n" + rulesFile("program = \"*\"\nhost = \"h.example\"\naction = \"allow\"", "program = \"/usr/bin/x\"\nhost = \"h.example\"\naction = \"deny\"")
 	denyAnyAskY := rulesFile("host = \"h.example\"\naction = \"deny\"", "program = \"/usr/bin/y\"\nhost = \"h.example\"\naction = \"ask\"")
 	askY := "mode = \"silent-deny\"\n" + ruleDoc("program = \"/usr/bin/y\"\naction = \"ask\"")
+	denyIDx := "mode = \"silent-allow\"\n" + ruleDoc("program = \"x\"\naction = \"deny\"")
 	cases := []struct {
 		name    string
 		file    string
@@ -631,6 +661,9 @@ func TestMatchUnknownProgramKeepsItsDeny(t *testing.T) {
 		{"silent-deny, ask y: x", askY, x, ActionNone},
 		{"silent-deny, ask y: unknown", askY, Program{}, ActionDeny},
 		{"silent-deny, ask y: y", askY, other, ActionAsk},
+		{"silent-allow, deny identifier x: x", denyIDx, x, ActionDeny},
+		{"silent-allow, deny identifier x: a program known to have no identifier", denyIDx, Program{Path: "/usr/bin/z", NoID: true}, ActionNone},
+		{"silent-allow, deny identifier x: a program whose identifier is not known", denyIDx, Program{Path: "/usr/bin/z"}, ActionDeny},
 	}
 	for _, origin := range []Origin{OriginLocal, OriginManaged} {
 		for _, tc := range cases {
@@ -737,9 +770,9 @@ func worldRule(r *rand.Rand, origin Origin) Rule {
 // worldProgram is a program whose every fact is known.
 func worldProgram(r *rand.Rand) Program {
 	i := r.Intn(len(worldPaths))
-	p := Program{Path: worldPaths[i], Hash: pickOf(r, worldHashes), Signature: SignatureNone}
+	p := Program{Path: worldPaths[i], Hash: pickOf(r, worldHashes), Signature: SignatureNone, NoID: true}
 	if r.Intn(4) != 0 {
-		p.ID = worldIDs[i]
+		p.ID, p.NoID = worldIDs[i], false
 	}
 	if r.Intn(2) == 0 {
 		p.Signature, p.Signer = SignatureValid, pickOf(r, worldSigners)
@@ -762,7 +795,7 @@ func blankProgram(r *rand.Rand, p *Program) {
 		p.Path = ""
 	}
 	if r.Intn(3) == 0 {
-		p.ID = ""
+		p.ID, p.NoID = "", false
 	}
 	if r.Intn(3) == 0 {
 		p.Hash = ""

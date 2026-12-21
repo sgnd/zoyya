@@ -316,8 +316,11 @@ const (
 // a connection. An empty field is a fact the platform does not know, and so
 // is a Signature other than SignatureNone and SignatureValid.
 type Program struct {
-	Path      string
-	ID        string
+	Path string
+	ID   string
+	// NoID tells that the program is known to have no identifier. When it
+	// is false, an empty ID is not known. It is read only when ID is empty.
+	NoID      bool
 	Hash      string // sha256, hex
 	Signer    string
 	Signature Signature
