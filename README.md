@@ -66,6 +66,7 @@ available. Contributors sign a short
 [Contributor License Agreement](CLA.md) once.
 
 The kernel (eBPF) programs in `bpf/` are under the GPL-2.0-only, with the
-licence file beside them.
+licence file beside them and a [permission](bpf/LINKING.md) to ship them
+inside zoyya.
 
 © Sugeng Agung Suganda
