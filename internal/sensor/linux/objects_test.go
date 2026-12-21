@@ -42,6 +42,12 @@ func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
 			}
 			continue
 		}
+		if e.Name() == "LINKING.md" {
+			if !strings.Contains(string(b), "extra\npermission") {
+				t.Errorf("bpf/LINKING.md does not give the extra permission")
+			}
+			continue
+		}
 		sources++
 		if first, _, _ := strings.Cut(string(b), "\n"); first != "// SPDX-License-Identifier: GPL-2.0-only" {
 			t.Errorf("bpf/%s starts with %q, not the SPDX line of GPL-2.0-only", e.Name(), first)
