@@ -715,10 +715,16 @@ func TestHandleChangeRefusesWhatItCannotEnforce(t *testing.T) {
 	}
 	ev := func(context.Context, Call) (Need, *out.Error) { return Need{}, nil }
 	nop := func(context.Context, Call) (any, *out.Error) { return nil, nil }
-	for _, command := range []string{"doctor", "import", "request allow", "frobnicate"} {
+	// A read-tier command has no evaluator, and a word that is no command
+	// has no tier at all.
+	for _, command := range []string{"doctor", "status", "frobnicate"} {
 		if err := s.HandleChange(command, ev, nop); err == nil {
 			t.Errorf("%s: a handler that nothing enforces was taken", command)
 		}
+	}
+	// A person-tier command is enforced: it waits for the person check.
+	if err := s.HandleChange("import", ev, nop); err != nil {
+		t.Errorf("a person-tier command with an evaluator: %v", err)
 	}
 	if err := s.HandleChange("rule create", nil, nop); err == nil {
 		t.Error("a change handler with no evaluator was taken")

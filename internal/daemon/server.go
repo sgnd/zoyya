@@ -77,6 +77,11 @@ type Config struct {
 	// Lookups confirm the host names of connections; `doctor` counts what
 	// they did. nil: no name is looked up.
 	Lookups *names.Pool
+	// Stop ends the serving of zoyyad once a person confirmed `service
+	// stop` and its audit row is written: zoyyad then exits with status 0,
+	// which the service manager does not restart. nil: `service stop` is
+	// not served.
+	Stop func()
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
@@ -138,6 +143,10 @@ type Server struct {
 	// check.
 	writeMu sync.Mutex
 
+	// started names this run of zoyyad: the state a person confirms
+	// `service stop` and `service uninstall` against.
+	started string
+
 	mu       sync.Mutex
 	handlers map[tier.Key]Handler
 	changes  map[tier.Key]change
@@ -159,7 +168,8 @@ func New(cfg Config) (*Server, error) {
 		cfg.Log = slog.Default()
 	}
 	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{}, changes: map[tier.Key]change{},
-		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{}}
+		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{},
+		started: fmt.Sprintf("zoyyad pid %d started %s", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))}
 	if err := s.Handle("status", s.status); err != nil {
 		return nil, err
 	}
@@ -176,6 +186,14 @@ func New(cfg Config) (*Server, error) {
 			if err := s.HandleChange("config set", s.configSetNeed, s.configSet); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if err := s.HandleChange("service uninstall", s.serviceUninstallNeed, s.serviceUninstall); err != nil {
+		return nil, err
+	}
+	if cfg.Stop != nil {
+		if err := s.HandleChange("service stop", s.serviceStopNeed, s.serviceStop); err != nil {
+			return nil, err
 		}
 	}
 	if cfg.Audit != nil || cfg.LogProblem != nil {

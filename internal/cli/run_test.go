@@ -56,7 +56,8 @@ func decode(t *testing.T, s string) envelope {
 // with the envelope of the command the caller typed.
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
-		"config show": true, "config get": true, "config set": true}
+		"config show": true, "config get": true, "config set": true,
+		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -85,8 +86,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 59 {
-		t.Fatalf("%d unbuilt leaves ran, want 59", n)
+	if n != 54 {
+		t.Fatalf("%d unbuilt leaves ran, want 54", n)
 	}
 }
 
@@ -500,8 +501,10 @@ func TestRunRefusesALeafAboveReadTierThatHasAHandler(t *testing.T) {
 	}
 }
 
-// Every command that is built is read tier, or a change that only asks the
-// daemon, which checks the tier of each call itself.
+// Every command that is built is read tier, or a change or person command
+// that only asks the daemon, which checks the tier of each call itself, or a
+// change command with no case that needs more, whose one need, admin
+// rights, the system checks.
 func TestEveryHandlerIsReadTierOrCheckedByTheDaemon(t *testing.T) {
 	if len(handlers) == 0 {
 		t.Fatal("no handlers")
@@ -512,16 +515,29 @@ func TestEveryHandlerIsReadTierOrCheckedByTheDaemon(t *testing.T) {
 		case !ok:
 			t.Errorf("handler %+v has no tier row", k)
 		case got == tier.TierRead:
-			if daemonChecks[k] {
-				t.Errorf("%+v is read tier and listed as checked by the daemon", k)
+			if daemonChecks[k] || systemChecks[k] {
+				t.Errorf("%+v is read tier and listed as checked by the daemon or the system", k)
 			}
-		case !daemonChecks[k] || got != tier.TierChange:
+		case daemonChecks[k] && systemChecks[k]:
+			t.Errorf("%+v is listed as checked by the daemon and by the system", k)
+		case daemonChecks[k]:
+			if got != tier.TierChange && got != tier.TierPerson {
+				t.Errorf("handler %+v has tier %v, which the daemon does not check", k, got)
+			}
+		case systemChecks[k]:
+			if got != tier.TierChange || len(tier.ConfirmsOf(k)) > 0 || !tier.AdminOf(k) {
+				t.Errorf("handler %+v has tier %v, cases %v and admin %v: the system checks admin rights only",
+					k, got, tier.ConfirmsOf(k), tier.AdminOf(k))
+			}
+		default:
 			t.Errorf("handler %+v has tier %v and the daemon does not check it", k, got)
 		}
 	}
-	for k := range daemonChecks {
-		if _, ok := handlers[k]; !ok {
-			t.Errorf("%+v is checked by the daemon and has no handler", k)
+	for _, checked := range []map[tier.Key]bool{daemonChecks, systemChecks} {
+		for k := range checked {
+			if _, ok := handlers[k]; !ok {
+				t.Errorf("%+v is checked by the daemon or the system and has no handler", k)
+			}
 		}
 	}
 }

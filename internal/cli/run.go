@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/service"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -24,6 +25,12 @@ type Env struct {
 	Caller func() caller.Caller
 	// Daemon talks to zoyyad. nil: none can be reached.
 	Daemon Daemon
+	// Service runs zoyyad's service. nil: this system has none zoyya can
+	// run yet (every system but Linux).
+	Service *service.Manager
+	// Admin reports whether the command runs with admin rights (root).
+	// nil: it does not.
+	Admin func() bool
 }
 
 // IsPerson reports whether a person runs the command. Only Caller says so;
@@ -41,9 +48,13 @@ type router struct {
 	handlers map[tier.Key]handler
 	// daemonChecks are the commands above read tier that zoyyad checks.
 	daemonChecks map[tier.Key]bool
+	// systemChecks are the commands above read tier whose one need, admin
+	// rights, the system checks.
+	systemChecks map[tier.Key]bool
 }
 
-var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers, daemonChecks: daemonChecks}
+var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers, daemonChecks: daemonChecks,
+	systemChecks: systemChecks}
 
 // Run routes args to a command, prints its result and returns the exit code.
 func Run(args []string, env Env) int { return tableRouter.run(args, env) }
@@ -81,14 +92,14 @@ func (r router) run(args []string, env Env) int {
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
 		h = notBuilt
-	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] {
+	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] && !r.systemChecks[leaf.Key] {
 		// The command line checks no tier above read (a person's yes, a
 		// caller that is not an agent). A command above read tier does not
-		// run unless zoyyad checks it, so a handler added without that check
-		// cannot be reached.
+		// run unless zoyyad checks it, or the system checks its one need,
+		// so a handler added without that check cannot be reached.
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
-	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env})
+	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env, format: s.format})
 	return o.emit(leaf.Command(), res, herr)
 }
 

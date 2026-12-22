@@ -74,6 +74,16 @@ type ConfigSetData struct {
 	DryRun  bool `json:"dry_run,omitempty"`
 }
 
+// ServiceData is the answer of `service stop` and `service uninstall`, also
+// of a dry run: a person confirmed the call and zoyyad recorded it. After
+// `service stop` zoyyad stops itself; after `service uninstall` the command
+// line removes the service and, without KeepData, the data.
+type ServiceData struct {
+	Action   string `json:"action"` // "stop" or "uninstall"
+	KeepData bool   `json:"keep_data"`
+	DryRun   bool   `json:"dry_run,omitempty"`
+}
+
 // The status of one check of `doctor`.
 const (
 	CheckOK           = "ok"

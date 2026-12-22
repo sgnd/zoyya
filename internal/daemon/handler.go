@@ -74,7 +74,7 @@ var ErrAboveRead = errors.New("only read-tier commands can have a handler until 
 
 // ErrNotEnforced is the refusal to register a change handler for a command
 // whose tier the daemon cannot check yet.
-var ErrNotEnforced = errors.New("only change-tier commands can have an evaluator")
+var ErrNotEnforced = errors.New("only change-tier and person-tier commands can have an evaluator")
 
 // Handle registers h for the command written as its words. The command must
 // have a tier row, be read tier with no case that needs more, and have no
@@ -99,21 +99,20 @@ func (s *Server) Handle(command string, h Handler) error {
 	return nil
 }
 
-// HandleChange registers a handler for a command of change tier together
-// with the evaluator that says what each call needs. The daemon checks the
-// tier the evaluator names, which must be the command's base tier or one its
-// confirm rows name: a person-tier call is refused for an agent and an
-// unknown caller and waits for the person check, and every call needs admin
-// rights. The command
-// must have a tier row of change, an evaluator and a handler, and no handler
-// yet. A call whose tier is protected, dangerous or safety is refused until
-// those tiers are checked.
+// HandleChange registers a handler for a command of change or person tier
+// together with the evaluator that says what each call needs. The daemon
+// checks the tier the evaluator names, which must be the command's base tier
+// or one its confirm rows name: a person-tier call is refused for an agent
+// and an unknown caller and waits for the person check, and every call needs
+// admin rights. The command must have a tier row of change or person, an
+// evaluator and a handler, and no handler yet. A call whose tier is
+// protected, dangerous or safety is refused until those tiers are checked.
 func (s *Server) HandleChange(command string, ev Evaluator, h Handler) error {
 	k, ok := tier.KeyOf(command)
 	if !ok {
 		return fmt.Errorf("%q has no tier row", command)
 	}
-	if t, _ := tier.TierOf(k); t != tier.TierChange {
+	if t, _ := tier.TierOf(k); t != tier.TierChange && t != tier.TierPerson {
 		return fmt.Errorf("%s is %s tier: %w", command, t, ErrNotEnforced)
 	}
 	if ev == nil || h == nil {

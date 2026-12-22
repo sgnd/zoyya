@@ -26,6 +26,7 @@ type call struct {
 	in      input
 	version string
 	env     Env
+	format  string // from -o; empty when not given
 }
 
 type handler func(c call) (Result, *out.Error)
@@ -41,6 +42,12 @@ var handlers = map[tier.Key]handler{
 	{Scope: "config", Verb: "show"}: runConfigShow,
 	{Scope: "config", Verb: "get"}:  runConfigGet,
 	{Scope: "config", Verb: "set"}:  runConfigSet,
+
+	{Scope: "service", Verb: "install"}:   runServiceInstall,
+	{Scope: "service", Verb: "uninstall"}: runServiceUninstall,
+	{Scope: "service", Verb: "start"}:     runServiceStart,
+	{Scope: "service", Verb: "stop"}:      runServiceStop,
+	{Scope: "service", Verb: "read"}:      runServiceRead,
 }
 
 // daemonChecks are the commands above read tier whose handler only asks
@@ -48,7 +55,19 @@ var handlers = map[tier.Key]handler{
 // run them past a tier it cannot check, because it sends everything to the
 // daemon and the daemon decides. Each is change tier at the base.
 var daemonChecks = map[tier.Key]bool{
-	{Scope: "config", Verb: "set"}: true,
+	{Scope: "config", Verb: "set"}:        true,
+	{Scope: "service", Verb: "stop"}:      true,
+	{Scope: "service", Verb: "uninstall"}: true,
+}
+
+// systemChecks are the commands above read tier that run while zoyyad may
+// not: they install and start it. Each is change tier with no case that
+// needs more, so its one need is admin rights, and the system checks that
+// itself: only root may write the files and units they write. A test pins
+// that each stays so.
+var systemChecks = map[tier.Key]bool{
+	{Scope: "service", Verb: "install"}: true,
+	{Scope: "service", Verb: "start"}:   true,
 }
 
 func notBuilt(c call) (Result, *out.Error) {

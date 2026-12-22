@@ -1,0 +1,88 @@
+// Package service puts zoyyad under systemd on Linux: the unit, where the
+// files of an install live, and the steps of `zoyya service install`,
+// `start` and `uninstall`, the read of zoyyad's own log, and the messages
+// zoyyad sends systemd (ready, watchdog). It runs system commands only
+// through a System, so a test can stand in for systemd; it holds no
+// platform code.
+package service
+
+import "strings"
+
+// UnitName is the name of zoyyad's unit.
+const UnitName = "zoyyad.service"
+
+// Where the files of an install live. A package puts the unit and the daemon
+// in the system's folders; `zoyya service install` run from an unpacked
+// archive copies them to the local folders and writes the unit to /etc.
+const (
+	PackagedUnit   = "/usr/lib/systemd/system/" + UnitName
+	PackagedDaemon = "/usr/libexec/zoyya/zoyyad"
+	LocalUnit      = "/etc/systemd/system/" + UnitName
+	LocalDaemon    = "/usr/local/libexec/zoyya/zoyyad"
+	LocalCommand   = "/usr/local/bin/zoyya"
+)
+
+// The folders of zoyyad's data: the config, the state (log, last good
+// copies), the socket's and the eBPF pins'. `service uninstall` without
+// --keep-data removes them; no other path is ever removed as data.
+var DataFolders = []string{"/etc/zoyya", "/var/lib/zoyya", "/run/zoyya", PinFolder}
+
+// PinFolder is where zoyyad pins its eBPF objects.
+const PinFolder = "/sys/fs/bpf/zoyya"
+
+// archiveMark is the first line of a unit `service install` wrote from an
+// archive: `service uninstall` removes the local files only under it.
+const archiveMark = "# Written by zoyya service install from an archive; zoyya service uninstall removes it."
+
+// Unit is the unit of zoyyad that runs the daemon at path.
+//
+// zoyyad runs as root with five capabilities (the Linux sensor design,
+// section 5): load programs and maps (CAP_BPF), the kernel reads and
+// tracepoints (CAP_PERFMON), the nftables table, the queue and the cgroup
+// programs (CAP_NET_ADMIN), /proc/<pid>/exe of every account and
+// /proc/1/root (CAP_SYS_PTRACE), and hashing executables their mode does not
+// let root read without it (CAP_DAC_READ_SEARCH). It starts before the
+// network is set up (network-pre.target), so it orders itself and needs no
+// default dependencies; it stops before the system shuts down. It tells
+// systemd when it is ready and pings the watchdog. A clean exit, which
+// `zoyya service stop` makes, is not restarted; a crash, a kill or a missed
+// watchdog ping is. The file system is read-only to it but for its own three
+// folders, which systemd makes, root-owned, at each start; /sys, where the
+// pins live, stays writable under ProtectSystem=strict.
+func Unit(path string) string {
+	return strings.Join([]string{
+		"[Unit]",
+		"Description=zoyya daemon: per-program firewall and network monitor",
+		"Documentation=https://github.com/sgnd/zoyya",
+		"DefaultDependencies=no",
+		"Wants=network-pre.target",
+		"Before=network-pre.target shutdown.target",
+		"After=local-fs.target sys-fs-bpf.mount",
+		"Conflicts=shutdown.target",
+		"",
+		"[Service]",
+		"Type=notify",
+		"ExecStart=" + path,
+		"Restart=on-failure",
+		"WatchdogSec=10s",
+		"CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
+		"AmbientCapabilities=",
+		"NoNewPrivileges=yes",
+		"LimitMEMLOCK=infinity",
+		"ProtectSystem=strict",
+		"ProtectHome=read-only",
+		"ConfigurationDirectory=zoyya",
+		"ConfigurationDirectoryMode=0755",
+		"StateDirectory=zoyya",
+		"StateDirectoryMode=0700",
+		"RuntimeDirectory=zoyya",
+		"RuntimeDirectoryMode=0755",
+		"",
+		"[Install]",
+		"WantedBy=multi-user.target",
+		"",
+	}, "\n")
+}
+
+// archiveUnit is the unit `service install` writes from an archive.
+func archiveUnit() string { return archiveMark + "\n" + Unit(LocalDaemon) }
