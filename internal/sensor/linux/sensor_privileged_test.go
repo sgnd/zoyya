@@ -1731,8 +1731,11 @@ func (g gatedSink) Observe(ev sensor.Event) {
 // A flood of UDP sends, while zoyyad reads nothing, fills only half the
 // ring: the sends past it are skipped and counted, and the fork and exec
 // records of a child started after the flood still find room. So no
-// process record is lost, and the child's connect, read later, has its
-// parent proven, not forgotten.
+// process record is lost: the child's connect, read later, has its parent
+// from its fork record, proven from the parent's exec, not forgotten (a
+// lost exec or fork record makes every parent "record lost"). The child's
+// own program is not asked for: it ended before the reader got its
+// records, so /proc has nothing left to prove it from.
 func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := gatedSink{gate: make(chan struct{}), out: make(chanSink, floodConnects)}
@@ -1760,8 +1763,8 @@ func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := eventsOf(t, sink.out, res.Child, 1)[0]
-	if ev.Program.Why != sensor.WhyProven || len(ev.Parents) == 0 {
-		t.Fatalf("the child's event %+v; want it proven, with its parent", ev)
+	if len(ev.Parents) == 0 {
+		t.Fatalf("the child's event %+v; want its parent from its fork record", ev)
 	}
 	if p := ev.Parents[0]; p.Process.PID != uint32(res.PID) || p.Program.Why != sensor.WhyProven || p.Program.Path != self {
 		t.Fatalf("the child's parent %+v; want the proven flood process %d", p, res.PID)
