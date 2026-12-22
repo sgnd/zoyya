@@ -227,23 +227,95 @@ func ParseStat(stat []byte) (Stat, error) {
 	return Stat{Comm: string(stat[open+1 : end]), PPID: uint32(ppid), StartTicks: start}, nil
 }
 
+// notOnHost starts the text of a program whose path names another file, or
+// none, on the host.
+const notOnHost = "not on the host: "
+
+// unknownWhy is the cause in the text of an unknown program, for each step
+// of the proof that has one. WhyGone, the zero value, has none: it also
+// stands for a program nothing was learnt about.
+var unknownWhy = []struct {
+	why    Why
+	reason string // the word an answer gives for it
+	text   string // what the log says after "unknown, "
+}{
+	{WhyNoExecRecord, "no_exec_record", "no exec record"},
+	{WhyExeChanged, "executable_changed", "executable changed"},
+	{WhyExecSince, "exec_since_connect", "ran exec since it connected"},
+	{WhyRecordLost, "exec_record_lost", "exec record lost"},
+	{WhyExeDiffers, "process_changed", "file or process changed"},
+}
+
 // Display is the text of the program for the log: the proven path, the path
 // shown but not on the host after "not on the host: ", or the name the
-// process gave itself, marked as unknown, with the cause when the kernel
-// gave it. Only a proven path starts with "/", so no other text can pass
-// for one.
+// process gave itself, marked as unknown, with the cause when there is one.
+// Only a proven path starts with "/", so no other text can pass for one.
+// ParseDisplay reads the text back.
 func (p Program) Display(comm string) string {
 	switch {
 	case p.Why == WhyProven:
 		return p.Path
 	case p.Why == WhyNotOnHost && p.Shown != "":
-		return "not on the host: " + p.Shown
-	case p.Why == WhyExeChanged:
-		return "unknown, executable changed (" + comm + ")"
-	case p.Why == WhyNoExecRecord:
-		return "unknown, no exec record (" + comm + ")"
-	case p.Why == WhyExecSince:
-		return "unknown, ran exec since it connected (" + comm + ")"
+		return notOnHost + p.Shown
+	}
+	for _, u := range unknownWhy {
+		if u.why == p.Why {
+			return "unknown, " + u.text + " (" + comm + ")"
+		}
 	}
 	return "unknown (" + comm + ")"
+}
+
+// The proof of a program, as ParseDisplay reads it from the log.
+const (
+	ProofProven    = "proven"      // the path names, on the host, the file the kernel ran
+	ProofNotOnHost = "not_on_host" // the path the process showed names another file, or none, on the host
+	ProofUnknown   = "unknown"     // the path was not proven; Reason says why when the log says it
+)
+
+// ReasonNotKnown is the reason of an unknown program whose text names no
+// cause: the process had ended, or the row was written before causes were.
+const ReasonNotKnown = "not_known"
+
+// Proof is what the text of a program in the log says of its proof.
+type Proof struct {
+	Proof  string // ProofProven, ProofNotOnHost or ProofUnknown
+	Reason string // for ProofUnknown: a reason word of Display, or ReasonNotKnown
+	// Name is the proven path, the path shown, or the name the process gave
+	// itself; "" when the text holds none.
+	Name string
+}
+
+// ParseDisplay reads the text Display wrote. A text it does not know is an
+// unknown program with no known reason, never a proven one: only a text
+// that starts with "/" is a proven path.
+func ParseDisplay(text string) Proof {
+	if strings.HasPrefix(text, "/") {
+		return Proof{Proof: ProofProven, Name: text}
+	}
+	if shown, ok := strings.CutPrefix(text, notOnHost); ok {
+		return Proof{Proof: ProofNotOnHost, Name: shown}
+	}
+	rest, ok := strings.CutPrefix(text, "unknown")
+	if !ok {
+		return Proof{Proof: ProofUnknown, Reason: ReasonNotKnown}
+	}
+	if comm, ok := strings.CutPrefix(rest, " ("); ok && strings.HasSuffix(comm, ")") {
+		return Proof{Proof: ProofUnknown, Reason: ReasonNotKnown, Name: strings.TrimSuffix(comm, ")")}
+	}
+	for _, u := range unknownWhy {
+		if comm, ok := strings.CutPrefix(rest, ", "+u.text+" ("); ok && strings.HasSuffix(comm, ")") {
+			return Proof{Proof: ProofUnknown, Reason: u.reason, Name: strings.TrimSuffix(comm, ")")}
+		}
+	}
+	return Proof{Proof: ProofUnknown, Reason: ReasonNotKnown}
+}
+
+// Reasons are the reason words of an unknown program, ReasonNotKnown last.
+func Reasons() []string {
+	out := make([]string, 0, len(unknownWhy)+1)
+	for _, u := range unknownWhy {
+		out = append(out, u.reason)
+	}
+	return append(out, ReasonNotKnown)
 }
