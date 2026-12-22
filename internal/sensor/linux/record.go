@@ -32,6 +32,7 @@ type connEvent struct {
 	Flags         uint32
 	Kind          uint32
 	Pad           uint32
+	MptcpCookie   uint64 // the cookie of the subflow's MPTCP socket
 }
 
 // procEvent mirrors struct proc_event of bpf/sensor.c.
@@ -49,7 +50,7 @@ type procEvent struct {
 
 // The sizes of the two records on the ring, by which they are told apart.
 const (
-	recordSize     = 120
+	recordSize     = 128
 	procRecordSize = 64
 )
 
@@ -57,6 +58,10 @@ const (
 const (
 	connNoExecRecord = 1 << 0
 	connExeChanged   = 1 << 1
+	connKernelSocket = 1 << 2 // the kernel made the socket for itself
+	connKernelThread = 1 << 3 // a kernel thread ran the hook
+	connMPTCP        = 1 << 4 // the socket is an MPTCP subflow
+	connFlags        = connNoExecRecord | connExeChanged | connKernelSocket | connKernelThread | connMPTCP
 )
 
 // The kinds of a connect record.
@@ -120,7 +125,7 @@ func decodeConn(e connEvent) (record, error) {
 	default:
 		return record{}, fmt.Errorf("a record of address family %d", e.Family)
 	}
-	if e.Flags&^(connNoExecRecord|connExeChanged) != 0 {
+	if e.Flags&^connFlags != 0 {
 		return record{}, fmt.Errorf("a record with flags %#x", e.Flags)
 	}
 	if e.Kind != connConnect && e.Kind != connSend {
@@ -132,7 +137,9 @@ func decodeConn(e connEvent) (record, error) {
 			NoExecRecord: e.Flags&connNoExecRecord != 0, ExeChanged: e.Flags&connExeChanged != 0},
 		event: sensor.Event{Process: process, UID: e.UID, GID: e.GID, Comm: cString(e.Comm[:]),
 			CgroupID: e.CgroupID, Cookie: e.Cookie, Netns: e.Netns, IP: ip, Port: binary.BigEndian.Uint16(e.Port[:2]),
-			Protocol: uint8(e.Protocol), Send: e.Kind == connSend},
+			Protocol: uint8(e.Protocol), Send: e.Kind == connSend,
+			KernelSocket: e.Flags&connKernelSocket != 0, KernelThread: e.Flags&connKernelThread != 0,
+			MPTCP: e.Flags&connMPTCP != 0, MPTCPCookie: e.MptcpCookie},
 		time: e.Time,
 	}, nil
 }

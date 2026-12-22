@@ -18,6 +18,10 @@ const (
 	// sendSkippedMap counts send records the programs left off a ring that
 	// was over half full, to keep room for connect and process records.
 	sendSkippedMap = "send_skipped"
+	// connLostTimeMap holds, per CPU, when that CPU last lost a connect or
+	// send record or left a send off the ring, in ns since boot
+	// (CLOCK_BOOTTIME). Each loss of the two counts above stamps it.
+	connLostTimeMap = "conn_lost_time"
 )
 
 // lostCheck is the doctor line of the connect records lost since the

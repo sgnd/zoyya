@@ -8,12 +8,14 @@ import (
 
 // fakeHost is a /proc and a host file system as a table.
 type fakeHost struct {
-	exe   map[uint32]Exe
-	files map[string]FileID
-	hash  string // what Hash answers for every file
+	exe    map[uint32]Exe
+	files  map[string]FileID
+	hash   string  // what Hash answers for every file
+	proofs *Proofs // nil keeps none
 }
 
 func (h fakeHost) Hash(uint32, Exe) string { return h.hash }
+func (h fakeHost) Proofs() *Proofs         { return h.proofs }
 
 func (h fakeHost) Exe(pid uint32) (Exe, error) {
 	e, ok := h.exe[pid]
@@ -243,6 +245,7 @@ type errHost struct{}
 func (errHost) Exe(uint32) (Exe, error)       { return Exe{}, errors.New("permission denied") }
 func (errHost) InRoot(string) (FileID, error) { return curlFile, nil }
 func (errHost) Hash(uint32, Exe) string       { return "ba7816bf" }
+func (errHost) Proofs() *Proofs               { return NewProofs(1) }
 
 // A proven program carries the hash the host has for its file; a program
 // that is not proven carries none, whatever the host has.

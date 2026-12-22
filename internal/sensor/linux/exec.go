@@ -65,9 +65,10 @@ type execTable interface {
 }
 
 // The file systems where stat may give an executable another device or
-// inode than the kernel records: btrfs gives the subvolume's device, and an
-// overlayfs whose layers are on different file systems gives the layer's
-// device and inode.
+// inode than the kernel records: btrfs gives the subvolume's device, which
+// the programs record only where the kernel describes btrfs's types, and
+// an overlayfs whose layers are on different file systems gives the
+// layer's device and inode.
 const (
 	btrfsMagic     = 0x9123683e
 	overlayfsMagic = 0x794c7630
@@ -91,9 +92,10 @@ type procs interface {
 //
 // Each process is read twice, its start before and after its executable, so
 // a process that ended or ran exec in between is left out. A process whose
-// executable is on btrfs or overlayfs gets no exec entry: the entry would
-// hold the device and inode stat gives, the connect program would compare
-// them with the kernel's, and on those file systems they may differ, which
+// executable is on overlayfs, or on btrfs when the programs cannot record
+// btrfs's subvolume device (btrfsTypes false), gets no exec entry: the
+// entry would hold the device and inode stat gives, the connect program
+// would compare them with the kernel's, and there they may differ, which
 // would read as an executable changed. Such a process shows as "no exec
 // record" instead. A child that a process forks after the seed listed the
 // processes, and before the seed reached its parent, gets no entry either:
@@ -102,7 +104,7 @@ type procs interface {
 //
 // It returns how many processes got no exec entry because the map refused
 // it.
-func seed(p procs, t execTable, l *sensor.Lineage) (missed uint64, err error) {
+func seed(p procs, t execTable, l *sensor.Lineage, btrfsTypes bool) (missed uint64, err error) {
 	pids, err := p.PIDs()
 	if err != nil {
 		return 0, fmt.Errorf("listing the processes: %w", err)
@@ -118,7 +120,7 @@ func seed(p procs, t execTable, l *sensor.Lineage) (missed uint64, err error) {
 		}
 		k := sensor.Kernel{Process: sensor.ProcessKey{PID: pid, Start: st.StartTicks * sensor.TickNS},
 			ExeDev: sensor.KernelDev(exe.File.Dev), ExeIno: exe.File.Ino}
-		if exe.FSMagic != btrfsMagic && exe.FSMagic != overlayfsMagic {
+		if exe.FSMagic != overlayfsMagic && (exe.FSMagic != btrfsMagic || btrfsTypes) {
 			if err := t.Add(execKey{Start: st.StartTicks, Tgid: pid}, execEntry{ExeIno: k.ExeIno, ExeDev: k.ExeDev}); err != nil {
 				missed++
 			}

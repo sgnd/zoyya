@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -69,6 +70,11 @@ type clientResult struct {
 	UDP6              int
 	Cookie, TCPCookie uint64
 	Netns             uint64
+	// Missing is the kernel feature (or tool) the client could not use, and
+	// what it got instead; the test then skips, or fails where the run
+	// requires the feature. NoL2TP is the same for the L2TP tunnel of mode
+	// tunnels, which has a part of its own.
+	Missing, NoL2TP string
 }
 
 // asClient is the environment of this process with the helper mode set to
@@ -145,6 +151,27 @@ func helper(mode string) error {
 		return udpSendAfterExec()
 	case "sendflood":
 		return sendFloodThenFork()
+	case "connecttwice":
+		return connectTwice()
+	case "twin":
+		// Show the file named by twinEnv at the path named by shownEnv in a
+		// mount namespace of its own, and run it from there.
+		if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+			return err
+		}
+		shown := os.Getenv(shownEnv)
+		if err := unix.Mount(os.Getenv(twinEnv), shown, "", unix.MS_BIND, ""); err != nil {
+			return err
+		}
+		return syscall.Exec(shown, []string{shown}, asClient())
+	case "mptcp":
+		return mptcpClient()
+	case "smc":
+		return smcClient()
+	case "rds":
+		return rdsClient()
+	case "tunnels":
+		return tunnelsClient()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }
@@ -815,7 +842,9 @@ const ringCapacity = (4 << 20) / (8 + recordSize)
 // each record the full ring had no room for, the connect goes on, and
 // doctor shows the count. The reader here takes one record and is stuck, so
 // every connect past the ring's room is lost. No process record is lost:
-// the client's exec record comes before the flood.
+// the client's exec record comes before the flood. The time of the last
+// loss is in the clock of CLOCK_BOOTTIME: between a read of it before the
+// flood and one after.
 func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
 	path, cg := testCgroup(t)
 	held := make(heldSink)
@@ -824,7 +853,15 @@ func TestRecordsLostOnAFullRingAreCounted(t *testing.T) {
 	if c := checkNamed(t, s, "lost records"); c.Status != sensor.OK {
 		t.Fatalf("before any connect: %+v", c)
 	}
+	if at, err := s.LastLoss(); err != nil || at != 0 {
+		t.Fatalf("a loss at %d before any connect: %v", at, err)
+	}
+	before := bootNow(t)
 	res := client(t, cg, "flood", 0)
+	after := bootNow(t)
+	if at, err := s.LastLoss(); err != nil || at < before || at > after {
+		t.Fatalf("the last loss at %d, want between %d and %d (CLOCK_BOOTTIME): %v", at, before, after, err)
+	}
 	n := lostCount(t, s)
 	want := uint64(res.Connects - ringCapacity - 1)
 	if n < want || n > uint64(res.Connects-ringCapacity) {
@@ -900,12 +937,20 @@ const publicBinEnv = "ZOYYA_SENSOR_TEST_PUBLIC_BIN"
 // so a client that runs as another account can run it: go test builds the
 // binary in a folder of its own account only. It returns the folder and the
 // copy.
-//
-// The folder is a tmpfs the test mounts. In the VM of the kernel matrix
-// the temporary folder is on an overlayfs whose layers are on different
-// file systems, where stat and the kernel's record of an executable name
-// different devices and inodes, so a program there is never proven.
 func publicCopy(t *testing.T) (dir, bin string) {
+	t.Helper()
+	dir = tmpfsDir(t)
+	bin = filepath.Join(dir, "client")
+	copySelf(t, bin)
+	return dir, bin
+}
+
+// tmpfsDir is a folder every account may enter, on a tmpfs the test mounts
+// and unmounts. In the VM of the kernel matrix the temporary folder is on an
+// overlayfs whose layers are on different file systems, where stat and the
+// kernel's record of an executable name different devices and inodes, so a
+// program there is never proven.
+func tmpfsDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "zoyya-public-")
 	if err != nil {
@@ -920,23 +965,27 @@ func publicCopy(t *testing.T) (dir, bin string) {
 			t.Errorf("unmounting %s: %v", dir, err)
 		}
 	})
+	return dir
+}
+
+// copySelf copies the test binary to dst, a new file every account may run.
+func copySelf(t *testing.T, dst string) {
+	t.Helper()
 	self, err := os.Open("/proc/self/exe")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer self.Close()
-	bin = filepath.Join(dir, "client")
-	dst, err := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(dst, self); err != nil {
+	if _, err := io.Copy(f, self); err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.Close(); err != nil {
+	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return dir, bin
 }
 
 // nobody is the account the unprivileged clients run as.
@@ -1500,21 +1549,17 @@ func connectAfterASwap() error {
 // way.
 //
 // On a kernel without CONFIG_CHECKPOINT_RESTORE no process can swap its
-// executable, and the test skips and says so, unless
-// ZOYYA_REQUIRE_CHECKPOINT_RESTORE is 1: the CI job on the runner sets it,
-// so the swap is shown at least on the runner's kernel.
+// executable, and the test skips and says so, unless the run requires the
+// feature checkpoint_restore (requiredFeatures): the CI job on the runner
+// does, so the swap is shown at least on the runner's kernel.
 func TestAnExecutableSwapIsCaught(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := startSensor(t, path)
 	_, bin := publicCopy(t)
 	res := runClient(t, cg, clientSpec{bin: bin, mode: "swap", unprivileged: true})
 	if res.NoCheckpointRestore {
-		const why = "this kernel has no CONFIG_CHECKPOINT_RESTORE (no /proc/sys/kernel/ns_last_pid): " +
-			"prctl(PR_SET_MM_MAP) does not exist, so no process can swap its executable"
-		if os.Getenv("ZOYYA_REQUIRE_CHECKPOINT_RESTORE") == "1" {
-			t.Fatal(why + ", and this run requires the test")
-		}
-		t.Skip(why)
+		skipWithout(t, "checkpoint_restore", "this kernel has no CONFIG_CHECKPOINT_RESTORE (no /proc/sys/kernel/ns_last_pid): "+
+			"prctl(PR_SET_MM_MAP) does not exist, so no process can swap its executable")
 	}
 	if p := eventsOf(t, sink, res.PID, 1)[0].Program; p.Why != sensor.WhyProven || p.Path != bin {
 		t.Fatalf("before the swap: program %+v, want the proven %s", p, bin)
@@ -1544,11 +1589,15 @@ type liveClient struct {
 // what it said first; it keeps running until the test ends.
 func startClient(t *testing.T, cg *os.File, c clientSpec) *liveClient {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+	bin := c.bin
+	if bin == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin = self
 	}
-	cmd := exec.Command(self, "-test.run=^$")
+	cmd := exec.Command(bin, "-test.run=^$")
 	cmd.Env = append(withMode(c.mode), c.env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()), Cloneflags: unix.CLONE_NEWNET | c.ns}
 	cmd.Stderr = os.Stderr
@@ -1769,4 +1818,543 @@ func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 	if p := ev.Parents[0]; p.Process.PID != uint32(res.PID) || p.Program.Why != sensor.WhyProven || p.Program.Path != self {
 		t.Fatalf("the child's parent %+v; want the proven flood process %d", p, res.PID)
 	}
+}
+
+// bootNow is CLOCK_BOOTTIME in ns.
+func bootNow(t *testing.T) uint64 {
+	t.Helper()
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
+		t.Fatal(err)
+	}
+	return uint64(ts.Nano())
+}
+
+// featuresEnv lists, separated by commas, the kernel features a run
+// requires: a test that needs one of them fails where it would skip. The CI
+// job on the runner sets it, so those tests are shown at least there.
+const featuresEnv = "ZOYYA_REQUIRE_FEATURES"
+
+// skipWithout skips the test for lack of feature, saying why, unless the
+// run requires the feature: then it fails.
+func skipWithout(t *testing.T, feature, why string) {
+	t.Helper()
+	for f := range strings.SplitSeq(os.Getenv(featuresEnv), ",") {
+		if strings.TrimSpace(f) == feature {
+			t.Fatalf("%s: %s, and this run requires it", feature, why)
+		}
+	}
+	t.Skipf("no %s: %s", feature, why)
+}
+
+// tool is the path of a program the tests run, looked up in PATH and then
+// in the folders of the system's own tools (sudo and the VM may leave them
+// out of PATH); "" when it is nowhere.
+func tool(name string) string {
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	for _, dir := range []string{"/usr/sbin", "/sbin", "/usr/bin", "/bin"} {
+		if p := filepath.Join(dir, name); unix.Access(p, unix.X_OK) == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// run runs a program the test needs and fails the test when it fails.
+func run(t *testing.T, name string, args ...string) {
+	t.Helper()
+	p := tool(name)
+	if p == "" {
+		t.Fatalf("no %s", name)
+	}
+	if out, err := exec.Command(p, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v: %s", name, args, err, out)
+	}
+}
+
+// loopFS makes a file system of type fstype with mkfs (a program and its
+// flags) in an image on a tmpfs, mounts it through a loop device, and
+// returns where. It skips for lack of feature when the program, the loop
+// device or the kernel's file system is missing.
+func loopFS(t *testing.T, feature, fstype string, mkfs ...string) string {
+	t.Helper()
+	dir := tmpfsDir(t)
+	img, mnt := filepath.Join(dir, "fs.img"), filepath.Join(dir, "mnt")
+	f, err := os.Create(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(f.Truncate(256<<20), f.Close()) // sparse: tmpfs holds only what mkfs writes
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := tool(mkfs[0])
+	if p == "" {
+		skipWithout(t, feature, "no "+mkfs[0]+" on this system")
+	}
+	if out, err := exec.Command(p, append(mkfs[1:], img)...).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %v: %s", mkfs, err, out)
+	}
+	mount := tool("mount")
+	if mount == "" {
+		skipWithout(t, feature, "no mount on this system")
+	}
+	if out, err := exec.Command(mount, "-o", "loop", "-t", fstype, img, mnt).CombinedOutput(); err != nil {
+		skipWithout(t, feature, fmt.Sprintf("the kernel cannot mount %s from a loop device: %v: %s", fstype, err, bytes.TrimSpace(out)))
+	}
+	t.Cleanup(func() { // runs before the tmpfs is unmounted; util-linux frees the loop device
+		if err := unix.Unmount(mnt, 0); err != nil {
+			t.Errorf("unmounting %s: %v", mnt, err)
+		}
+	})
+	return mnt
+}
+
+// shownEnv and twinEnv name, for the helper twin, the path to show and the
+// file to show there.
+const (
+	shownEnv = "ZOYYA_SENSOR_TEST_SHOWN"
+	twinEnv  = "ZOYYA_SENSOR_TEST_TWIN"
+)
+
+// On btrfs each subvolume numbers its inodes from the same start, and stat
+// gives each subvolume a device of its own. A program in a subvolume is
+// proven, and doctor's btrfs line says so; a file of another subvolume with
+// the same inode number, shown at the first one's path from a mount
+// namespace of its own, is not: the kernel records the subvolume's device,
+// not the file system's, so the host lookup finds another file. With the
+// file system's device both would pass.
+func TestAProgramOnBtrfsIsProvenAndASubvolumeTwinIsNot(t *testing.T) {
+	mnt := loopFS(t, "btrfs", "btrfs", "mkfs.btrfs", "-q", "-f")
+	if tool("btrfs") == "" {
+		skipWithout(t, "btrfs", "no btrfs program on this system")
+	}
+	binA, binB := filepath.Join(mnt, "a", "client"), filepath.Join(mnt, "b", "client")
+	for _, bin := range []string{binA, binB} {
+		run(t, "btrfs", "subvolume", "create", filepath.Dir(bin))
+		copySelf(t, bin) // the first file of its subvolume, so the same inode number in both
+	}
+	var a, b unix.Stat_t
+	if err := errors.Join(unix.Stat(binA, &a), unix.Stat(binB, &b)); err != nil {
+		t.Fatal(err)
+	}
+	if a.Ino != b.Ino || a.Dev == b.Dev {
+		t.Fatalf("the copies are inode %d on device %#x and inode %d on device %#x; want one inode number on two devices",
+			a.Ino, a.Dev, b.Ino, b.Dev)
+	}
+	path, cg := testCgroup(t)
+	sink, s := watch(t, path)
+	res := runClient(t, cg, clientSpec{bin: binA, mode: "connect"})
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Why != sensor.WhyProven || ev.Program.Path != binA {
+			t.Fatalf("program %+v; want the proven %s", ev.Program, binA)
+		}
+	}
+	if c := checkNamed(t, s, "btrfs"); c.Status != sensor.OK || !strings.Contains(c.Message, "programs on btrfs are proven") {
+		t.Fatalf("doctor's btrfs line %+v; want programs on btrfs proven", c)
+	}
+	res = runClient(t, cg, clientSpec{mode: "twin", ns: unix.CLONE_NEWNS, env: []string{shownEnv + "=" + binA, twinEnv + "=" + binB}})
+	for _, ev := range eventsOf(t, sink, res.PID, 3) {
+		if ev.Program.Why != sensor.WhyNotOnHost || ev.Program.Path != "" {
+			t.Fatalf("the twin's program %+v; want the first step passed and the host lookup failed", ev.Program)
+		}
+	}
+}
+
+// connectTwice connects over TCP on IPv4, says what it did, waits for a
+// line from the test, connects again, says "done", and waits for the end
+// of stdin.
+func connectTwice() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	dial := func() error {
+		conn, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			return fmt.Errorf("connect over tcp4: %w", err)
+		}
+		return conn.Close()
+	}
+	if err := dial(); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), TCP4: ln.Addr().(*net.TCPAddr).Port}); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	waitForTheTest(in)
+	if err := dial(); err != nil {
+		return err
+	}
+	fmt.Println("done")
+	waitForTheTest(in)
+	return nil
+}
+
+// A program whose file a package upgrade replaces while it runs keeps the
+// path it was proven at, where the file system keeps birth times: here the
+// test puts a new file at the path by rename, with a hard link to the old
+// one as dpkg keeps it, and the program connects again. Where the file
+// system keeps no birth time (ext4 with 128-byte inodes), the program is
+// unknown after the upgrade, and doctor counts it.
+func TestAReplacedExecutableKeepsItsProvenPath(t *testing.T) {
+	for _, fs := range []struct {
+		name, feature string
+		dir           func(t *testing.T) string
+		birth         bool
+	}{
+		{"tmpfs", "tmpfs_birth_time", tmpfsDir, true},
+		{"ext4", "ext4", func(t *testing.T) string { return loopFS(t, "ext4", "ext4", "mkfs.ext4", "-q", "-F", "-I", "256") }, true},
+		{"ext4 without birth times", "ext4", func(t *testing.T) string {
+			return loopFS(t, "ext4", "ext4", "mkfs.ext4", "-q", "-F", "-I", "128")
+		}, false},
+		{"btrfs", "btrfs", func(t *testing.T) string { return loopFS(t, "btrfs", "btrfs", "mkfs.btrfs", "-q", "-f") }, true},
+	} {
+		t.Run(fs.name, func(t *testing.T) {
+			bin := filepath.Join(fs.dir(t), "client")
+			copySelf(t, bin)
+			var stx unix.Statx_t
+			if err := unix.Statx(unix.AT_FDCWD, bin, 0, unix.STATX_BTIME, &stx); err != nil {
+				t.Fatal(err)
+			}
+			if hasBirth := stx.Mask&unix.STATX_BTIME != 0; hasBirth != fs.birth {
+				if fs.birth {
+					skipWithout(t, fs.feature, fs.name+" keeps no birth time on this kernel")
+				}
+				t.Fatalf("%s keeps a birth time; the case wants a file system without one", fs.name)
+			}
+			path, cg := testCgroup(t)
+			sink, s := watch(t, path)
+			c := startClient(t, cg, clientSpec{bin: bin, mode: "connecttwice"})
+			if p := eventsOf(t, sink, c.res.PID, 1)[0].Program; p.Why != sensor.WhyProven || p.Path != bin {
+				t.Fatalf("before the upgrade: program %+v, want the proven %s", p, bin)
+			}
+			copySelf(t, bin+".new")
+			if err := errors.Join(os.Link(bin, bin+".dpkg-old"), os.Rename(bin+".new", bin)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(c.stdin, "again\n"); err != nil {
+				t.Fatal(err)
+			}
+			if line, err := c.out.ReadString('\n'); err != nil || line != "done\n" {
+				t.Fatalf("the client said %q: %v", line, err)
+			}
+			p := eventsOf(t, sink, c.res.PID, 1)[0].Program
+			if fs.birth {
+				if p.Why != sensor.WhyProven || p.Path != bin || p.Shown != bin+" (deleted)" {
+					t.Fatalf("after the upgrade: program %+v, want %s proven, shown as deleted", p, bin)
+				}
+				return
+			}
+			if p.Why != sensor.WhyNotOnHost || p.Path != "" {
+				t.Fatalf("after the upgrade: program %+v, want unknown", p)
+			}
+			if line := checkNamed(t, s, "replaced programs"); !strings.Contains(line.Message, "1 time(s) because its file system keeps no birth time") {
+				t.Fatalf("doctor %+v; want the program counted", line)
+			}
+		})
+	}
+}
+
+// eventWhere is the first event of the sink that ok takes, within timeout.
+func eventWhere(t *testing.T, sink chanSink, timeout time.Duration, what string, ok func(sensor.Event) bool) sensor.Event {
+	t.Helper()
+	deadline := time.After(timeout)
+	for {
+		select {
+		case ev := <-sink:
+			if ok(ev) {
+				return ev
+			}
+		case <-deadline:
+			t.Fatalf("no event of %s within %v", what, timeout)
+		}
+	}
+}
+
+// missing names a feature the client could not use: err from socket() says
+// the kernel lacks it.
+func missing(feature string, err error) error {
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Missing: feature + ": " + err.Error()})
+}
+
+// ipprotoMPTCP is IPPROTO_MPTCP of the kernel's socket interface.
+const ipprotoMPTCP = 262
+
+// mptcpClient opens an MPTCP socket, says its cookie, and connects it to a
+// plain TCP listener of its own, which makes MPTCP fall back to TCP after
+// the first subflow's handshake.
+func mptcpClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, ipprotoMPTCP)
+	if err != nil {
+		return missing("MPTCP", err)
+	}
+	defer unix.Close(fd)
+	return connectKernelSocket(fd)
+}
+
+// smcClient connects an SMC socket to a plain TCP listener of its own: the
+// kernel connects SMC's own TCP socket for it, then falls back to TCP.
+func smcClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_SMC, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return missing("SMC", err)
+	}
+	defer unix.Close(fd)
+	return connectKernelSocket(fd)
+}
+
+// connectKernelSocket connects fd to a TCP listener on 127.0.0.1 and says
+// the port, fd's cookie and its PID.
+func connectKernelSocket(fd int) error {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	res := clientResult{PID: os.Getpid(), TCP4: ln.Addr().(*net.TCPAddr).Port}
+	if res.Cookie, _, err = cookieOf(fd); err != nil {
+		return err
+	}
+	if err := unix.Connect(fd, &unix.SockaddrInet4{Port: res.TCP4, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// MPTCP and SMC open their TCP sockets as the kernel's (sock_create_kern)
+// and connect them in the task of the program that asked. The record names
+// that program, proven, says the socket is the kernel's and that no kernel
+// thread ran the hook, and for MPTCP carries the cookie of the program's
+// MPTCP socket. Each case skips only when the kernel lacks the protocol.
+func TestTheKernelsTCPSocketsCarryTheirProgram(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ mode, feature string }{{"mptcp", "mptcp"}, {"smc", "smc"}} {
+		t.Run(tt.mode, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			sink := startSensor(t, path)
+			res := runClient(t, cg, clientSpec{mode: tt.mode})
+			if res.Missing != "" {
+				skipWithout(t, tt.feature, res.Missing)
+			}
+			ev := eventWhere(t, sink, 5*time.Second, "the kernel's socket of pid "+strconv.Itoa(res.PID), func(ev sensor.Event) bool {
+				return ev.Process.PID == uint32(res.PID) && ev.KernelSocket
+			})
+			if ev.KernelThread || ev.Program.Why != sensor.WhyProven || ev.Program.Path != self || ev.Port != uint16(res.TCP4) {
+				t.Fatalf("event %+v; want %s proven, connecting to port %d in its own task", ev, self, res.TCP4)
+			}
+			if wantMPTCP := tt.mode == "mptcp"; ev.MPTCP != wantMPTCP || wantMPTCP && ev.MPTCPCookie != res.Cookie {
+				t.Fatalf("event %+v; want MPTCP %v with the MPTCP socket's cookie %d", ev, wantMPTCP, res.Cookie)
+			}
+		})
+	}
+}
+
+// RDS's constants, from the kernel's RDS interface.
+const (
+	solRDS         = 276
+	soRDSTransport = 8
+	rdsTransTCP    = 2
+	rdsTCPPort     = 16385
+)
+
+// rdsClient sends one RDS message over TCP from 127.0.0.1 to 192.0.2.1, an
+// address of no host: a kernel worker connects RDS's own TCP socket for it.
+func rdsClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_RDS, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return missing("RDS", err)
+	}
+	defer unix.Close(fd)
+	if err := unix.SetsockoptInt(fd, solRDS, soRDSTransport, rdsTransTCP); err != nil {
+		return missing("RDS over TCP", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrInet4{Port: 4000, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		return missing("RDS over TCP", err)
+	}
+	// The send queues the message; the worker's connect fails later for
+	// lack of a route, after the hook ran.
+	_ = unix.Sendto(fd, []byte("x"), 0, &unix.SockaddrInet4{Port: 4000, Addr: [4]byte{192, 0, 2, 1}})
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid()})
+}
+
+// rootCgroupEnv allows a test to attach the programs to the root cgroup.
+// Only the kernel matrix sets it: its VM is thrown away, while on the
+// runner a test never attaches there.
+const rootCgroupEnv = "ZOYYA_SENSOR_TEST_ROOT_CGROUP"
+
+// RDS connects its TCP socket from a kernel worker, for any program: the
+// record says a kernel thread ran the hook on the kernel's socket, to RDS's
+// port, and no program is proven. The worker is in the root cgroup, so the
+// programs must be attached there, which a test does only in the VM of the
+// kernel matrix.
+func TestAnRDSConnectIsAKernelThreads(t *testing.T) {
+	if os.Getenv(rootCgroupEnv) != "1" {
+		t.Skip("the RDS connect runs in a kernel worker of the root cgroup, and outside the VM of the kernel matrix " +
+			"the tests never attach there (" + rootCgroupEnv + ")")
+	}
+	_, cg := testCgroup(t)
+	sink := startSensor(t, rootCgroup)
+	res := runClient(t, cg, clientSpec{mode: "rds"})
+	if res.Missing != "" {
+		skipWithout(t, "rds", res.Missing)
+	}
+	ev := eventWhere(t, sink, 10*time.Second, "RDS's connect", func(ev sensor.Event) bool {
+		return ev.Port == rdsTCPPort && ev.IP.String() == "192.0.2.1"
+	})
+	if !ev.KernelThread || !ev.KernelSocket || ev.MPTCP || ev.Program.Why == sensor.WhyProven {
+		t.Fatalf("event %+v; want a kernel thread on the kernel's socket, no program proven", ev)
+	}
+}
+
+// tunnelsClient sets up in its network namespace a VXLAN interface, whose
+// socket sends below every hook, and an L2TP tunnel over UDP, whose socket
+// the kernel connects in this task, so the connect hook sees it. It says
+// what it could not set up, and waits for the end of stdin.
+func tunnelsClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	ip := tool("ip")
+	if ip == "" {
+		res.Missing, res.NoL2TP = "no ip program", "no ip program"
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	sh := func(args ...string) string {
+		if out, err := exec.Command(ip, args...).CombinedOutput(); err != nil {
+			return fmt.Sprintf("ip %s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
+		}
+		return ""
+	}
+	if res.Missing = sh("link", "add", "zvx0", "type", "vxlan", "id", "42", "dstport", "4789"); res.Missing == "" {
+		res.Missing = sh("link", "set", "zvx0", "up")
+	}
+	res.NoL2TP = sh("l2tp", "add", "tunnel", "tunnel_id", "1", "peer_tunnel_id", "1", "encap", "udp",
+		"local", "127.0.0.1", "remote", "127.0.0.1", "udp_sport", "5000", "udp_dport", "5001")
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(bufio.NewReader(os.Stdin))
+	return nil
+}
+
+// kernelUDPIn runs the iterator in the network namespace of pid, on a
+// thread that joins it and is never used again, and returns what it wrote
+// and the set of the kernel's own sockets.
+func kernelUDPIn(t *testing.T, s *Sensor, pid int) ([]kernelUDP, sensor.KernelSockets) {
+	t.Helper()
+	type result struct {
+		socks []kernelUDP
+		ks    sensor.KernelSockets
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+		var r result
+		defer func() { done <- r }()
+		ns, err := os.Open(fmt.Sprintf("/proc/%d/ns/net", pid))
+		if err != nil {
+			r.err = err
+			return
+		}
+		defer ns.Close()
+		if r.err = unix.Setns(int(ns.Fd()), unix.CLONE_NEWNET); r.err != nil {
+			return
+		}
+		raw, full, err := s.kernelUDP()
+		if err != nil {
+			r.err = err
+			return
+		}
+		if r.socks, r.err = decodeKernelUDP(raw); r.err == nil {
+			r.ks, r.err = kernelSockets(raw, full)
+		}
+	}()
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.socks, r.ks
+}
+
+// The encapsulation types of the tunnels' sockets.
+const (
+	udpEncapVXLAN = 1
+	udpEncapL2TP  = 3
+)
+
+// The iterator lists the kernel's UDP sockets of a network namespace. A
+// VXLAN socket, which no hook sees, is in the set of the kernel's own; an
+// L2TP socket, which the kernel connected in the client's task, is marked
+// and not in the set. On a kernel without the marks there is no set at all.
+func TestTheKernelsUDPSocketsAreListed(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, s := watch(t, path)
+	if c := checkNamed(t, s, "kernel sockets"); c.Status != sensor.OK {
+		if !strings.Contains(c.Message, errNoMarks.Error()) {
+			t.Fatalf("%+v", c)
+		}
+		if ks, err := s.KernelSockets(); !errors.Is(err, errNoIterator) || len(ks.Cookies) != 0 {
+			t.Fatalf("without marks: %+v, %v; want no set", ks, err)
+		}
+		skipWithout(t, "kernel_sockets", c.Message)
+	}
+	c := startClient(t, cg, clientSpec{mode: "tunnels"})
+	if c.res.Missing != "" {
+		skipWithout(t, "vxlan", c.res.Missing)
+	}
+	socks, ks := kernelUDPIn(t, s, c.res.PID)
+	vxlan := 0
+	for _, k := range socks {
+		if k.Encap == udpEncapVXLAN {
+			vxlan++
+			if k.Flags != 0 || !slices.Contains(ks.Cookies, k.Cookie) {
+				t.Errorf("VXLAN socket %+v; want unmarked, in the set %v", k, ks.Cookies)
+			}
+		}
+	}
+	if vxlan == 0 || ks.Full {
+		t.Fatalf("sockets %+v, set %+v; want the VXLAN socket listed and the unmarked hash not full", socks, ks)
+	}
+	t.Run("a socket a hook saw", func(t *testing.T) {
+		if c.res.NoL2TP != "" {
+			skipWithout(t, "l2tp", c.res.NoL2TP)
+		}
+		l2tp := 0
+		for _, k := range socks {
+			if k.Encap == udpEncapL2TP {
+				l2tp++
+				if k.Flags&kudpMarked == 0 || slices.Contains(ks.Cookies, k.Cookie) {
+					t.Errorf("L2TP socket %+v; want marked, not in the set %v", k, ks.Cookies)
+				}
+			}
+		}
+		if l2tp != 1 {
+			t.Fatalf("%d L2TP sockets in %+v, want 1", l2tp, socks)
+		}
+	})
 }

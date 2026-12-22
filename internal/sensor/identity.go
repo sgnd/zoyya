@@ -51,6 +51,10 @@ type Exe struct {
 	Stamp      Stamp  // and its stamp, from the same stat
 	StartTicks uint64 // the start time, in clock ticks (/proc/<pid>/stat)
 	FSMagic    int64  // the type of the file's file system, as statfs gives it
+	// Birth is when the file was made, in ns, as statx gives it; HasBirth
+	// is false where the file system keeps no birth time.
+	Birth    int64
+	HasBirth bool
 }
 
 // Host is what Identify needs from the system.
@@ -64,6 +68,9 @@ type Host interface {
 	// Hash is the SHA-256 of exe, the executable of pid, in hex, or "" when
 	// it is not known yet or will not be: it never waits for the hash.
 	Hash(pid uint32, exe Exe) string
+	// Proofs is where the paths of proven files are kept for upgrades; nil
+	// keeps none.
+	Proofs() *Proofs
 }
 
 // Why tells how far the path of a program was proven. Only WhyProven makes
@@ -119,7 +126,9 @@ type Program struct {
 //  3. That path, looked up in pid 1's mount namespace without following
 //     links, is the same file. A bind mount, a container or FUSE that shows
 //     a host path for another file fails here, and so does a deleted file
-//     (" (deleted)" in the link).
+//     (" (deleted)" in the link), with one exception: a file replaced while
+//     it ran, as a package upgrade replaces it, keeps the path it was
+//     proven at before (Proofs).
 //
 // A proven program carries the hash of its file when the host has it.
 func Identify(h Host, k Kernel) Program {
@@ -142,10 +151,14 @@ func Identify(h Host, k Kernel) Program {
 	if !strings.HasPrefix(exe.Link, "/") {
 		return p
 	}
-	if f, err := h.InRoot(exe.Link); err != nil || f != recorded {
+	proofs := h.Proofs()
+	path := exe.Link
+	if f, err := h.InRoot(path); err == nil && f == recorded {
+		proofs.add(exe, path)
+	} else if path = proofs.replaced(exe); path == "" {
 		return p
 	}
-	p.Path, p.Why, p.Hash = exe.Link, WhyProven, h.Hash(k.Process.PID, exe)
+	p.Path, p.Why, p.Hash = path, WhyProven, h.Hash(k.Process.PID, exe)
 	return p
 }
 

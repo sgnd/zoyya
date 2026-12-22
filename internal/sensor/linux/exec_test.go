@@ -26,9 +26,11 @@ type fakeProcs struct {
 	statErr map[uint32]bool
 	// hashes are the hashes Hash knows, by file.
 	hashes map[sensor.FileID]string
+	proofs *sensor.Proofs // nil keeps none
 }
 
 func (p fakeProcs) Hash(_ uint32, exe sensor.Exe) string { return p.hashes[exe.File] }
+func (p fakeProcs) Proofs() *sensor.Proofs               { return p.proofs }
 
 func (p fakeProcs) PIDs() ([]uint32, error) {
 	var pids []uint32
@@ -131,7 +133,7 @@ func TestSeed(t *testing.T) {
 	}
 	table := &fakeTable{entries: map[execKey]execEntry{}}
 	l := sensor.NewLineage(16)
-	missed, err := seed(p, table, l)
+	missed, err := seed(p, table, l, true)
 	if err != nil || missed != 0 {
 		t.Fatalf("seed: %d missed, %v", missed, err)
 	}
@@ -167,7 +169,7 @@ func TestSeedKeepsTheKernelsEntryAndCountsRefusals(t *testing.T) {
 	}}
 	kernels := execEntry{ExeIno: 99, ExeDev: 1, Time: 5, UID: 1000, Flags: execCharged}
 	table := &fakeTable{entries: map[execKey]execEntry{{Start: 500, Tgid: 300}: kernels}, full: true}
-	missed, err := seed(p, table, sensor.NewLineage(16))
+	missed, err := seed(p, table, sensor.NewLineage(16), true)
 	if err != nil || missed != 1 {
 		t.Fatalf("seed: %d missed, %v; want 1 (curl), and no error", missed, err)
 	}
@@ -176,9 +178,10 @@ func TestSeedKeepsTheKernelsEntryAndCountsRefusals(t *testing.T) {
 	}
 }
 
-// A process whose executable is on btrfs or overlayfs gets no exec entry:
-// stat may name another device or inode there than the kernel records, and
-// its connects would read as an executable changed. It shows as "no exec
+// A process whose executable is on overlayfs gets no exec entry, and one on
+// btrfs only where the programs record btrfs's subvolume device: elsewhere
+// stat may name another device or inode than the kernel records, and its
+// connects would read as an executable changed. It shows as "no exec
 // record" instead, and is still in the lineage.
 func TestSeedWritesNoEntryWhereStatMayDiffer(t *testing.T) {
 	onFS := func(path string, f sensor.FileID, ticks uint64, magic int64) *sensor.Exe {
@@ -191,16 +194,27 @@ func TestSeedWritesNoEntryWhereStatMayDiffer(t *testing.T) {
 		301: {sensor.Stat{Comm: "curl", PPID: 1, StartTicks: 510}, onFS("/usr/bin/curl", curlID, 510, overlayfsMagic)},
 		302: {sensor.Stat{Comm: "init", PPID: 0, StartTicks: 2}, onFS("/sbin/init", initFile, 2, 0xef53)}, // ext4
 	}}
-	table := &fakeTable{entries: map[execKey]execEntry{}}
-	l := sensor.NewLineage(16)
-	if missed, err := seed(p, table, l); err != nil || missed != 0 {
-		t.Fatalf("seed: %d missed, %v", missed, err)
-	}
-	if len(table.entries) != 1 || table.entries[execKey{Start: 2, Tgid: 302}] == (execEntry{}) {
-		t.Fatalf("entries %v; want only the process on ext4", table.entries)
-	}
-	if l.Len() != 3 {
-		t.Fatalf("%d processes in the lineage, want 3", l.Len())
+	for _, tt := range []struct {
+		btrfsTypes bool
+		want       []execKey
+	}{
+		{false, []execKey{{Start: 2, Tgid: 302}}},
+		{true, []execKey{{Start: 2, Tgid: 302}, {Start: 500, Tgid: 300}}},
+	} {
+		table := &fakeTable{entries: map[execKey]execEntry{}}
+		l := sensor.NewLineage(16)
+		if missed, err := seed(p, table, l, tt.btrfsTypes); err != nil || missed != 0 {
+			t.Fatalf("seed: %d missed, %v", missed, err)
+		}
+		keys, _ := table.Keys()
+		slices.SortFunc(keys, func(a, b execKey) int { return int(a.Tgid) - int(b.Tgid) })
+		slices.SortFunc(tt.want, func(a, b execKey) int { return int(a.Tgid) - int(b.Tgid) })
+		if !slices.Equal(keys, tt.want) {
+			t.Fatalf("btrfs types %v: entries %v; want %v", tt.btrfsTypes, table.entries, tt.want)
+		}
+		if l.Len() != 3 {
+			t.Fatalf("%d processes in the lineage, want 3", l.Len())
+		}
 	}
 }
 

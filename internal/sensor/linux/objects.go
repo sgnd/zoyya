@@ -1,9 +1,9 @@
 // Package linux is the sensor of zoyyad on Linux: eBPF programs on the
 // cgroup tree see each outgoing connect, each UDP send with an address,
-// and each socket's life, programs on the scheduler's
-// tracepoints record each exec and fork, and the daemon turns what the
-// kernel recorded into an event with a proven program or an unknown one,
-// and its parents.
+// and each socket's life, programs on the scheduler's tracepoints record
+// each exec and fork, an iterator lists the kernel's UDP sockets no hook
+// saw, and the daemon turns what the kernel recorded into an event with a
+// proven program or an unknown one, and its parents.
 //
 // This step only observes. Every program on the cgroup tree returns 1
 // (allow) on its one exit, so neither a fault here nor the end of zoyyad

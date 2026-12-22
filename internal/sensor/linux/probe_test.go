@@ -51,6 +51,7 @@ var allPresent = []sensor.Check{
 	{Name: "map type lru_hash", Status: sensor.OK, Message: "the kernel has map type lru_hash"},
 	{Name: "map type array", Status: sensor.OK, Message: "the kernel has map type array"},
 	{Name: "map type cgroup_array", Status: sensor.OK, Message: "the kernel has map type cgroup_array"},
+	{Name: "map type sk_storage", Status: sensor.OK, Message: "the kernel has map type sk_storage"},
 	{Name: "helper bpf_get_current_pid_tgid in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_pid_tgid"},
 	{Name: "helper bpf_get_current_uid_gid in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_uid_gid"},
 	{Name: "helper bpf_get_current_comm in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_comm"},
@@ -167,4 +168,24 @@ func TestProbeOnAKernelWithoutCgroupLinks(t *testing.T) {
 		return
 	}
 	t.Fatalf("no check of cgroup links: %+v", got)
+}
+
+// The marks of the kernel's sockets are not needed to run: a kernel whose
+// cgroup_sock_addr programs lack bpf_sk_storage_get still runs the sensor,
+// without them. A probe that cannot tell counts as no marks too.
+func TestProbeMarks(t *testing.T) {
+	if err := probeMarks(fakeKernel{}); err != nil {
+		t.Fatalf("a kernel with the helper: %v", err)
+	}
+	if err := probeMarks(fakeKernel{missing: map[string]error{"CGroupSockAddr FnSkStorageGet": ebpf.ErrNotSupported}}); !errors.Is(err, errNoMarks) {
+		t.Fatalf("a kernel without the helper: %v", err)
+	}
+	err := probeMarks(fakeKernel{missing: map[string]error{"CGroupSockAddr FnSkStorageGet": errors.New("operation not permitted")}})
+	if err == nil || errors.Is(err, errNoMarks) || err.Error() != "the probe for bpf_sk_storage_get in cgroup_sock_addr failed: operation not permitted" {
+		t.Fatalf("a probe that failed: %v", err)
+	}
+	_, missing := probe(fakeKernel{missing: map[string]error{"CGroupSockAddr FnSkStorageGet": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
+	if len(missing) != 0 {
+		t.Fatalf("the sensor would not run without marks: missing %v", missing)
+	}
 }

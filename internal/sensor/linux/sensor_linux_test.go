@@ -6,20 +6,23 @@ import (
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// Checks holds the btrfs line once the host is open, and on a btrfs host
-// (its root, or a program zoyya saw) that line is a part that comes later.
-// Before the host is open, the sensor does not know yet and says nothing.
+// Checks holds the btrfs line once the host is open. On a btrfs host (its
+// root, or a program zoyya saw) the line passes where the programs found
+// btrfs's types, and is a fault where they did not. Before the host is
+// open, the sensor does not know yet and says nothing.
 func TestChecksHoldTheBtrfsLineOfTheHost(t *testing.T) {
 	tests := []struct {
-		name          string
-		open          bool
-		root, program bool
-		want          sensor.Status
+		name                 string
+		open                 bool
+		root, program, types bool
+		want                 sensor.Status
 	}{
-		{"not open yet", false, false, false, 0},
-		{"no btrfs", true, false, false, sensor.OK},
-		{"a btrfs root", true, true, false, sensor.NotInstalled},
-		{"a program on btrfs", true, false, true, sensor.NotInstalled},
+		{"not open yet", false, false, false, true, 0},
+		{"no btrfs", true, false, false, false, sensor.OK},
+		{"a btrfs root, types found", true, true, false, true, sensor.OK},
+		{"a program on btrfs, types found", true, false, true, true, sensor.OK},
+		{"a btrfs root, no types", true, true, false, false, sensor.Fail},
+		{"a program on btrfs, no types", true, false, true, false, sensor.Fail},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -29,7 +32,7 @@ func TestChecksHoldTheBtrfsLineOfTheHost(t *testing.T) {
 				h := &procHost{}
 				h.btrfsSeen.Store(tt.program)
 				s.mu.Lock()
-				s.host, s.rootFS = h, tt.root
+				s.host, s.rootFS, s.btrfsTypes = h, tt.root, tt.types
 				s.mu.Unlock()
 			}
 			var btrfs []sensor.Check
