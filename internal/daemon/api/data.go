@@ -117,3 +117,139 @@ func Healthy(checks []Check) bool {
 	}
 	return true
 }
+
+// ConnectionListArgs are the arguments of `connection list`.
+type ConnectionListArgs struct {
+	Since string `json:"since,omitempty"` // RFC 3339; "": from the first row
+	Until string `json:"until,omitempty"` // RFC 3339; "": to the last row
+	// Direction is "out", "in", or "" for both.
+	Direction string `json:"direction,omitempty"`
+	Find      string `json:"find,omitempty"`  // text in the program, the host or the address
+	Focus     string `json:"focus,omitempty"` // one program, domain, host or address
+	HideSelf  bool   `json:"hide_self,omitempty"`
+	// Group is "program", "domain" or "server": the answer counts the rows
+	// per group instead of listing them.
+	Group string `json:"group,omitempty"`
+	// Follow asks for the rows above After, the oldest first. Without it the
+	// answer holds the newest rows below Before (0: from the newest).
+	Follow bool  `json:"follow,omitempty"`
+	Before int64 `json:"before,omitempty"`
+	After  int64 `json:"after,omitempty"`
+	Offset int   `json:"offset,omitempty"` // the groups to skip
+	// Limit is the most rows or groups of the answer, 1 to 10,000; 0 means
+	// 10,000. An answer also stops at about 4 MiB, and says More.
+	Limit int `json:"limit,omitempty"`
+}
+
+// The accounts whose connections an answer holds.
+const (
+	AccountsAll = "all"
+	AccountsOwn = "own" // the caller's own account only
+)
+
+// ConnectionListData is the answer of `connection list`: one page of rows,
+// or of groups.
+type ConnectionListData struct {
+	Accounts string `json:"accounts"` // AccountsAll or AccountsOwn
+	// Connections are the rows in the order zoyyad recorded them, the oldest
+	// first; empty when the answer counts groups.
+	Connections []ConnectionRow `json:"connections"`
+	Group       string          `json:"group,omitempty"`
+	// Groups are the counts, the largest first.
+	Groups []ConnectionGroup `json:"groups,omitempty"`
+	// More says that rows or groups past this page match too: go on below
+	// the first row (Before), above the last row (Follow), or past the
+	// groups (Offset).
+	More bool `json:"more"`
+	// Last is the highest row id in the log when it was read. With More
+	// false a follower goes on from it, so it sees only rows written after.
+	Last int64 `json:"last"`
+}
+
+// ConnectionRow is one connection.
+type ConnectionRow struct {
+	ID      int64  `json:"id"`
+	SeenAt  string `json:"seen_at"` // UTC, RFC 3339
+	Account string `json:"account"` // the user id
+	// Program is the text of the log: a proven path, "not on the host: "
+	// and the path shown, or "unknown" with the cause and the name the
+	// process gave itself. Proof and Reason say the same as words.
+	Program string   `json:"program"`
+	Proof   string   `json:"proof"`            // proven, not_on_host or unknown
+	Reason  string   `json:"reason,omitempty"` // why it is unknown
+	SHA256  string   `json:"sha256"`           // "": the file is not hashed (yet)
+	Parents []string `json:"parents"`          // the nearest first; "unknown" ends a chain that is not whole
+	// Direction is "out" or "in".
+	Direction string `json:"direction"`
+	Host      string `json:"host"`
+	// HostSource is where the host came from: "dns" (confirmed by zoyyad's
+	// own lookup), "unconfirmed" (a DNS answer only), "flow", or "unknown"
+	// when there is no host.
+	HostSource string `json:"host_source"`
+	IP         string `json:"ip"`
+	Port       int    `json:"port"`
+	Protocol   string `json:"protocol"`
+	Verdict    string `json:"verdict"`
+	DecidedBy  string `json:"decided_by"`
+	Mode       string `json:"mode"`
+}
+
+// ConnectionGroup counts the rows of one program, domain or server.
+type ConnectionGroup struct {
+	Key   string `json:"key"`
+	Count int64  `json:"count"`
+	// FirstSeenAt and LastSeenAt are the times of its first and last row.
+	FirstSeenAt string `json:"first_seen_at"`
+	LastSeenAt  string `json:"last_seen_at"`
+}
+
+// ConnectionShowArgs are the arguments of `connection show`: the id of a
+// connection, or a program by its path or by the last part of it.
+type ConnectionShowArgs struct {
+	Name string `json:"name"`
+}
+
+// ConnectionShowData is the answer of `connection show`.
+type ConnectionShowData struct {
+	Accounts string `json:"accounts"` // AccountsAll or AccountsOwn
+	// Connection is the row asked for by its id; nil when a program was.
+	Connection *ConnectionRow `json:"connection,omitempty"`
+	Program    ProgramData    `json:"program"`
+}
+
+// ProgramData is what the log holds of one program, over the rows the
+// caller may read.
+type ProgramData struct {
+	Program string `json:"program"` // the text of the log
+	Proof   string `json:"proof"`
+	Reason  string `json:"reason,omitempty"`
+	// Name is the proven path, the path shown, or the name the process gave
+	// itself.
+	Name        string `json:"name"`
+	Connections int64  `json:"connections"`
+	FirstSeenAt string `json:"first_seen_at"`
+	LastSeenAt  string `json:"last_seen_at"`
+	Accounts    int64  `json:"accounts"` // how many accounts its rows are of
+	// ServerCount is how many servers, ports and protocols it reached;
+	// Servers lists those with the most rows, at most 20.
+	ServerCount int64          `json:"server_count"`
+	Servers     []ServerData   `json:"servers"`
+	Hashes      []HashData     `json:"hashes"` // the most rows first
+	Newest      *ConnectionRow `json:"newest"` // its newest row
+}
+
+// ServerData counts one program's rows to one server, port and protocol.
+type ServerData struct {
+	Host       string `json:"host"`
+	IP         string `json:"ip"` // for rows with no host
+	Port       int    `json:"port"`
+	Protocol   string `json:"protocol"`
+	Count      int64  `json:"count"`
+	LastSeenAt string `json:"last_seen_at"`
+}
+
+// HashData counts one program's rows with one hash of its file.
+type HashData struct {
+	SHA256 string `json:"sha256"` // "": rows from before the file was hashed
+	Count  int64  `json:"count"`
+}

@@ -226,9 +226,12 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 		return nil, nil, nil, err
 	}
 	// No look at the callers' process tree is wired yet, so every caller is
-	// unknown, which is never a person (Config.Ancestors).
+	// unknown, which is never a person (Config.Ancestors). zoyyad's own path
+	// is the one its connections show, so `connection list --hide-self`
+	// leaves them out; when the system does not give it, none are.
+	self, _ := os.Executable()
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop})
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

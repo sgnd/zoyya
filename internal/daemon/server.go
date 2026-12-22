@@ -16,6 +16,10 @@
 // caller never gets it, and with no check wired (nothing provides one yet)
 // every such call answers NEEDS_PERSON with the command a person runs. Every
 // other tier above read is refused until it is checked.
+//
+// The reads of connections (connection.go) give a caller the rows of its
+// own account unless it runs as root, and a caller that may be an AI agent
+// none while agent-read is off.
 package daemon
 
 import (
@@ -82,6 +86,9 @@ type Config struct {
 	// which the service manager does not restart. nil: `service stop` is
 	// not served.
 	Stop func()
+	// Self is the path of zoyyad's own program, whose connections
+	// `connection list --hide-self` leaves out. "": none are left out.
+	Self string
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
@@ -197,11 +204,13 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	if cfg.Audit != nil || cfg.LogProblem != nil {
-		if err := s.Handle("audit list", s.auditList); err != nil {
-			return nil, err
-		}
-		if err := s.Handle("audit check", s.auditCheck); err != nil {
-			return nil, err
+		for command, h := range map[string]Handler{
+			"audit list": s.auditList, "audit check": s.auditCheck,
+			"connection list": s.connectionList, "connection show": s.connectionShow,
+		} {
+			if err := s.Handle(command, h); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s, nil
