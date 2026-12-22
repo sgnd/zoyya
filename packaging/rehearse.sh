@@ -69,6 +69,51 @@ active() { systemctl is-active --quiet "$unit"; }
 # json EXPR: evaluate a Python expression over the JSON envelope in $got.
 json() { python3 -c "import json,sys; e=json.load(sys.stdin); print($1)" <<<"$got"; }
 as_user() { runuser -u nobody -- "$@"; }
+# A TCP connect and a UDP send, from bash; the port is closed, the connect
+# and the send are seen all the same.
+tcp_to() { bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; true; }
+udp_to() { bash -c "echo zoyya-walk >/dev/udp/$1/$2" 2>/dev/null; true; }
+# dns_then_connect NAME: one process asks the machine's resolver for NAME
+# over UDP, as a program with its own DNS code does, then connects over TCP
+# to the first address of the answer, port 80. It prints that address.
+dns_then_connect() {
+	python3 - "$1" <<'PY'
+import random, socket, struct, sys
+name = sys.argv[1]
+ns = [l.split()[1] for l in open("/etc/resolv.conf") if l.startswith("nameserver")][0]
+qid = random.randrange(65536)
+q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET6 if ":" in ns else socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(10)
+s.sendto(q, (ns, 53))
+a = s.recv(1500)
+_, _, _, an, _, _ = struct.unpack(">HHHHHH", a[:12])
+i = 12 + len(q) - 12
+addr = None
+for _ in range(an):
+    i = i + 2 if a[i] & 0xC0 == 0xC0 else a.index(b"\0", i) + 1
+    t, _, _, n = struct.unpack(">HHIH", a[i:i + 10])
+    if t == 1 and n == 4:
+        addr = socket.inet_ntoa(a[i + 10:i + 14])
+        break
+    i += 10 + n
+if addr is None:
+    sys.exit("no address in the answer")
+print(addr)
+c = socket.create_connection((addr, 80), timeout=10)
+c.close()
+PY
+}
+# lines_json EXPR: evaluate a Python expression over the list of JSON
+# envelopes, one per line, in $got.
+lines_json() { python3 -c "import json,sys; es=[json.loads(l) for l in sys.stdin if l.strip()]; print($1)" <<<"$got"; }
+# check WHAT CMD...: a check that passes when CMD succeeds.
+check() {
+	local what=$1
+	shift
+	if "$@"; then ok "$what"; else fail "$what"; fi
+}
 
 install_version() {
 	local v=$1
@@ -229,9 +274,109 @@ for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is ok"; else fail "doctor: $check is not ok"; fi
 done
 
-say "Commands of v0.1.0 that come later"
-expect 1 zoyya connection list
+say "Connections: the list before the walk makes any of its own"
+expect 0 zoyya connection list --find zoyya-walk.invalid -o text
+has "No connection matches."
+expect 0 zoyya connection list -n 10 -o text
+
+say "Connections: real ones over TCP and UDP, and a DNS lookup, as root and as another account"
+tcp_to 127.0.0.1 9
+udp_to 127.0.0.1 9
+expect 0 dns_then_connect example.com
+example_ip=$(tail -n 1 <<<"$got")
+as_user bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>/dev/null
+sleep 2 # rows reach the log in batches, and a row may wait 500 ms for a lookup
+expect 0 zoyya connection list --since 15m --focus 127.0.0.1 -o json
+local_list=$got
+check "bash's TCP connect and UDP send are listed" \
+	[ "$(json "sorted(set(r['protocol'] for r in e['data']['connections'] if r['program'].endswith('/bash') and r['port']==9))")" = "['tcp', 'udp']" ]
+check "root sees the connect of the account nobody" \
+	[ "$(json "any(r['account']=='65534' for r in e['data']['connections'])")" = True ]
+check "root reads every account's connections" [ "$(json "e['data']['accounts']")" = all ]
+check "bash's path is proven" \
+	[ "$(json "all(r['proof']=='proven' for r in e['data']['connections'] if r['program'].endswith('/bash'))")" = True ]
+expect 0 zoyya connection list --since 15m --focus python3 -o json
+python_list=$got
+check "the DNS query is listed: UDP to port 53" \
+	[ "$(json "any(r['protocol']=='udp' and r['port']==53 for r in e['data']['connections'])")" = True ]
+check "the connect after it has the host name from the DNS answer" \
+	[ "$(json "any(r['protocol']=='tcp' and r['port']==80 and r['ip']=='$example_ip' and r['host']=='example.com' and r['host_source'] in ('dns','unconfirmed') for r in e['data']['connections'])")" = True ]
+expect 0 zoyya connection list --since 15m -o text
+has PROGRAM
+expect 0 zoyya connection list --since 15m --group program -o text
+has /bash
+expect 0 zoyya connection list --since 15m --group domain -o text
+has example.com
+expect 0 zoyya connection list --since 15m --group server -o text
+has 127.0.0.1
+expect 0 zoyya connection list --since 15m --direction outgoing --find 127.0.0.1 -n 5 -o text
+expect 0 zoyya connection list --since 15m --direction incoming -o text
+has "No connection matches."
+expect 0 zoyya connection list --since 15m --hide-self=false -n 5 -o text
+
+say "Edge: what comes later, and bad input"
+expect 1 zoyya connection list --group country
 has NOT_BUILT
+expect 1 zoyya connection list --denied
+has v0.2.0
+expect 2 zoyya connection list --since soon
+expect 2 zoyya connection list --direction sideways
+expect 2 zoyya connection list --follow --group program
+
+say "connection show, on one connection and on a program"
+got=$python_list
+python_id=$(json "[r['id'] for r in e['data']['connections'] if r['port']==80][-1]")
+expect 0 zoyya connection show "$python_id" -o text
+has example.com
+has "proof        proven"
+expect 0 zoyya connection show "$python_id" -o json
+check "show gives the connection, its program's proof and its counts" \
+	[ "$(json "(e['data']['connection']['id'], e['data']['program']['proof'], e['data']['program']['connections'] >= 2)")" = "($python_id, 'proven', True)" ]
+expect 0 zoyya connection show bash -o text
+has "proof        proven"
+expect 3 zoyya connection show 999999999
+has CONNECTION_NOT_FOUND
+
+say "A plain account sees only its own connections"
+got=$local_list
+root_id=$(json "[r['id'] for r in e['data']['connections'] if r['account']=='0'][-1]")
+expect 0 as_user zoyya connection list --since 15m -o json
+check "nobody reads its own account only" [ "$(json "e['data']['accounts']")" = own ]
+check "nobody's list holds its connect and no other account's" \
+	[ "$(json "len(e['data']['connections']) >= 1 and all(r['account']=='65534' for r in e['data']['connections'])")" = True ]
+expect 3 as_user zoyya connection show "$root_id"
+has CONNECTION_NOT_FOUND
+expect 0 as_user zoyya connection list -o text
+has "Only your account's connections are shown"
+
+say "--follow while connections happen, ended by Ctrl-C"
+(
+	sleep 2
+	for _ in 1 2 3; do
+		tcp_to 127.0.0.1 9
+		sleep 0.5
+	done
+) &
+feeder=$!
+expect 0 timeout --preserve-status -s INT 8 zoyya connection list --follow --focus 127.0.0.1 -n 1 -o json
+wait "$feeder"
+check "the follower printed the newest row, three new ones and its end" \
+	[ "$(lines_json "len(es) >= 5 and all(x['ok'] for x in es) and es[-1]['data']['connections'] == [] and len(set(x['data']['id'] for x in es[:-1])) == len(es) - 1")" = True ]
+expect 0 timeout --preserve-status -s INT 3 zoyya connection list --follow -n 3 -o text
+has PROGRAM
+
+say "Edge: --follow into a reader that goes away (a closed pipe)"
+(
+	for _ in $(seq 30); do
+		tcp_to 127.0.0.1 9
+		sleep 0.3
+	done
+) &
+feeder=$!
+expect 0 timeout 20 bash -c 'zoyya connection list --follow --focus 127.0.0.1 -n 1 -o json | head -n 1 >/dev/null'
+kill "$feeder" 2>/dev/null
+wait "$feeder" 2>/dev/null
+if pgrep -f 'zoyya connection list --follow' >/dev/null; then fail "a follower runs on after its reader went away"; else ok "the follower ended with its reader"; fi
 
 say "A tightening change, kept across the upgrade"
 expect 0 zoyya config set retention 60d -o text
@@ -241,6 +386,16 @@ for _ in $(seq 1000); do (exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null; done
 if [ "$(mainpid)" = "$pid" ]; then ok "zoyyad is the same process after a thousand connects"; else fail "zoyyad restarted under a thousand connects"; fi
 expect 0 zoyya doctor -o json
 if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy after a thousand connects"; else fail "doctor finds a fault after a thousand connects"; fi
+sleep 2
+start=$(date +%s%N)
+expect 0 zoyya connection list --since 15m --focus 127.0.0.1 -n 0 -o json
+took=$((($(date +%s%N) - start) / 1000000))
+check "connection list has the thousand connects, read in ${took} ms" \
+	[ "$(json "sum(1 for r in e['data']['connections'] if r['program'].endswith('/bash') and r['port']==9) >= 1000")" = True ]
+start=$(date +%s%N)
+expect 0 zoyya connection list --since 15m --group program -o text
+took=$((($(date +%s%N) - start) / 1000000))
+ok "grouped by program in ${took} ms"
 
 say "service read"
 expect 0 zoyya service read --since 15m -o text
@@ -283,6 +438,9 @@ if [ "$(prop ExecMainStatus)" = 0 ]; then ok "zoyyad exited with status 0"; else
 if [ "$(restarts)" = "$n" ]; then ok "NRestarts stayed $n after the clean exit"; else fail "NRestarts grew after a clean exit"; fi
 if [ -e /run/zoyya ]; then fail "/run/zoyya is left after the stop"; else ok "/run/zoyya is gone after the stop"; fi
 expect 4 zoyya status
+expect 4 zoyya connection list
+has SERVICE_UNREACHABLE
+expect 4 zoyya connection show 1
 expect 0 zoyya service stop -o text
 has "nothing to stop"
 
