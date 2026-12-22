@@ -372,7 +372,6 @@ func TestUninstallAnArchiveInstallWithItsData(t *testing.T) {
 func TestUninstallKeepDataKeepsEveryDataFolder(t *testing.T) {
 	root, sys := t.TempDir(), &fakeSystem{active: true}
 	put(t, root, PackagedUnit, Unit(PackagedDaemon), 0o644)
-	put(t, root, "/usr/bin/dpkg", "", 0o755)
 	withData(t, root)
 	res, oe := Manager{Root: root, Sys: sys}.Uninstall(context.Background(), true)
 	if oe != nil {
@@ -449,6 +448,120 @@ func TestInstallRefusesFilesOtherAccountsCouldChange(t *testing.T) {
 			wantCode(t, oe, out.ServiceDenied)
 			if there(root, LocalDaemon) || len(sys.changes()) != 0 {
 				t.Fatal("files another account could change were installed")
+			}
+		})
+	}
+}
+
+// root copies an archive's files only when no account but root and the
+// folder's owner could rename what is in any folder above them.
+func TestInstallRefusesAnArchiveBelowAFolderOthersCanWrite(t *testing.T) {
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o777); err != nil { // not sticky
+		t.Fatal(err)
+	}
+	dir := filepath.Join(shared, "zoyya_1")
+	put(t, dir, "zoyya", "the command line", 0o755)
+	put(t, dir, "zoyyad", "daemon v1", 0o755)
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, sys := t.TempDir(), &fakeSystem{}
+	_, oe := Manager{Root: root, Sys: sys, Self: filepath.Join(dir, "zoyya")}.Install(context.Background(), false)
+	wantCode(t, oe, out.ServiceDenied)
+	if !strings.Contains(oe.Message, "above the archive's folder") || there(root, LocalDaemon) || len(sys.changes()) != 0 {
+		t.Fatalf("%q; something was installed", oe.Message)
+	}
+	// The same folder made sticky, as /tmp is, passes.
+	if err := os.Chmod(shared, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if _, oe := (Manager{Root: root, Sys: sys, Self: filepath.Join(dir, "zoyya")}).Install(context.Background(), false); oe != nil {
+		t.Fatalf("below a sticky folder: %v", oe)
+	}
+}
+
+// A file with the bytes of the install and another mode is written again.
+func TestInstallRewritesAFileWhoseModeDiffers(t *testing.T) {
+	root, sys := t.TempDir(), &fakeSystem{}
+	m := Manager{Root: root, Sys: sys, Self: unpacked(t, "daemon v1")}
+	if _, oe := m.Install(context.Background(), false); oe != nil {
+		t.Fatal(oe)
+	}
+	if err := os.Chmod(filepath.Join(root, LocalDaemon), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	res, oe := m.Install(context.Background(), false)
+	if oe != nil || !slices.Equal(res.Wrote, []string{LocalDaemon}) {
+		t.Fatalf("%+v, %v", res, oe)
+	}
+	if fi, _ := os.Stat(filepath.Join(root, LocalDaemon)); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("mode %v", fi.Mode().Perm())
+	}
+}
+
+// Under a packaged install, a unit in /etc and a /usr/local/bin/zoyya that
+// zoyya did not write are the person's: the uninstall leaves them.
+func TestUninstallOfAPackageLeavesFilesZoyyaDidNotWrite(t *testing.T) {
+	root, sys := t.TempDir(), &fakeSystem{active: true}
+	put(t, root, PackagedUnit, Unit(PackagedDaemon), 0o644)
+	put(t, root, LocalUnit, "[Service]\nExecStart=/opt/mine\n", 0o644)
+	put(t, root, LocalCommand, "someone else's zoyya", 0o755)
+	m := Manager{Root: root, Sys: sys}
+	if m.Layout() != Packaged {
+		t.Fatalf("layout %q, want the package's", m.Layout())
+	}
+	res, oe := m.Uninstall(context.Background(), true)
+	if oe != nil {
+		t.Fatal(oe)
+	}
+	if !there(root, LocalUnit) || !there(root, LocalCommand) || len(res.Removed) != 0 {
+		t.Fatalf("removed %q", res.Removed)
+	}
+}
+
+// The folder of the daemon goes only when nothing else is in it.
+func TestUninstallKeepsTheDaemonsFolderWithOtherFiles(t *testing.T) {
+	root, sys := t.TempDir(), &fakeSystem{}
+	m := Manager{Root: root, Sys: sys, Self: unpacked(t, "daemon v1")}
+	if _, oe := m.Install(context.Background(), false); oe != nil {
+		t.Fatal(oe)
+	}
+	other := filepath.Join(filepath.Dir(LocalDaemon), "notes")
+	put(t, root, other, "not zoyya's", 0o644)
+	res, oe := m.Uninstall(context.Background(), true)
+	if oe != nil {
+		t.Fatal(oe)
+	}
+	if !there(root, other) || slices.Contains(res.Removed, filepath.Dir(LocalDaemon)) || there(root, LocalDaemon) {
+		t.Fatalf("removed %q", res.Removed)
+	}
+}
+
+// The answer names the package manager that owns the unit.
+func TestUninstallNamesThePackageManagerThatOwnsTheUnit(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail map[string]error
+		dnf  bool
+		want string
+	}{
+		"dpkg":                {nil, false, "sudo apt remove zoyya"},
+		"rpm with dnf":        {map[string]error{"dpkg-query --search " + PackagedUnit: errors.New("exit status 1")}, true, "sudo dnf remove zoyya"},
+		"rpm without dnf":     {map[string]error{"dpkg-query --search " + PackagedUnit: errors.New("exit status 1")}, false, "sudo rpm --erase zoyya"},
+		"neither knows of it": {map[string]error{"dpkg-query --search " + PackagedUnit: errors.New("x"), "rpm --query --file " + PackagedUnit: errors.New("x")}, true, "remove the zoyya package with the package manager of this system"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, PackagedUnit, Unit(PackagedDaemon), 0o644)
+			if c.dnf {
+				put(t, root, "/usr/bin/dnf", "", 0o755)
+			}
+			res, oe := Manager{Root: root, Sys: &fakeSystem{fail: c.fail}}.Uninstall(context.Background(), true)
+			if oe != nil || res.Package != c.want {
+				t.Fatalf("%q, %v; want %q", res.Package, oe, c.want)
 			}
 		})
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -115,29 +114,27 @@ func (m Manager) Install(ctx context.Context, dryRun bool) (InstallResult, *out.
 		}
 	default:
 		res.Layout = Archive
-		daemon := filepath.Join(filepath.Dir(m.Self), "zoyyad")
+		cmd, daemon, err := []byte(nil), []byte(nil), error(fs.ErrNotExist)
+		if m.Self != "" {
+			cmd, daemon, err = readArchive(m.Self)
+		}
 		switch {
-		case m.Self != "" && regularFile(daemon):
-			// root copies these into the system: no other account may have
-			// been able to change them.
-			for _, p := range []string{m.Self, daemon, filepath.Dir(daemon)} {
-				if err := closed(p); err != nil {
-					return InstallResult{}, out.Errf(out.ServiceDenied,
-						"unpack the archive again into a folder only you can write, then run `sudo ./zoyya service install` there",
-						"%v; nothing was installed", err)
-				}
-			}
+		case err == nil:
 			writes = []fileWrite{
-				{from: m.Self, to: LocalCommand, mode: 0o755},
-				{from: daemon, to: LocalDaemon, mode: 0o755},
-				{text: archiveUnit(), to: LocalUnit, mode: 0o644},
+				{data: cmd, to: LocalCommand, mode: 0o755},
+				{data: daemon, to: LocalDaemon, mode: 0o755},
+				{data: []byte(archiveUnit()), to: LocalUnit, mode: 0o644},
 			}
-		case m.ours():
+		case errors.Is(err, fs.ErrNotExist) && m.ours():
 			// zoyya runs from where an earlier install put it: there is
 			// nothing new to copy, so the install enables and starts what
 			// is there.
-		default:
+		case errors.Is(err, fs.ErrNotExist):
 			return InstallResult{}, notFound()
+		default:
+			return InstallResult{}, out.Errf(out.ServiceDenied,
+				"unpack the archive again into a folder only you can write, then run `sudo ./zoyya service install` there",
+				"%v; nothing was installed", err)
 		}
 	}
 	var changed bool
@@ -230,47 +227,16 @@ func (m Manager) systemctl(ctx context.Context, args ...string) *out.Error {
 	return nil
 }
 
-// fileWrite is one file an install from an archive puts in place: the bytes
-// of the file from, or text.
+// fileWrite is one file an install from an archive puts in place.
 type fileWrite struct {
-	from, text string
-	to         string
-	mode       fs.FileMode
-}
-
-func (w fileWrite) bytes() ([]byte, error) {
-	if w.from == "" {
-		return []byte(w.text), nil
-	}
-	return os.ReadFile(w.from)
-}
-
-// closed says p, not a link, cannot be written by group or others.
-func closed(p string) error {
-	fi, err := os.Lstat(p)
-	switch {
-	case err != nil:
-		return err
-	case fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("%s is a link", p)
-	case fi.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("%s can be changed by other accounts (mode %04o)", p, fi.Mode().Perm())
-	}
-	return nil
-}
-
-func regularFile(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular()
+	data []byte
+	to   string
+	mode fs.FileMode
 }
 
 // same says the file in place has the bytes and the mode the install would
 // write.
 func (m Manager) same(w fileWrite) (bool, error) {
-	want, err := w.bytes()
-	if err != nil {
-		return false, err
-	}
 	fi, err := os.Lstat(m.path(w.to))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -279,17 +245,14 @@ func (m Manager) same(w fileWrite) (bool, error) {
 		return false, err
 	}
 	have, err := os.ReadFile(m.path(w.to))
-	return err == nil && bytes.Equal(have, want), err
+	return err == nil && bytes.Equal(have, w.data), err
 }
 
 // write puts one file in place: a new file beside it, written and synced,
 // then renamed over the old one. A running zoyyad keeps the file it runs, and
 // a crash leaves the old file or the new one, never half of one.
 func (m Manager) write(w fileWrite) error {
-	b, err := w.bytes()
-	if err != nil {
-		return err
-	}
+	b := w.data
 	dst := m.path(w.to)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -409,7 +372,7 @@ func (m Manager) Uninstall(ctx context.Context, keepData bool) (UninstallResult,
 		}
 	}
 	if res.Layout == Packaged {
-		res.Package = m.packageCommand()
+		res.Package = m.packageCommand(ctx)
 	}
 	if len(errs) > 0 {
 		return res, out.Errf(out.ServiceDenied, "remove what is left by hand; `zoyya doctor` shows what is there",
@@ -431,16 +394,18 @@ func (m Manager) removeData(p string) (bool, error) {
 	return true, nil
 }
 
-// packageCommand is the command that removes the zoyya package on this
-// system.
-func (m Manager) packageCommand() string {
-	switch {
-	case m.exists("/usr/bin/dpkg"):
+// packageCommand is the command that removes the zoyya package: that of the
+// package manager that owns the unit, asked of dpkg and of rpm (a system of
+// one may have the other's tools too).
+func (m Manager) packageCommand(ctx context.Context) string {
+	if _, err := m.Sys.Output(ctx, "dpkg-query", "--search", PackagedUnit); err == nil {
 		return "sudo apt remove zoyya"
-	case m.exists("/usr/bin/dnf"):
-		return "sudo dnf remove zoyya"
-	case m.exists("/usr/bin/rpm"):
-		return "sudo rpm -e zoyya"
+	}
+	if _, err := m.Sys.Output(ctx, "rpm", "--query", "--file", PackagedUnit); err == nil {
+		if m.exists("/usr/bin/dnf") {
+			return "sudo dnf remove zoyya"
+		}
+		return "sudo rpm --erase zoyya"
 	}
 	return "remove the zoyya package with the package manager of this system"
 }
