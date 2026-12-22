@@ -1,16 +1,58 @@
 package daemon
 
 import (
+	"context"
+	"slices"
 	"strconv"
+	"sync"
+	"time"
 
+	"github.com/sgnd/zoyya/internal/names"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
+// The bounds of the rows that wait for a lookup.
+const (
+	// maxPending is how many rows wait at once: as many packets as the
+	// queue of a later step holds.
+	maxPending = 4096
+	// maxPendingPerProcess is how many rows of one process wait at once.
+	maxPendingPerProcess = 64
+)
+
 // Observer is the sink of the sensor: it writes each connection the sensor
-// sees into the log. It never blocks: the log's queue drops and counts.
+// sees into the log, with the host name DNS answers gave for its address.
+// It never blocks the sensor: the log's queue drops and counts, and a name
+// that needs a lookup makes its row wait in a table the lookups' results
+// and deadlines settle (Run), not in the sensor's goroutine.
 type Observer struct {
 	Log *store.Store // nil: no log, and nothing is written
+	// Rules returns the rules in force and the query to match them with.
+	// nil: no rules, so no name is looked up.
+	Rules func() (*rules.Matcher, rules.Query)
+	// Lookups confirm names. nil: no name is looked up, and each name is
+	// shown as not confirmed.
+	Lookups *names.Pool
+
+	mu      sync.Mutex
+	ctx     context.Context // Run's; nil while Run does not run, and then nothing is looked up
+	pending []*pendingRow   // in the order they came, which is the order of their deadlines
+	perProc map[sensor.ProcessKey]int
+	wake    chan struct{} // a row began to wait
+}
+
+// pendingRow is a connection whose row waits for the lookups of names.
+type pendingRow struct {
+	ev       sensor.Event
+	deadline time.Time
+	waits    []string // the names whose lookup it waits for
+	// confirmed are the names whose lookup confirmed the row's address: the
+	// row shows them confirmed whatever the cache keeps by the time it is
+	// written.
+	confirmed []string
+	done      bool // written
 }
 
 // The sensor of this step holds and denies nothing, so every connection it
@@ -26,11 +68,219 @@ const (
 const unknownParents = "unknown"
 
 // Observe writes one connection: a connect, or a UDP send with an address.
-// Its host stays unknown until the sensor reads DNS answers. The program's
-// hash is empty until the sensor has hashed its file.
-func (o Observer) Observe(ev sensor.Event) {
+// The program's hash is empty until the sensor has hashed its file. When
+// an allow rule would match through a name zoyyad has not confirmed, the
+// name is looked up and the row waits for the result, at most
+// names.LookupTime; the row then shows the name as confirmed or not.
+func (o *Observer) Observe(ev sensor.Event) {
 	if o.Log == nil {
 		return
+	}
+	now := time.Now()
+	if ev.Seen.IsZero() {
+		ev.Seen = now
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out, waits := o.decide(ev, now, true, nil)
+	if len(waits) == 0 || len(o.pending) >= maxPending || o.perProc[ev.Process] >= maxPendingPerProcess {
+		o.write(ev, out)
+		return
+	}
+	if o.perProc == nil {
+		o.perProc = make(map[sensor.ProcessKey]int)
+	}
+	o.perProc[ev.Process]++
+	o.pending = append(o.pending, &pendingRow{ev: ev, deadline: ev.Seen.Add(names.LookupTime), waits: waits})
+	select {
+	case o.wake <- struct{}{}:
+	default:
+	}
+}
+
+// decide decides ev with its names as they stand at now, the names in
+// confirmed counted as confirmed, and when start is set, starts the
+// lookups the decision asks for and returns the names whose lookups it
+// waits for.
+func (o *Observer) decide(ev sensor.Event, now time.Time, start bool, confirmed []string) (names.Outcome, []string) {
+	if len(ev.Names) == 0 {
+		return names.Outcome{}, nil
+	}
+	cands := make([]names.Candidate, len(ev.Names))
+	for i, n := range ev.Names {
+		cands[i] = names.Candidate{Name: n, Confirmed: slices.Contains(confirmed, n.Host) ||
+			o.Lookups != nil && o.Lookups.State(n.Host, ev.IP, now) == names.Confirmed}
+	}
+	var (
+		m *rules.Matcher
+		q rules.Query
+	)
+	if o.Rules != nil {
+		m, q = o.Rules()
+	}
+	out := names.Decide(m, q, connection(ev), cands)
+	if !start || o.Lookups == nil || o.ctx == nil {
+		return out, nil
+	}
+	var waits []string
+	for _, host := range out.Lookups {
+		switch o.Lookups.Lookup(o.ctx, host, ev.IP, ev.Process, ttlOf(ev.Names, host), ev.Seen, now) {
+		case names.Started, names.Joined:
+			waits = append(waits, host)
+		}
+	}
+	return out, waits
+}
+
+func ttlOf(ns []sensor.Name, host string) uint32 {
+	var ttl uint32
+	for _, n := range ns {
+		if n.Host == host {
+			ttl = max(ttl, n.TTL)
+		}
+	}
+	return ttl
+}
+
+// connection is ev as the rule engine reads it, for the choice of names
+// to look up. The account and whether the address is a resolver are not
+// known here; the step that decides builds the whole connection.
+func connection(ev sensor.Event) rules.Connection {
+	c := rules.Connection{Direction: rules.DirectionOut, ParentsKnown: ev.ParentsKnown,
+		Program: rules.Program{Path: ev.Program.Path, Hash: ev.Program.Hash},
+		IP:      ev.IP.Unmap(), Port: ev.Port, Protocol: ev.Protocol}
+	for _, p := range ev.Parents {
+		c.Parents = append(c.Parents, rules.Program{Path: p.Program.Path, Hash: p.Program.Hash})
+	}
+	return c
+}
+
+// Run settles the rows that wait for lookups, until ctx ends: a result
+// writes the rows that waited only for it, and a row whose deadline passed
+// is written with its names as they stand. At the end it writes every row
+// that still waits, and waits for the lookups that run. Run never waits on
+// a lookup: each sends its one result on a channel Run reads.
+func (o *Observer) Run(ctx context.Context) {
+	o.mu.Lock()
+	o.ctx = ctx
+	o.wake = make(chan struct{}, 1)
+	wake := o.wake
+	o.mu.Unlock()
+	var results <-chan names.Result
+	if o.Lookups != nil {
+		results = o.Lookups.Results()
+		defer o.Lookups.Wait()
+	}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			o.stop()
+			return
+		case res := <-results:
+			o.settle(res, time.Now())
+		case <-timer.C:
+		case <-wake:
+		}
+		next := o.expire(time.Now())
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		if next.IsZero() {
+			timer.Reset(time.Hour)
+		} else {
+			timer.Reset(time.Until(next))
+		}
+	}
+}
+
+// settle takes the result of a lookup, and writes each row that waited
+// for it and for nothing else. A row whose address the lookup confirmed
+// shows that name confirmed.
+func (o *Observer) settle(res names.Result, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	confirmed := o.Lookups.Apply(res, now)
+	for _, p := range o.pending {
+		if p.done {
+			continue
+		}
+		for i, h := range p.waits {
+			if h == res.Name {
+				p.waits = append(p.waits[:i:i], p.waits[i+1:]...)
+				if slices.Contains(confirmed, p.ev.IP.Unmap()) {
+					p.confirmed = append(p.confirmed, h)
+				}
+				break
+			}
+		}
+		if len(p.waits) == 0 {
+			o.finish(p, now)
+		}
+	}
+}
+
+// expire writes the rows whose deadline passed at now, drops the written
+// ones from the head of the table, and returns the nearest deadline left,
+// zero when no row waits.
+func (o *Observer) expire(now time.Time) time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range o.pending {
+		if !p.done && !p.deadline.After(now) {
+			o.finish(p, now)
+		}
+	}
+	i := 0
+	for i < len(o.pending) && o.pending[i].done {
+		i++
+	}
+	o.pending = o.pending[i:]
+	for _, p := range o.pending {
+		if !p.done {
+			return p.deadline
+		}
+	}
+	o.pending = nil
+	return time.Time{}
+}
+
+// stop writes every row that still waits and ends the lookups' place in
+// new rows.
+func (o *Observer) stop() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	for _, p := range o.pending {
+		if !p.done {
+			o.finish(p, now)
+		}
+	}
+	o.pending, o.ctx = nil, nil
+}
+
+// finish writes the row of p with its names as they stand at now.
+func (o *Observer) finish(p *pendingRow, now time.Time) {
+	out, _ := o.decide(p.ev, now, false, p.confirmed)
+	o.write(p.ev, out)
+	p.done = true
+	if o.perProc[p.ev.Process]--; o.perProc[p.ev.Process] <= 0 {
+		delete(o.perProc, p.ev.Process)
+	}
+}
+
+// write queues the row of ev, with the name out shows.
+func (o *Observer) write(ev sensor.Event, out names.Outcome) {
+	host, source := "", "unknown"
+	if out.Host != "" {
+		host, source = out.Host, "unconfirmed"
+		if out.Confirmed {
+			source = "dns"
+		}
 	}
 	o.Log.Observe(store.Connection{
 		SeenAt:     ev.Seen,
@@ -38,7 +288,8 @@ func (o Observer) Observe(ev sensor.Event) {
 		Program:    store.Program{Path: ev.Program.Display(ev.Comm), SHA256: ev.Program.Hash},
 		Parents:    parents(ev),
 		Direction:  "out",
-		HostSource: "unknown",
+		Host:       host,
+		HostSource: source,
 		IP:         ev.IP.Unmap().String(),
 		Port:       ev.Port,
 		Protocol:   protocolName(ev.Protocol),

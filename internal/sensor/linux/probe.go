@@ -84,6 +84,10 @@ var helperNames = map[asm.BuiltinFunc]string{
 	asm.FnMapDeleteElem:          "bpf_map_delete_elem",
 	asm.FnCurrentTaskUnderCgroup: "bpf_current_task_under_cgroup",
 	asm.FnKtimeGetBootNs:         "bpf_ktime_get_boot_ns",
+	asm.FnSkbLoadBytes:           "bpf_skb_load_bytes",
+	asm.FnRingbufReserve:         "bpf_ringbuf_reserve",
+	asm.FnRingbufSubmit:          "bpf_ringbuf_submit",
+	asm.FnRingbufDiscard:         "bpf_ringbuf_discard",
 }
 
 // kernelFix is the fix of a missing kernel feature. It names the feature

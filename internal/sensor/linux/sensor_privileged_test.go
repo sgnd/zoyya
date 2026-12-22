@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/sgnd/zoyya/internal/sensor"
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 )
 
@@ -70,6 +72,10 @@ type clientResult struct {
 	UDP6              int
 	Cookie, TCPCookie uint64
 	Netns             uint64
+	// Mode dns: the ports of its connects to the address of a matched
+	// answer, of a forged answer, and of an answer in another network
+	// namespace.
+	Real, Forged, Elsewhere string
 	// Missing is the kernel feature (or tool) the client could not use, and
 	// what it got instead; the test then skips, or fails where the run
 	// requires the feature. NoL2TP is the same for the L2TP tunnel of mode
@@ -172,6 +178,10 @@ func helper(mode string) error {
 		return rdsClient()
 	case "tunnels":
 		return tunnelsClient()
+	case "dns":
+		return dnsClient()
+	case "hostns":
+		return hostNetnsFromTwoThreads()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }
@@ -646,7 +656,13 @@ func watch(t *testing.T, cgroup string) (chanSink, *Sensor) {
 // and returns once its programs are attached.
 func runSensor(t *testing.T, cgroup string, sink sensor.Sink) *Sensor {
 	t.Helper()
-	s := New(Options{Cgroup: cgroup})
+	return runSensorWith(t, New(Options{Cgroup: cgroup}), sink)
+}
+
+// runSensorWith runs s with sink until the test ends, and returns once its
+// programs are attached.
+func runSensorWith(t *testing.T, s *Sensor, sink sensor.Sink) *Sensor {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, sink) }()
@@ -2375,4 +2391,382 @@ func TestTheKernelsUDPSocketsAreListed(t *testing.T) {
 			t.Fatalf("%d L2TP sockets in %+v, want 1", l2tp, socks)
 		}
 	})
+}
+
+// The test resolver of mode dns, in the client's network namespace, which
+// the test takes as the host's, and the forger beside it.
+const (
+	testResolver = "127.0.0.53:53"
+	testForger   = "127.0.0.2:53"
+)
+
+// dnsMessage builds a query for name, or an answer that gives it ip.
+func dnsMessage(id uint16, name, ip string) ([]byte, error) {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, Response: ip != ""})
+	n, err := dnsmessage.NewName(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	if err := b.Question(dnsmessage.Question{Name: n, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); err != nil {
+		return nil, err
+	}
+	if ip != "" {
+		if err := b.StartAnswers(); err != nil {
+			return nil, err
+		}
+		a, err := netip.ParseAddr(ip)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.AResource(dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 60},
+			dnsmessage.AResource{A: a.As4()}); err != nil {
+			return nil, err
+		}
+	}
+	return b.Finish()
+}
+
+// ask sends a query for name to the test resolver from a socket made now,
+// connected to the resolver or not, lets answer (when given) send an
+// answer to that socket, takes the first answer, and connects a UDP socket
+// to the answer's address, port 443.
+func ask(id uint16, name string, connected bool, answer func(from net.Addr) error) (string, error) {
+	q, err := dnsMessage(id, name, "")
+	if err != nil {
+		return "", err
+	}
+	var pc net.PacketConn
+	if connected {
+		c, err := net.Dial("udp4", testResolver)
+		if err != nil {
+			return "", err
+		}
+		pc = c.(*net.UDPConn)
+		if _, err := c.Write(q); err != nil {
+			return "", err
+		}
+	} else {
+		if pc, err = net.ListenPacket("udp4", "127.0.0.1:0"); err != nil {
+			return "", err
+		}
+		to, _ := net.ResolveUDPAddr("udp4", testResolver)
+		if _, err := pc.WriteTo(q, to); err != nil {
+			return "", err
+		}
+	}
+	defer pc.Close()
+	if answer != nil {
+		if err := answer(pc.LocalAddr()); err != nil {
+			return "", err
+		}
+	}
+	_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 1500)
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		return "", fmt.Errorf("no answer to %s: %w", name, err)
+	}
+	var p dnsmessage.Parser
+	if _, err := p.Start(buf[:n]); err != nil {
+		return "", err
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		return "", err
+	}
+	if _, err := p.AnswerHeader(); err != nil {
+		return "", err
+	}
+	a, err := p.AResource()
+	if err != nil {
+		return "", err
+	}
+	ip := netip.AddrFrom4(a.A).String()
+	conn, err := net.Dial("udp4", net.JoinHostPort(ip, "443"))
+	if err != nil {
+		return "", err
+	}
+	_ = conn.Close()
+	return ip, nil
+}
+
+// serveDNS answers on pc each query whose name is in table, with its
+// address, until pc closes.
+func serveDNS(pc net.PacketConn, table map[string]string) {
+	buf := make([]byte, 1500)
+	for {
+		n, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		var p dnsmessage.Parser
+		h, err := p.Start(buf[:n])
+		if err != nil {
+			continue
+		}
+		q, err := p.Question()
+		if err != nil {
+			continue
+		}
+		ip, ok := table[q.Name.String()]
+		if !ok {
+			continue
+		}
+		if a, err := dnsMessage(h.ID, q.Name.String(), ip); err == nil {
+			_, _ = pc.WriteTo(a, from)
+		}
+	}
+}
+
+// dnsClient, in its new network namespace, starts the test resolver, says
+// the cookie of its namespace, and waits for the test. Then: it asks the
+// resolver for allowed.example over a connected socket and connects to the
+// answer's address (127.0.0.10); it asks for forged.example from a socket
+// that is not connected, takes the forger's answer (127.0.0.11) and
+// connects to it; and on a thread in another network namespace it asks a
+// resolver of that namespace for elsewhere.example, then connects to the
+// answer's address (127.0.0.12) from its own namespace. It says what it
+// did, and waits for the end of stdin.
+func dnsClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	resolver, err := net.ListenPacket("udp4", testResolver)
+	if err != nil {
+		return err
+	}
+	defer resolver.Close()
+	go serveDNS(resolver, map[string]string{"allowed.example.": "127.0.0.10"})
+	forger, err := net.ListenPacket("udp4", testForger)
+	if err != nil {
+		return err
+	}
+	defer forger.Close()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	_, res.Netns, err = cookieOf(fd)
+	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	waitForTheTest(in)
+	if res.Real, err = ask(11, "allowed.example.", true, nil); err != nil {
+		return err
+	}
+	if res.Forged, err = ask(12, "forged.example.", false, func(to net.Addr) error {
+		a, err := dnsMessage(12, "forged.example.", "127.0.0.11")
+		if err == nil {
+			_, err = forger.WriteTo(a, to)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	errc := make(chan error, 1)
+	go func() {
+		// The thread stays locked to its new namespace and ends with this
+		// goroutine.
+		runtime.LockOSThread()
+		if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+			errc <- err
+			return
+		}
+		if err := loopbackUp(); err != nil {
+			errc <- err
+			return
+		}
+		own, err := net.ListenPacket("udp4", testResolver)
+		if err != nil {
+			errc <- err
+			return
+		}
+		defer own.Close()
+		go serveDNS(own, map[string]string{"elsewhere.example.": "127.0.0.12"})
+		q, err := dnsMessage(13, "elsewhere.example.", "")
+		if err != nil {
+			errc <- err
+			return
+		}
+		c, err := net.Dial("udp4", testResolver)
+		if err != nil {
+			errc <- err
+			return
+		}
+		defer c.Close()
+		if _, err := c.Write(q); err != nil {
+			errc <- err
+			return
+		}
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, err = c.Read(make([]byte, 1500))
+		errc <- err
+	}()
+	if err := <-errc; err != nil {
+		return fmt.Errorf("the answer in the other namespace: %w", err)
+	}
+	conn, err := net.Dial("udp4", "127.0.0.12:443")
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	res.Elsewhere = "127.0.0.12"
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(in)
+	return nil
+}
+
+// Check 12's evidence, as this step can show it: an answer gives a host
+// name only when its socket lives in the host network namespace, it comes
+// from a configured resolver and it matches the query on that socket. The
+// client's connect to the address of the matched answer carries the name
+// as the client's own; the connect to a forger's address and the one to
+// an address answered in another network namespace carry none; and doctor
+// counts both answers that gave none, by why. Every connect succeeds.
+func TestHostNamesComeOnlyFromEvidence(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startClient(t, cg, clientSpec{mode: "dns"})
+	sink := make(chanSink, 256)
+	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns,
+		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
+	if _, err := io.WriteString(c.stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := c.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	if res.Real != "127.0.0.10" || res.Forged != "127.0.0.11" || res.Elsewhere != "127.0.0.12" {
+		t.Fatalf("the client did %+v", res)
+	}
+	want := map[string][]sensor.Name{
+		"127.0.0.10": {{Host: "allowed.example", Own: true, TTL: 60}},
+		"127.0.0.11": nil,
+		"127.0.0.12": nil,
+	}
+	timeout := time.After(5 * time.Second)
+	for len(want) > 0 {
+		select {
+		case ev := <-sink:
+			names, ok := want[ev.IP.String()]
+			if ev.Process.PID != uint32(res.PID) || ev.Port != 443 || !ok {
+				continue
+			}
+			if !slices.Equal(ev.Names, names) {
+				t.Errorf("the connect to %s carries the names %+v, want %+v", ev.IP, ev.Names, names)
+			}
+			delete(want, ev.IP.String())
+		case <-timeout:
+			t.Fatalf("no connect to %v", want)
+		}
+	}
+	var doctor string
+	for _, ch := range s.Checks() {
+		if ch.Name == "host names" {
+			doctor = ch.Message
+			if ch.Status != sensor.OK {
+				t.Errorf("doctor: %+v", ch)
+			}
+		}
+	}
+	for _, part := range []string{"1 answer(s) gave names", "1 not from a resolver"} {
+		if !strings.Contains(doctor, part) {
+			t.Errorf("doctor says %q, want %q", doctor, part)
+		}
+	}
+	if strings.Contains(doctor, " 0 from a socket of another network namespace") {
+		t.Errorf("doctor counted no answer in another network namespace: %q", doctor)
+	}
+}
+
+// Run by the test process, which lives in pid 1's network namespace, the
+// sensor learns the host's namespace on its own, so answers to the host's
+// sockets give names: doctor's line says where names come from, not why
+// none do.
+func TestTheSensorKnowsTheHostNetworkNamespace(t *testing.T) {
+	path, _ := testCgroup(t)
+	_, s := watch(t, path)
+	c := checkNamed(t, s, "host names")
+	if c.Status == sensor.Fail && strings.Contains(c.Message, "namespace") {
+		t.Fatalf("doctor: %+v", c)
+	}
+}
+
+// hostNetnsResult is what mode hostns found.
+type hostNetnsResult struct {
+	OnLeader  bool   // the thread that left the host's namespace was the process's first
+	Elsewhere string // what hostNetns said on that thread
+	Here      string // and on another thread
+}
+
+// hostNetnsFromTwoThreads moves the thread of the main goroutine (at the
+// start of the process, its first thread, which /proc/self names) into a
+// new network namespace, then asks hostNetns on that thread and on another
+// one, and says what each answered.
+func hostNetnsFromTwoThreads() error {
+	runtime.LockOSThread() // never unlocked: the process ends with it moved
+	res := hostNetnsResult{OnLeader: unix.Gettid() == os.Getpid()}
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		return err
+	}
+	say := func(err error) string {
+		if err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	_, err := hostNetns()
+	res.Elsewhere = say(err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := hostNetns()
+		done <- err
+	}()
+	res.Here = say(<-done)
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// The host namespace is judged on the thread that reads it: a thread moved
+// into another network namespace, the process's first one included, is
+// refused there, and another thread of the same process still finds the
+// host's. Before, the check read /proc/self, the first thread's, while the
+// cookie came from a socket of the calling thread: a moved first thread
+// turned names off for the whole process, and a moved calling thread gave
+// another namespace's cookie as the host's.
+func TestTheHostNamespaceIsJudgedPerThread(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = withMode("hostns")
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("mode hostns: %v", err)
+	}
+	var res hostNetnsResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatalf("mode hostns said %q: %v", b, err)
+	}
+	if !strings.Contains(res.Elsewhere, "network namespace of its own") {
+		t.Errorf("on the moved thread (the first: %v) hostNetns said %q, want a refusal", res.OnLeader, res.Elsewhere)
+	}
+	if res.Here != "" {
+		t.Errorf("on another thread (the moved one the first: %v) hostNetns said %q, want the host's namespace", res.OnLeader, res.Here)
+	}
 }

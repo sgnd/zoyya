@@ -21,7 +21,7 @@ type migration struct {
 
 // migrations are the steps in order, forward only. A step stays until every
 // install has run it.
-var migrations = []migration{{1, schemaV1}}
+var migrations = []migration{{1, schemaV1}, {2, schemaV2}}
 
 // schemaV1 is the first layout. Times are UTC text, 2026-12-14T10:00:00Z.
 const schemaV1 = `
@@ -117,6 +117,43 @@ CREATE TRIGGER audit_rows_stay BEFORE UPDATE ON audit
 BEGIN
 	SELECT RAISE(ABORT, 'audit rows are never changed');
 END;
+`
+
+// schemaV2 lets a connection's host source be unconfirmed: a name from a
+// DNS answer that zoyyad has not confirmed with its own lookup. SQLite
+// cannot change a CHECK in place, so the table is made again with the rows
+// copied over.
+const schemaV2 = `
+CREATE TABLE connections_v2 (
+	id             INTEGER PRIMARY KEY,
+	seen_at        TEXT NOT NULL,
+	last_seen_at   TEXT NOT NULL,
+	repeat_count   INTEGER NOT NULL DEFAULT 1,
+	account        TEXT NOT NULL,
+	program_id     INTEGER NOT NULL REFERENCES programs (id),
+	via_program_id INTEGER REFERENCES programs (id),
+	parents        TEXT NOT NULL DEFAULT '[]',
+	direction      TEXT NOT NULL CHECK (direction IN ('out', 'in')),
+	host           TEXT NOT NULL DEFAULT '',
+	host_source    TEXT NOT NULL CHECK (host_source IN ('dns', 'unconfirmed', 'flow', 'unknown')),
+	ip             TEXT NOT NULL DEFAULT '',
+	port           INTEGER NOT NULL CHECK (port BETWEEN 0 AND 65535),
+	protocol       TEXT NOT NULL DEFAULT '',
+	verdict        TEXT NOT NULL CHECK (verdict IN ('allow', 'deny', 'ask', 'held')),
+	decided_by     TEXT NOT NULL CHECK (decided_by IN ('rule', 'mode', 'list', 'fail')),
+	rule_origin    TEXT NOT NULL DEFAULT '',
+	rule_number    INTEGER,
+	mode           TEXT NOT NULL DEFAULT '',
+	country        TEXT NOT NULL DEFAULT '',
+	city           TEXT NOT NULL DEFAULT '',
+	hidden         INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO connections_v2 SELECT * FROM connections;
+DROP TABLE connections;
+ALTER TABLE connections_v2 RENAME TO connections;
+CREATE INDEX connections_seen ON connections (seen_at);
+CREATE INDEX connections_account_seen ON connections (account, seen_at);
+CREATE INDEX connections_program_seen ON connections (program_id, seen_at);
 `
 
 // checkMigrations refuses a list that is not 1, 2, 3 ... in order.

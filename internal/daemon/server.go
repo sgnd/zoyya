@@ -33,6 +33,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
@@ -73,6 +74,9 @@ type Config struct {
 	// Sensor is the platform's sensor, whose findings `doctor` lists. nil:
 	// this platform has none yet.
 	Sensor sensor.Sensor
+	// Lookups confirm the host names of connections; `doctor` counts what
+	// they did. nil: no name is looked up.
+	Lookups *names.Pool
 }
 
 // Limits bound the work callers can cause. A zero field takes the default

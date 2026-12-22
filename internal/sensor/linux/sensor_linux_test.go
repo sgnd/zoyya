@@ -1,6 +1,8 @@
 package linux
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -51,5 +53,24 @@ func TestChecksHoldTheBtrfsLineOfTheHost(t *testing.T) {
 				t.Fatalf("btrfs lines %+v, want one with status %v", btrfs, tt.want)
 			}
 		})
+	}
+}
+
+// When the DNS programs do not run, the sensor has no DNS reader, and
+// doctor's line of the host names is a fault that says why, with a fix;
+// the rest of the sensor is not touched.
+func TestNamesOffLeavesNoReaderAndSaysWhy(t *testing.T) {
+	s := New(Options{Netns: 1})
+	if d := s.openNames(nil, errors.New("the kernel refused the DNS programs: invalid zero-sized read")); d != nil {
+		t.Fatalf("a DNS reader %+v without the DNS programs", d)
+	}
+	var line sensor.Check
+	for _, c := range s.Checks() {
+		if c.Name == "host names" {
+			line = c
+		}
+	}
+	if line.Status != sensor.Fail || line.Fix == "" || !strings.Contains(line.Message, "the kernel refused the DNS programs") {
+		t.Fatalf("doctor: %+v", line)
 	}
 }

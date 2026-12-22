@@ -4,8 +4,8 @@
 // platform code; internal/sensor/linux fills it on Linux, and Fake in tests.
 //
 // This step only observes outgoing connects and sends: a sensor reports
-// them, with the program and the parents it could prove, and holds or
-// denies nothing.
+// them, with the program and the parents it could prove and the host names
+// DNS answers gave for the address, and holds or denies nothing.
 package sensor
 
 import (
@@ -55,6 +55,19 @@ type Event struct {
 	// 0 when the kernel gave none.
 	MPTCP       bool
 	MPTCPCookie uint64
+	// Names are the host names DNS answers gave for IP: the one this
+	// process asked for first, then the ones others asked for, the newest
+	// first. Each is a claim until zoyyad confirms it with a lookup of its
+	// own, so before that a name may only tighten a verdict.
+	Names []Name
+}
+
+// Name is one host name a DNS answer gave for an address.
+type Name struct {
+	Host string // lower case, without the final dot
+	// Own: the process of the event asked for this name itself.
+	Own bool
+	TTL uint32 // of the answer, in seconds
 }
 
 // KernelSockets is what one run of the kernel's UDP socket iterator found

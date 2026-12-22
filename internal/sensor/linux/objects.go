@@ -2,8 +2,10 @@
 // cgroup tree see each outgoing connect, each UDP send with an address,
 // and each socket's life, programs on the scheduler's tracepoints record
 // each exec and fork, an iterator lists the kernel's UDP sockets no hook
-// saw, and the daemon turns what the kernel recorded into an event with a
-// proven program or an unknown one, and its parents.
+// saw, programs on each packet to or from port 53 copy the DNS messages,
+// and the daemon turns what the kernel recorded into an event with a
+// proven program or an unknown one, its parents, and the host names DNS
+// answers gave for its address.
 //
 // This step only observes. Every program on the cgroup tree returns 1
 // (allow) on its one exit, so neither a fault here nor the end of zoyyad
@@ -43,6 +45,19 @@ var attachments = []struct {
 	{"zoyya_sendmsg6", ebpf.CGroupSockAddr, ebpf.AttachCGroupUDP6Sendmsg, "cgroup/sendmsg6"},
 	{"zoyya_sock_create", ebpf.CGroupSock, ebpf.AttachCGroupInetSockCreate, "cgroup/sock_create"},
 	{"zoyya_sock_release", ebpf.CGroupSock, ebpf.AttachCgroupInetSockRelease, "cgroup/sock_release"},
+}
+
+// dnsAttachments are the DNS programs, which the sensor loads and attaches
+// on its own, after the others: host names are optional, so a kernel that
+// refuses them leaves the rest running.
+var dnsAttachments = []struct {
+	name   string
+	typ    ebpf.ProgramType
+	attach ebpf.AttachType
+	hook   string
+}{
+	{"zoyya_dns_out", ebpf.CGroupSKB, ebpf.AttachCGroupInetEgress, "cgroup_skb/egress"},
+	{"zoyya_dns_in", ebpf.CGroupSKB, ebpf.AttachCGroupInetIngress, "cgroup_skb/ingress"},
 }
 
 // tracepoints are the process programs of the object and the scheduler's
