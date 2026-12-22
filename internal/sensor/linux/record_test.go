@@ -15,31 +15,41 @@ import (
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// rawEvent builds the bytes of one record as the C struct conn_event lays
-// them out, from the offsets written beside each field in bpf/sensor.c.
+// rawEvent builds the bytes of one connect record as the C struct
+// conn_event lays them out, from the offsets written beside each field in
+// bpf/sensor.c.
 func rawEvent(family, proto uint16, addr []byte, port uint16) []byte {
-	b := make([]byte, 96)
+	b := make([]byte, 120)
 	le := binary.LittleEndian
-	le.PutUint64(b[0:], 12_340_000_000) // start_boottime
-	le.PutUint64(b[8:], 77)             // cgroup_id
-	le.PutUint64(b[16:], 99)            // cookie
-	le.PutUint64(b[24:], 1234)          // exe_ino
-	le.PutUint32(b[32:], 8<<20|1)       // exe_dev
-	le.PutUint32(b[36:], 42)            // tgid
-	le.PutUint32(b[40:], 43)            // tid
-	le.PutUint32(b[44:], 1000)          // uid
-	le.PutUint32(b[48:], 100)           // gid
-	binary.BigEndian.PutUint16(b[52:], port)
-	copy(b[56:72], addr)
-	le.PutUint16(b[72:], family)
-	le.PutUint16(b[74:], proto)
-	copy(b[76:92], "curl\x00garbage")
+	le.PutUint64(b[0:], 12_340_000_000)  // start_boottime
+	le.PutUint64(b[8:], 77)              // cgroup_id
+	le.PutUint64(b[16:], 99)             // cookie
+	le.PutUint64(b[24:], 4026531840)     // netns
+	le.PutUint64(b[32:], 20_000_000_000) // time
+	le.PutUint64(b[40:], 1234)           // exe_ino
+	le.PutUint32(b[48:], 8<<20|1)        // exe_dev
+	le.PutUint32(b[52:], 42)             // tgid
+	le.PutUint32(b[56:], 43)             // tid
+	le.PutUint32(b[60:], 1000)           // uid
+	le.PutUint32(b[64:], 100)            // gid
+	binary.BigEndian.PutUint16(b[68:], port)
+	copy(b[72:88], addr)
+	le.PutUint16(b[88:], family)
+	le.PutUint16(b[90:], proto)
+	copy(b[92:108], "curl\x00garbage")
+	le.PutUint32(b[112:], connConnect) // kind
 	return b
 }
 
 // withFlags sets the flags of a connect record.
 func withFlags(b []byte, flags uint32) []byte {
-	binary.LittleEndian.PutUint32(b[92:], flags)
+	binary.LittleEndian.PutUint32(b[108:], flags)
+	return b
+}
+
+// withKind sets the kind of a connect record.
+func withKind(b []byte, kind uint32) []byte {
+	binary.LittleEndian.PutUint32(b[112:], kind)
 	return b
 }
 
@@ -55,9 +65,11 @@ func TestDecodeRecord(t *testing.T) {
 		{"TCP over IPv4", rawEvent(2, 6, []byte{192, 0, 2, 1}, 443), "192.0.2.1", 443, 6, false},
 		{"UDP over IPv6", rawEvent(10, 17, netip.MustParseAddr("2001:db8::53").AsSlice(), 53), "2001:db8::53", 53, 17, false},
 		{"an unknown family", rawEvent(1, 6, nil, 1), "", 0, 0, true},
-		{"a short record", rawEvent(2, 6, nil, 1)[:95], "", 0, 0, true},
+		{"a short record", rawEvent(2, 6, nil, 1)[:119], "", 0, 0, true},
 		{"a long record", append(rawEvent(2, 6, nil, 1), 0), "", 0, 0, true},
 		{"a flag this build does not know", withFlags(rawEvent(2, 6, nil, 1), 4), "", 0, 0, true},
+		{"a kind this build does not know", withKind(rawEvent(2, 6, nil, 1), 3), "", 0, 0, true},
+		{"no kind", withKind(rawEvent(2, 6, nil, 1), 0), "", 0, 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,8 +89,12 @@ func TestDecodeRecord(t *testing.T) {
 			}
 			ev := r.event
 			if ev.IP.String() != tt.ip || ev.Port != tt.port || ev.Protocol != tt.proto || ev.UID != 1000 ||
-				ev.GID != 100 || ev.Comm != "curl" || ev.CgroupID != 77 || ev.Cookie != 99 || ev.Process != want.Process {
+				ev.GID != 100 || ev.Comm != "curl" || ev.CgroupID != 77 || ev.Cookie != 99 || ev.Netns != 4026531840 ||
+				ev.Process != want.Process || ev.Send {
 				t.Errorf("event %+v", ev)
+			}
+			if r.time != 20_000_000_000 {
+				t.Errorf("time %d", r.time)
 			}
 		})
 	}
@@ -102,6 +118,17 @@ func TestDecodeRecordFlags(t *testing.T) {
 		if r.kernel.NoExecRecord != tt.noRecord || r.kernel.ExeChanged != tt.exeSwaps {
 			t.Errorf("flags %#x: kernel %+v", tt.flags, r.kernel)
 		}
+	}
+}
+
+// A send record is a send; its other fields read as a connect's.
+func TestDecodeRecordOfASend(t *testing.T) {
+	r, err := decodeRecord(withKind(rawEvent(10, 17, netip.MustParseAddr("2001:db8::53").AsSlice(), 53), connSend))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.event.Send || r.event.Port != 53 || r.event.Protocol != 17 || r.event.Process.PID != 42 {
+		t.Fatalf("event %+v, want a send of process 42 to port 53", r.event)
 	}
 }
 
@@ -147,14 +174,15 @@ func TestDecodeProcRecord(t *testing.T) {
 }
 
 // The Go mirrors have the fields of the C types' BTF, in order, at the same
-// offsets and with the same sizes: the two records, and the key and value
-// of the exec map.
+// offsets and with the same sizes: the two records, the key and value of
+// the exec map, and the value of the sock map.
 func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	spec := loadTestSpec(t)
 	compareStruct(t, spec, "conn_event", reflect.TypeFor[connEvent](), recordSize)
 	compareStruct(t, spec, "proc_event", reflect.TypeFor[procEvent](), procRecordSize)
 	compareStruct(t, spec, "proc_key", reflect.TypeFor[execKey](), 16)
 	compareStruct(t, spec, "exec_entry", reflect.TypeFor[execEntry](), 32)
+	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 136)
 }
 
 func compareStruct(t *testing.T, spec *ebpf.CollectionSpec, name string, goType reflect.Type, size uintptr) {
@@ -199,8 +227,8 @@ func (s *sliceSink) Observe(ev sensor.Event) { *s = append(*s, ev) }
 
 // The records of the ring, in the kernel's order: the first process (read
 // at start) forks git, git forks a child that runs curl, and curl connects.
-// The connect's event has curl proven, git and the first process as its
-// parents, and the chain whole. A parent whose exec could not be proven (it
+// The connect's event has curl proven with its hash, git (with its hash)
+// and the first process as its parents, and the chain whole. A parent whose exec could not be proven (it
 // ended before its record was read) is in the chain without a path.
 func TestHandleRecordGivesEachConnectItsParents(t *testing.T) {
 	const s = 1_000_000_000
@@ -210,19 +238,22 @@ func TestHandleRecordGivesEachConnectItsParents(t *testing.T) {
 			7:  {exe: exeAt("/usr/bin/git", gitFile, 5*s/sensor.TickNS)},
 			42: {exe: exeAt("/usr/bin/curl", curlID, 12_340_000_000/sensor.TickNS)},
 		},
-		files: map[string]sensor.FileID{"/usr/bin/git": gitFile, "/usr/bin/curl": curlID},
+		files:  map[string]sensor.FileID{"/usr/bin/git": gitFile, "/usr/bin/curl": curlID},
+		hashes: map[sensor.FileID]string{gitFile: "6769", curlID: "6375"},
 	}
 	l := sensor.NewLineage(16)
 	l.Seed(sensor.ProcessKey{PID: 1, Start: 2 * sensor.TickNS}, sensor.Program{Path: "/sbin/init", Shown: "/sbin/init", Why: sensor.WhyProven}, "init", true)
 	var sink sliceSink
 	lost := uint64(0)
+	curlConnect := rawEvent(2, 6, []byte{192, 0, 2, 1}, 443)
+	binary.LittleEndian.PutUint64(curlConnect[40:], 30) // exe_ino: curl's file
 	recs := &records{host: host, lineage: l, sink: &sink, procLost: func() (uint64, error) { return lost, nil }}
 	raws := [][]byte{
 		procBytes(t, procEvent{Kind: procFork, Tgid: 7, Start: 5 * s, ParentTgid: 1, ParentStart: 2 * sensor.TickNS}),
 		procBytes(t, procEvent{Kind: procExec, Tgid: 7, Start: 5 * s, ExeDev: 8<<20 | 1, ExeIno: 40, Comm: [16]byte{'g', 'i', 't'}}),
 		procBytes(t, procEvent{Kind: procFork, Tgid: 42, Start: 12_340_000_000, ParentTgid: 7, ParentStart: 5 * s}),
 		procBytes(t, procEvent{Kind: procExec, Tgid: 42, Start: 12_340_000_000, ExeDev: 8<<20 | 1, ExeIno: 30, Comm: [16]byte{'c', 'u', 'r', 'l'}}),
-		rawEvent(2, 6, []byte{192, 0, 2, 1}, 443),
+		curlConnect,
 	}
 	for _, raw := range raws {
 		if err := recs.handle(raw, time.Unix(1, 0)); err != nil {
@@ -236,6 +267,9 @@ func TestHandleRecordGivesEachConnectItsParents(t *testing.T) {
 	if len(ev.Parents) != 2 || ev.Parents[0].Program.Path != "/usr/bin/git" || ev.Parents[0].Comm != "git" ||
 		ev.Parents[1].Program.Path != "/sbin/init" || !ev.ParentsKnown || !ev.Seen.Equal(time.Unix(1, 0)) {
 		t.Fatalf("event %+v; want git and init as parents, the chain whole", ev)
+	}
+	if ev.Program.Path != "/usr/bin/curl" || ev.Program.Hash != "6375" || ev.Parents[0].Program.Hash != "6769" {
+		t.Fatalf("program %+v, parent's hash %q; want curl proven, each with its own file's hash", ev.Program, ev.Parents[0].Program.Hash)
 	}
 	// git ends: a new exec record of curl's parent can no longer be proven.
 	delete(host.procs, 7)

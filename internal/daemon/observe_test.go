@@ -85,6 +85,45 @@ func TestObserverWritesARowForEachConnect(t *testing.T) {
 	}
 }
 
+// A row keeps the hash of its program, and none when the sensor has none.
+func TestObserverWritesTheProgramsHash(t *testing.T) {
+	const sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	st, dir := openLog(t)
+	o := Observer{Log: st}
+	o.Observe(sensor.Event{Seen: time.Now(), Comm: "curl", IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6,
+		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven, Hash: sum}})
+	o.Observe(sensor.Event{Seen: time.Now(), Comm: "dig", IP: netip.MustParseAddr("192.0.2.53"), Port: 53, Protocol: 17,
+		Send: true, Program: sensor.Program{Path: "/usr/bin/dig", Shown: "/usr/bin/dig", Why: sensor.WhyProven}})
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	got := map[string]string{}
+	rows, err := db.Query(`SELECT path, sha256 FROM programs`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path, hash string
+		if err := rows.Scan(&path, &hash); err != nil {
+			t.Fatal(err)
+		}
+		got[path] = hash
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["/usr/bin/curl"] != sum || got["/usr/bin/dig"] != "" {
+		t.Fatalf("programs %v; want curl with its hash, dig with none", got)
+	}
+}
+
 // A row names the parents of its program, the nearest first, each proven or
 // marked unknown, and a chain that is not whole ends in "unknown".
 func TestObserverWritesTheParents(t *testing.T) {

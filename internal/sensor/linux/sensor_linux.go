@@ -33,7 +33,8 @@ type Options struct {
 	Cgroup string
 }
 
-// Sensor sees each outgoing connect of the processes in its cgroup.
+// Sensor sees each outgoing connect, each UDP send with an address, and the
+// life of each TCP and UDP socket, of the processes in its cgroup.
 type Sensor struct {
 	cgroup string
 
@@ -44,11 +45,12 @@ type Sensor struct {
 	live   *liveMaps // the counts, while the programs are attached
 }
 
-// liveMaps are the maps of the object that Checks reads.
+// liveMaps are the maps of the object that Checks and Socket read.
 type liveMaps struct {
 	connLost, procLost *ebpf.Map
 	execMisses         *ebpf.Map
 	execShareUID       *ebpf.Map
+	sockMap, execMap   *ebpf.Map
 	seedMissed         uint64 // processes the seed could not write to the exec map
 }
 
@@ -107,6 +109,7 @@ type objectMaps struct {
 	connLost, procLost       *ebpf.Map
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
+	sockMap                  *ebpf.Map
 }
 
 func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
@@ -114,6 +117,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 	for name, dst := range map[string]**ebpf.Map{
 		"events": &m.events, "sensor_cgroup": &m.cgroup, connLostMap: &m.connLost, procLostMap: &m.procLost,
 		execMapName: &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
+		sockMapName: &m.sockMap,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -124,11 +128,12 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 
 // Run probes the kernel, loads the programs, attaches the process programs
 // to the scheduler's tracepoints, writes an exec entry for each process that
-// runs already, attaches the connect programs, and gives each connect to
-// sink, with its program and its parents, until ctx ends. A missing feature
-// or an object the kernel refuses is PLATFORM_UNSUPPORTED, and nothing is
-// attached. The programs are not pinned: they end with this process. The
-// connect programs allow every connect, so their end changes nothing on the
+// runs already, attaches the programs of the cgroup tree, and gives each
+// connect and send to sink, with its program, the program's hash when it is
+// known, and its parents, until ctx ends. A missing feature or an object the
+// kernel refuses is PLATFORM_UNSUPPORTED, and nothing is attached. The
+// programs are not pinned: they end with this process. The programs of the
+// cgroup tree allow everything, so their end changes nothing on the
 // network.
 func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	checks, missing := probe(runningKernel{}, s.cgroup)
@@ -181,6 +186,14 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		return s.failed(err)
 	}
 	defer closeLinks(tps)
+	// The hash workers run until Run returns, before the host closes.
+	hashCtx, stopHashes := context.WithCancel(ctx)
+	var hashWG sync.WaitGroup
+	hashWG.Go(func() { host.hashes.run(hashCtx, hashWorkers) })
+	defer func() {
+		stopHashes()
+		hashWG.Wait()
+	}()
 	table := bpfExecMap{entries: m.execMap, accounts: m.execUIDs}
 	lineage := sensor.NewLineage(sensor.LineageSize)
 	missed, err := seed(host, table, lineage)
@@ -198,7 +211,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	defer closeLinks(links)
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, execMisses: m.execMisses,
-		execShareUID: m.execShareUID, seedMissed: missed}
+		execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -233,7 +246,7 @@ func sweepUntil(ctx context.Context, every time.Duration, p procs, t execTable) 
 	}
 }
 
-// attach attaches each connect program to cgroup as a bpf_link, which ends
+// attach attaches each program of attachments to cgroup as a bpf_link, which ends
 // with this process. Unlike link.AttachCgroup, link.AttachRawLink never
 // falls back to the old attach, whose programs outlive zoyyad. On an error
 // nothing stays attached.
@@ -302,4 +315,51 @@ func (s *Sensor) read(rd *ringbuf.Reader, recs *records) error {
 			return s.failed(err)
 		}
 	}
+}
+
+// errNotRunning: the sensor's programs are not attached, so the kernel
+// holds no socket for it.
+var errNotRunning = errors.New("the sensor's programs do not run")
+
+// Socket is what the kernel holds of the socket with cookie, and false
+// when it holds nothing: the socket was released, is not TCP or UDP, was
+// made outside the cgroup tree and never connected in it, or the LRU
+// dropped it. The program of its last connect is proven at the call. Its
+// event has no parents and no time of day: the sensor's reader owns the
+// lineage, and the kernel's time is in ns since boot.
+func (s *Sensor) Socket(cookie uint64) (sensor.Socket, bool, error) {
+	var (
+		e       sockEntry
+		x       execEntry
+		hasExec bool
+	)
+	s.mu.Lock()
+	m, host := s.live, s.host
+	if m == nil {
+		s.mu.Unlock()
+		return sensor.Socket{}, false, errNotRunning
+	}
+	// Under the lock: Run closes the maps only after it took them away
+	// from here. The proof below reads /proc, so it runs after the lock.
+	err := m.sockMap.Lookup(cookie, &e)
+	if err == nil && e.Last.Time != 0 {
+		xerr := m.execMap.Lookup(execKey{Start: e.Last.StartBoottime / sensor.TickNS, Tgid: e.Last.Tgid}, &x)
+		hasExec = xerr == nil
+		if xerr != nil && !errors.Is(xerr, ebpf.ErrKeyNotExist) {
+			err = xerr
+		}
+	}
+	s.mu.Unlock()
+	if errors.Is(err, ebpf.ErrKeyNotExist) {
+		return sensor.Socket{}, false, nil
+	}
+	if err != nil {
+		return sensor.Socket{}, false, err
+	}
+	var exec *execEntry
+	if hasExec {
+		exec = &x
+	}
+	sock, err := socketOf(host, cookie, e, exec)
+	return sock, err == nil, err
 }

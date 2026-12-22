@@ -37,10 +37,18 @@ type FileID struct {
 	Dev, Ino uint64
 }
 
+// Stamp is what changes when a file's content may have changed: its size
+// and its modification and change times, in ns.
+type Stamp struct {
+	Size         int64
+	Mtime, Ctime int64
+}
+
 // Exe is what /proc says about the executable of a process.
 type Exe struct {
 	Link       string // the text of /proc/<pid>/exe
 	File       FileID // the file that link opens
+	Stamp      Stamp  // and its stamp, from the same stat
 	StartTicks uint64 // the start time, in clock ticks (/proc/<pid>/stat)
 	FSMagic    int64  // the type of the file's file system, as statfs gives it
 }
@@ -53,6 +61,9 @@ type Host interface {
 	// InRoot names the file at path in the mount namespace of pid 1, without
 	// following a symbolic link.
 	InRoot(path string) (FileID, error)
+	// Hash is the SHA-256 of exe, the executable of pid, in hex, or "" when
+	// it is not known yet or will not be: it never waits for the hash.
+	Hash(pid uint32, exe Exe) string
 }
 
 // Why tells how far the path of a program was proven. Only WhyProven makes
@@ -68,6 +79,9 @@ const (
 	// WhyExeChanged: the process points its executable at another file than
 	// the one it ran at its exec.
 	WhyExeChanged
+	// WhyExecSince: the process ran exec after it connected the socket, so
+	// the program that sends on it now may be another.
+	WhyExecSince
 	// WhyRecordLost: a record of the process's exec may have been lost, so
 	// the program the sensor holds for it may not be the one it runs.
 	WhyRecordLost
@@ -85,6 +99,9 @@ type Program struct {
 	Path  string // the proven path; "" when it is not proven
 	Shown string // the text of /proc/<pid>/exe, for display only
 	Why   Why
+	// Hash is the SHA-256 of the proven file, in hex; "" when the path is
+	// not proven, or the hash is not known yet or will not be (Host.Hash).
+	Hash string
 }
 
 // Identify proves the path of the program the kernel recorded, in four
@@ -103,6 +120,8 @@ type Program struct {
 //     links, is the same file. A bind mount, a container or FUSE that shows
 //     a host path for another file fails here, and so does a deleted file
 //     (" (deleted)" in the link).
+//
+// A proven program carries the hash of its file when the host has it.
 func Identify(h Host, k Kernel) Program {
 	switch {
 	case k.NoExecRecord:
@@ -126,7 +145,7 @@ func Identify(h Host, k Kernel) Program {
 	if f, err := h.InRoot(exe.Link); err != nil || f != recorded {
 		return p
 	}
-	p.Path, p.Why = exe.Link, WhyProven
+	p.Path, p.Why, p.Hash = exe.Link, WhyProven, h.Hash(k.Process.PID, exe)
 	return p
 }
 
@@ -210,6 +229,8 @@ func (p Program) Display(comm string) string {
 		return "unknown, executable changed (" + comm + ")"
 	case p.Why == WhyNoExecRecord:
 		return "unknown, no exec record (" + comm + ")"
+	case p.Why == WhyExecSince:
+		return "unknown, ran exec since it connected (" + comm + ")"
 	}
 	return "unknown (" + comm + ")"
 }

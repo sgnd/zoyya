@@ -1,12 +1,13 @@
 // Package linux is the sensor of zoyyad on Linux: eBPF programs on the
-// cgroup tree see each outgoing connect, programs on the scheduler's
+// cgroup tree see each outgoing connect, each UDP send with an address,
+// and each socket's life, programs on the scheduler's
 // tracepoints record each exec and fork, and the daemon turns what the
 // kernel recorded into an event with a proven program or an unknown one,
 // and its parents.
 //
-// This step only observes. Every connect program returns 1 (allow) on its
-// one exit, so neither a fault here nor the end of zoyyad changes the
-// network.
+// This step only observes. Every program on the cgroup tree returns 1
+// (allow) on its one exit, so neither a fault here nor the end of zoyyad
+// changes the network.
 package linux
 
 import (
@@ -28,13 +29,20 @@ var objects embed.FS
 // amd64 and arm64.
 const sensorObject = "objects/sensor.bpf.o"
 
-// attachments are the connect programs of the object and their hooks.
+// attachments are the programs of the object that the sensor attaches to
+// the cgroup tree, their type, their hook and its kernel name.
 var attachments = []struct {
 	name   string
+	typ    ebpf.ProgramType
 	attach ebpf.AttachType
+	hook   string
 }{
-	{"zoyya_connect4", ebpf.AttachCGroupInet4Connect},
-	{"zoyya_connect6", ebpf.AttachCGroupInet6Connect},
+	{"zoyya_connect4", ebpf.CGroupSockAddr, ebpf.AttachCGroupInet4Connect, "cgroup/connect4"},
+	{"zoyya_connect6", ebpf.CGroupSockAddr, ebpf.AttachCGroupInet6Connect, "cgroup/connect6"},
+	{"zoyya_sendmsg4", ebpf.CGroupSockAddr, ebpf.AttachCGroupUDP4Sendmsg, "cgroup/sendmsg4"},
+	{"zoyya_sendmsg6", ebpf.CGroupSockAddr, ebpf.AttachCGroupUDP6Sendmsg, "cgroup/sendmsg6"},
+	{"zoyya_sock_create", ebpf.CGroupSock, ebpf.AttachCGroupInetSockCreate, "cgroup/sock_create"},
+	{"zoyya_sock_release", ebpf.CGroupSock, ebpf.AttachCgroupInetSockRelease, "cgroup/sock_release"},
 }
 
 // tracepoints are the process programs of the object and the scheduler's

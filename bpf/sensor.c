@@ -12,9 +12,14 @@
 //
 // The connect programs, on each connect() of an IPv4 or IPv6 socket in the
 // cgroup tree they are attached to, record who connects and where, and
-// check the process's executable against its exec entry. They never deny:
-// every program has one exit, and a connect program's exit returns 1 (allow).
-// A process program's exit returns 0, the value the kernel ignores there.
+// check the process's executable against its exec entry. The send programs
+// do the same for each send with an address on a UDP socket that is not
+// connected. The socket programs keep the sock map: for each TCP and UDP
+// socket, from its creation to its release, its network namespace and the
+// last connect on it, which the connect programs write. They never deny:
+// every program has one exit, and the exit of a connect, send or socket
+// program returns 1 (allow). A process program's exit returns 0, the value
+// the kernel ignores there.
 //
 // Written from the kernel's documented interfaces (the BPF helpers, the
 // cgroup sock_addr context, the raw tracepoint context, BTF and CO-RE). No
@@ -42,6 +47,19 @@ struct bpf_sock_addr {
 	__u32 type;
 	__u32 protocol;
 };
+
+// The context of a cgroup sock program (struct bpf_sock of the kernel's
+// BPF interface), up to the last field read here.
+struct bpf_sock {
+	__u32 bound_dev_if;
+	__u32 family;
+	__u32 type;
+	__u32 protocol;
+};
+
+// The IP protocols of the sockets the sock map holds.
+#define IPPROTO_TCP 6
+#define IPPROTO_UDP 17
 
 // The context of a raw tracepoint program: the tracepoint's arguments.
 // sched_process_fork passes (parent, child).
@@ -100,6 +118,7 @@ static long (*bpf_current_task_under_cgroup)(void *map, __u32 index) = (void *)3
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)46;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)80;
 static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (void *)113;
+static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
 static __u64 (*bpf_ktime_get_boot_ns)(void) = (void *)125;
 static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 flags) = (void *)130;
 
@@ -113,6 +132,7 @@ static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 f
 #define BPF_MAP_TYPE_ARRAY 2
 #define BPF_MAP_TYPE_PERCPU_ARRAY 6
 #define BPF_MAP_TYPE_CGROUP_ARRAY 8
+#define BPF_MAP_TYPE_LRU_HASH 9
 #define BPF_MAP_TYPE_RINGBUF 27
 
 #define BPF_ANY 0
@@ -231,12 +251,18 @@ struct {
 #define CONN_NO_EXEC_RECORD 1 // the process has no exec entry
 #define CONN_EXE_CHANGED 2    // its executable is not the one of its exec entry
 
-// conn_event is one connect. internal/sensor/linux mirrors it, and a test
-// compares that mirror with this type's BTF.
+// The kinds of a connect record.
+#define CONN_CONNECT 1 // a connect()
+#define CONN_SEND 2    // a send with an address on a UDP socket that is not connected
+
+// conn_event is one connect or send. internal/sensor/linux mirrors it, and
+// a test compares that mirror with this type's BTF.
 struct conn_event {
 	__u64 start_boottime; // of the process, ns since boot
 	__u64 cgroup_id;
 	__u64 cookie;         // of the socket
+	__u64 netns;          // cookie of the socket's network namespace
+	__u64 time;           // of the connect or send, ns since boot
 	__u64 exe_ino;        // inode of the executable
 	__u32 exe_dev;        // device of the executable, kernel encoding
 	__u32 tgid;           // the process
@@ -249,7 +275,32 @@ struct conn_event {
 	__u16 protocol;       // 6: TCP, 17: UDP
 	__u8 comm[16];
 	__u32 flags;          // CONN_NO_EXEC_RECORD, CONN_EXE_CHANGED
+	__u32 kind;           // CONN_CONNECT or CONN_SEND
+	__u32 pad;
 };
+
+// The sock map holds this many sockets. An LRU: when it is full, the
+// socket used least recently loses its entry, and the daemon then knows
+// nothing of it, which makes its program unknown.
+#define SOCK_MAP_SIZE 65536
+
+// sock_entry is what the sock map holds of one socket.
+struct sock_entry {
+	__u64 netns;            // cookie of the socket's network namespace
+	__u64 created;          // ns since boot, at sock_create; 0 when a connect made the entry
+	struct conn_event last; // the last connect on the socket; its time is 0 before the first
+};
+
+// sock_map: socket cookie to what the kernel holds of that socket. The
+// sock_create program adds a TCP or UDP socket, the connect programs keep
+// its last connect, and the sock_release program removes it. A socket made
+// before the programs were loaded gets its entry at its first connect.
+struct {
+	int (*type)[BPF_MAP_TYPE_LRU_HASH];
+	int (*max_entries)[SOCK_MAP_SIZE];
+	__u64 *key;
+	struct sock_entry *value;
+} sock_map SEC(".maps");
 
 // The kinds of a process record.
 #define PROC_EXEC 1
@@ -511,7 +562,9 @@ int zoyya_exit(void *ctx)
 	return 0;
 }
 
-static __always_inline void record_process(struct conn_event *ev, void *ctx)
+// record_process fills in ev who runs the hook now, on which socket, and
+// when.
+static __always_inline void record_process(struct conn_event *ev, void *ctx, __u32 kind)
 {
 	__u64 id = bpf_get_current_pid_tgid();
 	__u64 ug = bpf_get_current_uid_gid();
@@ -519,12 +572,15 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx)
 	struct exec_entry *e;
 	struct proc_key key = {};
 
+	ev->kind = kind;
+	ev->time = bpf_ktime_get_boot_ns();
 	ev->tgid = id >> 32;
 	ev->tid = (__u32)id;
 	ev->uid = (__u32)ug;
 	ev->gid = ug >> 32;
 	ev->cgroup_id = bpf_get_current_cgroup_id();
 	ev->cookie = bpf_get_socket_cookie(ctx);
+	ev->netns = bpf_get_netns_cookie(ctx);
 	bpf_get_current_comm(ev->comm, sizeof(ev->comm));
 	ev->start_boottime = leader_start(task);
 	file_identity(exe_of(task), &ev->exe_dev, &ev->exe_ino);
@@ -540,34 +596,121 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx)
 		ev->flags = CONN_EXE_CHANGED;
 }
 
+// record_v4 fills in ev one connect or send to an IPv4 address.
+static __always_inline void record_v4(struct conn_event *ev, struct bpf_sock_addr *ctx, __u32 kind)
+{
+	record_process(ev, ctx, kind);
+	ev->family = 2;
+	ev->protocol = ctx->protocol;
+	ev->port = ctx->user_port;
+	*(__u32 *)&ev->addr[0] = ctx->user_ip4;
+}
+
+// record_v6 fills in ev one connect or send to an IPv6 address.
+static __always_inline void record_v6(struct conn_event *ev, struct bpf_sock_addr *ctx, __u32 kind)
+{
+	record_process(ev, ctx, kind);
+	ev->family = 10;
+	ev->protocol = ctx->protocol;
+	ev->port = ctx->user_port;
+	*(__u32 *)&ev->addr[0] = ctx->user_ip6[0];
+	*(__u32 *)&ev->addr[4] = ctx->user_ip6[1];
+	*(__u32 *)&ev->addr[8] = ctx->user_ip6[2];
+	*(__u32 *)&ev->addr[12] = ctx->user_ip6[3];
+}
+
+// keep_connect makes s->last the last connect of its socket, in place of
+// the one before, with no time limit: a connected UDP socket sends with no
+// hook, so its next packet may come hours after its connect. The entry is
+// written whole by one update, so a reader never sees half of two
+// connects. A socket without an entry (made before the programs were
+// loaded, or dropped by the LRU) gets one, with the network namespace the
+// connect saw. Only TCP and UDP sockets are kept, as at sock_create.
+static __always_inline void keep_connect(struct sock_entry *s)
+{
+	struct sock_entry *e;
+
+	if (s->last.protocol == IPPROTO_TCP || s->last.protocol == IPPROTO_UDP) {
+		e = bpf_map_lookup_elem(&sock_map, &s->last.cookie);
+		s->netns = s->last.netns;
+		if (e) {
+			s->netns = e->netns;
+			s->created = e->created;
+		}
+		bpf_map_update_elem(&sock_map, &s->last.cookie, s, BPF_ANY);
+	}
+}
+
 SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
-	struct conn_event ev = {};
+	struct sock_entry s = {};
 
-	record_process(&ev, ctx);
-	ev.family = 2;
-	ev.protocol = ctx->protocol;
-	ev.port = ctx->user_port;
-	*(__u32 *)&ev.addr[0] = ctx->user_ip4;
-	output(&ev, sizeof(ev), &conn_lost);
+	record_v4(&s.last, ctx, CONN_CONNECT);
+	keep_connect(&s);
+	output(&s.last, sizeof(s.last), &conn_lost);
 	return 1;
 }
 
 SEC("cgroup/connect6")
 int zoyya_connect6(struct bpf_sock_addr *ctx)
 {
+	struct sock_entry s = {};
+
+	record_v6(&s.last, ctx, CONN_CONNECT);
+	keep_connect(&s);
+	output(&s.last, sizeof(s.last), &conn_lost);
+	return 1;
+}
+
+// A send on a connected UDP socket, with no address, runs no send hook:
+// the kernel calls it only for a socket that is not connected.
+SEC("cgroup/sendmsg4")
+int zoyya_sendmsg4(struct bpf_sock_addr *ctx)
+{
 	struct conn_event ev = {};
 
-	record_process(&ev, ctx);
-	ev.family = 10;
-	ev.protocol = ctx->protocol;
-	ev.port = ctx->user_port;
-	*(__u32 *)&ev.addr[0] = ctx->user_ip6[0];
-	*(__u32 *)&ev.addr[4] = ctx->user_ip6[1];
-	*(__u32 *)&ev.addr[8] = ctx->user_ip6[2];
-	*(__u32 *)&ev.addr[12] = ctx->user_ip6[3];
+	record_v4(&ev, ctx, CONN_SEND);
 	output(&ev, sizeof(ev), &conn_lost);
+	return 1;
+}
+
+SEC("cgroup/sendmsg6")
+int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
+{
+	struct conn_event ev = {};
+
+	record_v6(&ev, ctx, CONN_SEND);
+	output(&ev, sizeof(ev), &conn_lost);
+	return 1;
+}
+
+// The kernel runs the sock_create hook for each socket a program opens,
+// and in the network namespace the socket lives in for its whole life.
+// Only TCP and UDP sockets get an entry: the daemon joins no other kind.
+SEC("cgroup/sock_create")
+int zoyya_sock_create(struct bpf_sock *ctx)
+{
+	struct sock_entry s = {};
+	__u64 cookie;
+
+	if (ctx->protocol == IPPROTO_TCP || ctx->protocol == IPPROTO_UDP) {
+		cookie = bpf_get_socket_cookie(ctx);
+		s.netns = bpf_get_netns_cookie(ctx);
+		s.created = bpf_ktime_get_boot_ns();
+		bpf_map_update_elem(&sock_map, &cookie, &s, BPF_ANY);
+	}
+	return 1;
+}
+
+// A cookie is never used again, so an entry removed here cannot be taken
+// for another socket's.
+SEC("cgroup/sock_release")
+int zoyya_sock_release(struct bpf_sock *ctx)
+{
+	__u64 cookie = bpf_get_socket_cookie(ctx);
+
+	bpf_map_delete_elem(&sock_map, &cookie);
 	return 1;
 }
 

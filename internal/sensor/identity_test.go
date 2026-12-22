@@ -10,7 +10,10 @@ import (
 type fakeHost struct {
 	exe   map[uint32]Exe
 	files map[string]FileID
+	hash  string // what Hash answers for every file
 }
+
+func (h fakeHost) Hash(uint32, Exe) string { return h.hash }
 
 func (h fakeHost) Exe(pid uint32) (Exe, error) {
 	e, ok := h.exe[pid]
@@ -216,6 +219,7 @@ func TestDisplay(t *testing.T) {
 		{"another file", Program{Shown: "/usr/bin/wget", Why: WhyExeDiffers}, "wget", "unknown (wget)"},
 		{"the executable changed", Program{Why: WhyExeChanged}, "curl", "unknown, executable changed (curl)"},
 		{"no exec record", Program{Why: WhyNoExecRecord}, "curl", "unknown, no exec record (curl)"},
+		{"exec since the connect", Program{Why: WhyExecSince}, "bash", "unknown, ran exec since it connected (bash)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,3 +242,24 @@ type errHost struct{}
 
 func (errHost) Exe(uint32) (Exe, error)       { return Exe{}, errors.New("permission denied") }
 func (errHost) InRoot(string) (FileID, error) { return curlFile, nil }
+func (errHost) Hash(uint32, Exe) string       { return "ba7816bf" }
+
+// A proven program carries the hash the host has for its file; a program
+// that is not proven carries none, whatever the host has.
+func TestIdentifyGivesOnlyAProvenProgramItsHash(t *testing.T) {
+	const sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	proc := Exe{Link: "/usr/bin/curl", File: curlFile, StartTicks: 1234}
+	h := fakeHost{exe: map[uint32]Exe{42: proc}, files: map[string]FileID{"/usr/bin/curl": curlFile}, hash: sum}
+	if got := Identify(h, curlKernel); got.Why != WhyProven || got.Hash != sum {
+		t.Fatalf("proven: %+v, want the hash %s", got, sum)
+	}
+	h.files = map[string]FileID{"/usr/bin/curl": {Dev: 0x801, Ino: 777}}
+	if got := Identify(h, curlKernel); got.Why != WhyNotOnHost || got.Hash != "" {
+		t.Fatalf("not on the host: %+v, want no hash", got)
+	}
+	k := curlKernel
+	k.ExeChanged = true
+	if got := Identify(h, k); got.Hash != "" {
+		t.Fatalf("executable changed: %+v, want no hash", got)
+	}
+}
