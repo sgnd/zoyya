@@ -20,7 +20,7 @@ const bpfDir = "../../../bpf"
 
 // program is what the object says of one program: its type, its hook, and
 // the one value its exit returns. A program on the cgroup tree returns 1,
-// which allows the connect, the send or the socket; a process program
+// which allows the connect, the send, the socket or the packet; a process program
 // returns 0, which the kernel ignores on a raw tracepoint, and so does the
 // iterator.
 type program struct {
@@ -38,6 +38,8 @@ var programs = map[string]program{
 	"zoyya_sendmsg6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP6Sendmsg, exit: 1},
 	"zoyya_sock_create":  {typ: ebpf.CGroupSock, attach: ebpf.AttachCGroupInetSockCreate, exit: 1},
 	"zoyya_sock_release": {typ: ebpf.CGroupSock, attach: ebpf.AttachCgroupInetSockRelease, exit: 1},
+	"zoyya_dns_out":      {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetEgress, exit: 1},
+	"zoyya_dns_in":       {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetIngress, exit: 1},
 	"zoyya_exec":         {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
 	"zoyya_fork":         {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
 	"zoyya_exit":         {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
@@ -102,7 +104,7 @@ func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
 }
 
 var (
-	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|raw_tp|iter)/[a-z0-9_]+"\)\nint (\w+)\(`)
+	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|cgroup_skb|raw_tp|iter)/[a-z0-9_]+"\)\nint (\w+)\(`)
 	returnRe  = regexp.MustCompile(`\breturn\b[^;]*;`)
 )
 
@@ -311,6 +313,8 @@ var maps = map[string]mapShape{
 	kernelMarksName:  {ebpf.SkStorage, 4, 1, 0},
 	unmarkedName:     {ebpf.Hash, 8, 1, unmarkedSize},
 	unmarkedFullName: {ebpf.Array, 4, 4, 1},
+	dnsEventsMap:     {ebpf.RingBuf, 0, 0, 1 << 20},
+	dnsLostMap:       {ebpf.PerCPUArray, 4, 8, 1},
 }
 
 // The object as zoyyad loads it keeps every program and every map in the

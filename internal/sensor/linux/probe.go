@@ -46,6 +46,10 @@ var programTypes = []struct {
 	{ebpf.CGroupSock, "cgroup_sock", []asm.BuiltinFunc{
 		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnKtimeGetBootNs, asm.FnMapUpdateElem, asm.FnMapDeleteElem,
 	}},
+	{ebpf.CGroupSKB, "cgroup_skb", []asm.BuiltinFunc{
+		asm.FnSkbLoadBytes, asm.FnGetSocketCookie, asm.FnMapLookupElem,
+		asm.FnRingbufReserve, asm.FnRingbufSubmit, asm.FnRingbufDiscard,
+	}},
 	{ebpf.RawTracepoint, "raw_tracepoint", []asm.BuiltinFunc{
 		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
 		asm.FnCurrentTaskUnderCgroup, asm.FnKtimeGetBootNs, asm.FnProbeReadKernel, asm.FnRingbufOutput,
@@ -84,6 +88,10 @@ var helperNames = map[asm.BuiltinFunc]string{
 	asm.FnMapDeleteElem:          "bpf_map_delete_elem",
 	asm.FnCurrentTaskUnderCgroup: "bpf_current_task_under_cgroup",
 	asm.FnKtimeGetBootNs:         "bpf_ktime_get_boot_ns",
+	asm.FnSkbLoadBytes:           "bpf_skb_load_bytes",
+	asm.FnRingbufReserve:         "bpf_ringbuf_reserve",
+	asm.FnRingbufSubmit:          "bpf_ringbuf_submit",
+	asm.FnRingbufDiscard:         "bpf_ringbuf_discard",
 }
 
 // kernelFix is the fix of a missing kernel feature. It names the feature

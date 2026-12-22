@@ -70,6 +70,9 @@ const (
 	connSend    = 2 // a send with an address on a UDP socket that is not connected
 )
 
+// dnsPort is the port of a resolver.
+const dnsPort = 53
+
 // The kinds of a process record.
 const (
 	procExec = 1
@@ -174,6 +177,8 @@ type records struct {
 	// procLost reads how many process records the ring had no room for.
 	procLost func() (uint64, error)
 	lost     uint64 // that count when the lineage last forgot
+	// dns reads the DNS ring into the names; nil: no names.
+	dns *dnsReader
 }
 
 // handle takes one record of the ring, seen at now. A process record goes
@@ -188,6 +193,10 @@ type records struct {
 // it holds, since any process may have run the exec whose record was lost. A program counts the loss in the same run
 // in which its record found no room, so a process whose exec record was
 // lost, and its children, connect only after the count grew.
+//
+// Before a connect takes its host names, the DNS ring is read: a program
+// received its answer before it connected, so the answer is on that ring
+// already.
 func (r *records) handle(raw []byte, now time.Time) error {
 	if len(raw) == procRecordSize {
 		p, err := decodeProcRecord(raw)
@@ -213,6 +222,15 @@ func (r *records) handle(raw []byte, now time.Time) error {
 	ev.Seen = now
 	ev.Program = sensor.Identify(r.host, c.kernel)
 	ev.Parents, ev.ParentsKnown = r.lineage.Parents(ev.Process)
+	if r.dns != nil {
+		if err := r.dns.drain(now); err != nil {
+			return err
+		}
+		if ev.Port == dnsPort {
+			r.dns.tracker.Sent(ev.Cookie, ev.Process, now)
+		}
+		ev.Names = r.dns.tracker.Names(ev.Process, ev.IP, now)
+	}
 	r.sink.Observe(ev)
 	return nil
 }

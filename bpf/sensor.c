@@ -22,8 +22,12 @@
 // MPTCP socket; each kernel socket they see is marked in socket-local
 // storage. The iterator lists the kernel's UDP sockets of a network
 // namespace with those facts, so the daemon can tell a tunnel that sends
-// below every hook. They never deny: every program has one exit, and the
-// exit of a connect, send or socket program returns 1 (allow). A process
+// below every hook. The DNS programs, on each packet a socket in the
+// cgroup tree sends to port 53 or receives from it, copy the DNS message
+// with the socket's cookie, network namespace and last connect onto a ring
+// of their own, from which the daemon reads host names. They never deny:
+// every program has one exit, and the exit of a connect, send, socket or
+// DNS program returns 1 (allow). A process
 // program's and the iterator's exit return 0, the value the kernel ignores
 // there.
 //
@@ -70,6 +74,13 @@ struct bpf_sock {
 	__u32 family;
 	__u32 type;
 	__u32 protocol;
+};
+
+// The context of a cgroup skb program (struct __sk_buff of the kernel's
+// BPF interface), up to the last field read here: the length of the
+// packet, from its network header.
+struct __sk_buff {
+	__u32 len;
 };
 
 // The IP protocols of the sockets the sock map holds.
@@ -206,6 +217,10 @@ static __u64 (*bpf_ktime_get_boot_ns)(void) = (void *)125;
 static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 flags) = (void *)130;
 static __u64 (*bpf_ringbuf_query)(void *ringbuf, __u64 flags) = (void *)134;
 static void *(*bpf_sk_storage_get)(void *map, void *sk, void *value, __u64 flags) = (void *)107;
+static long (*bpf_skb_load_bytes)(const void *skb, __u32 offset, void *to, __u32 len) = (void *)26;
+static void *(*bpf_ringbuf_reserve)(void *ringbuf, __u64 size, __u64 flags) = (void *)131;
+static void (*bpf_ringbuf_submit)(void *data, __u64 flags) = (void *)132;
+static void (*bpf_ringbuf_discard)(void *data, __u64 flags) = (void *)133;
 static long (*bpf_seq_write)(struct seq_file *m, const void *data, __u32 len) = (void *)127;
 
 // read copies a kernel field, found by CO-RE, and returns 0 when it could.
@@ -504,6 +519,60 @@ struct kernel_udp {
 	__u8 pad[3];
 };
 
+// DNS_RING_SIZE is the size of the ring dns_events, in bytes: about 800
+// records.
+#define DNS_RING_SIZE (1 << 20)
+
+// DNS_DATA is the most bytes of one DNS message a record holds: the size
+// of an answer that fits a common path without fragments. A longer message
+// is cut, and the daemon reads no name from it.
+#define DNS_DATA 1232
+
+#define DNS_PORT 53
+
+// The directions of a DNS record.
+#define DNS_OUT 1 // a query the socket sends to port 53
+#define DNS_IN 2  // an answer the socket receives from port 53
+
+// DNS_CREATED: the sensor saw the socket made, so netns is the network
+// namespace it lives in for its whole life.
+#define DNS_CREATED 1
+
+// dns_events is the ring of the DNS records, apart from events, so that a
+// flood of packets from port 53 can push out no connect or process record.
+// A full ring loses the DNS record, and dns_lost counts it.
+struct {
+	int (*type)[BPF_MAP_TYPE_RINGBUF];
+	int (*max_entries)[DNS_RING_SIZE];
+} dns_events SEC(".maps");
+
+// dns_lost counts, per CPU, the DNS records dns_events had no room for.
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u64 *value;
+} dns_lost SEC(".maps");
+
+// dns_event is one DNS query or answer. internal/sensor/linux mirrors it.
+struct dns_event {
+	__u64 cookie;      // of the socket
+	__u64 netns;       // DNS_CREATED: cookie of the socket's network namespace; else 0
+	__u64 owner_start; // the process of the socket's last connect: its start, ns since boot; 0 for none
+	__u32 owner_tgid;  // and its PID
+	__u32 len;         // bytes of the message in data
+	__u8 addr[16];     // the resolver: network byte order; IPv4 in the first four bytes
+	__u16 port;        // the resolver's port, host byte order
+	__u16 family;      // 2: IPv4, 10: IPv6
+	__u8 dir;          // DNS_OUT or DNS_IN
+	__u8 protocol;     // 6: TCP, 17: UDP
+	__u8 flags;        // DNS_CREATED
+	__u8 pad;
+	__u32 wire_len;    // bytes of the message in the packet, before the cut to DNS_DATA
+	__u32 pad2;
+	__u8 data[DNS_DATA]; // UDP: the message; TCP: the segment, with the message's length first
+};
+
 // The kinds of a process record.
 #define PROC_EXEC 1
 #define PROC_FORK 2
@@ -527,6 +596,7 @@ struct proc_event {
 struct conn_event *unused_conn_event __attribute__((unused));
 struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
+struct dns_event *unused_dns_event __attribute__((unused));
 
 // count adds one to slot of the per-CPU count map.
 static __always_inline void count(void *map, __u32 slot)
@@ -1030,6 +1100,114 @@ int zoyya_sock_release(struct bpf_sock *ctx)
 	__u64 cookie = bpf_get_socket_cookie(ctx);
 
 	bpf_map_delete_elem(&sock_map, &cookie);
+	return 1;
+}
+
+// capture copies the DNS message of the packet at skb onto dns_events, when
+// the packet goes to port 53 (dir DNS_OUT) or comes from it (DNS_IN), over
+// UDP or TCP, as IPv4 that is not a fragment or as IPv6 with no extension
+// header. The packet starts at its network header. Every path runs on to
+// the one end, with no return before it.
+static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
+{
+	__u8 ip[40] = {}, ports[4] = {}, doff = 0;
+	__u8 *peer = 0;
+	__u32 l4 = 0, end = 0, off = 0, frag;
+	__u64 n = 0, cookie;
+	__u16 family = 0, port;
+	__u8 proto = 0;
+	struct dns_event *e;
+	struct sock_entry *s;
+
+	if (bpf_skb_load_bytes(skb, 0, ip, 20) == 0) {
+		if ((ip[0] >> 4) == 4) {
+			frag = ((__u32)(ip[6] & 0x3f) << 8) | ip[7];
+			if ((ip[0] & 0xf) >= 5 && frag == 0) {
+				family = 2;
+				proto = ip[9];
+				l4 = (ip[0] & 0xf) * 4;
+				end = ((__u32)ip[2] << 8) | ip[3];
+				peer = dir == DNS_OUT ? &ip[16] : &ip[12];
+			}
+		} else if ((ip[0] >> 4) == 6 && bpf_skb_load_bytes(skb, 0, ip, 40) == 0) {
+			family = 10;
+			proto = ip[6];
+			l4 = 40;
+			end = 40 + (((__u32)ip[4] << 8) | ip[5]);
+			peer = dir == DNS_OUT ? &ip[24] : &ip[8];
+		}
+	}
+	if (family && (proto == IPPROTO_UDP || proto == IPPROTO_TCP) && bpf_skb_load_bytes(skb, l4, ports, 4) == 0) {
+		port = dir == DNS_OUT ? ((__u16)ports[2] << 8) | ports[3] : ((__u16)ports[0] << 8) | ports[1];
+		if (port == DNS_PORT) {
+			off = l4 + 8;
+			if (proto == IPPROTO_TCP) {
+				off = 0;
+				if (bpf_skb_load_bytes(skb, l4 + 12, &doff, 1) == 0 && (doff >> 4) >= 5)
+					off = l4 + (doff >> 4) * 4;
+			}
+			if (end > skb->len)
+				end = skb->len;
+			if (off && end > off)
+				n = end - off;
+		}
+	}
+	if (n > 0) {
+		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
+		if (e) {
+			cookie = bpf_get_socket_cookie(skb);
+			e->cookie = cookie;
+			e->netns = 0;
+			e->owner_start = 0;
+			e->owner_tgid = 0;
+			e->flags = 0;
+			e->pad = 0;
+			e->pad2 = 0;
+			s = bpf_map_lookup_elem(&sock_map, &cookie);
+			if (s) {
+				if (s->created) {
+					e->netns = s->netns;
+					e->flags = DNS_CREATED;
+				}
+				if (s->last.time) {
+					e->owner_tgid = s->last.tgid;
+					e->owner_start = s->last.start_boottime;
+				}
+			}
+			__builtin_memset(e->addr, 0, sizeof(e->addr));
+			if (family == 2)
+				__builtin_memcpy(e->addr, peer, 4);
+			else
+				__builtin_memcpy(e->addr, peer, 16);
+			e->port = DNS_PORT;
+			e->family = family;
+			e->dir = dir;
+			e->protocol = proto;
+			e->wire_len = n;
+			if (n > DNS_DATA)
+				n = DNS_DATA;
+			e->len = n;
+			if (n > 0 && n <= DNS_DATA && bpf_skb_load_bytes(skb, off, e->data, n) == 0)
+				bpf_ringbuf_submit(e, 0);
+			else
+				bpf_ringbuf_discard(e, 0);
+		} else {
+			count(&dns_lost, 0);
+		}
+	}
+}
+
+SEC("cgroup_skb/egress")
+int zoyya_dns_out(struct __sk_buff *skb)
+{
+	capture(skb, DNS_OUT);
+	return 1;
+}
+
+SEC("cgroup_skb/ingress")
+int zoyya_dns_in(struct __sk_buff *skb)
+{
+	capture(skb, DNS_IN);
 	return 1;
 }
 
