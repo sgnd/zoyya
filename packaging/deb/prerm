@@ -1,0 +1,8 @@
+#!/bin/sh
+# Before the files go: on a removal, zoyyad stops and leaves the boot. On
+# an upgrade it runs on until postinst restarts it on the new files.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	systemctl disable --now zoyyad.service
+fi
+exit 0

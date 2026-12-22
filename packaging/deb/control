@@ -1,0 +1,12 @@
+Package: zoyya
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Sugeng Agung Suganda <sugandaletters@gmail.com>
+Depends: systemd
+Section: net
+Priority: optional
+Homepage: https://github.com/sgnd/zoyya
+Description: per-program firewall and network monitor
+ zoyya shows which program talks to which host, for people and AI agents,
+ from the command line. The package installs the command zoyya, the daemon
+ zoyyad and its systemd unit; `sudo zoyya service install` starts it.
