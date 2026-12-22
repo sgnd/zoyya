@@ -215,7 +215,8 @@ func (c call) followRows(args api.ConnectionListArgs, first listData, last int64
 	ctx, stop := c.env.interrupt()
 	defer stop()
 	form := output{env: c.env, format: c.format}
-	width := serverWidth(first.Connections)
+	// The rows to come are not known yet, so the column takes its widest.
+	width := maxServerWidth
 	emitRows := func(rows []api.ConnectionRow) error {
 		for _, r := range rows {
 			var err error
@@ -325,7 +326,20 @@ func serverWidth(rows []api.ConnectionRow) int {
 	for _, r := range rows {
 		w = max(w, utf8.RuneCountInString(server(r)))
 	}
-	return min(w, 60)
+	return min(w, maxServerWidth)
+}
+
+// maxServerWidth is the widest the server column of the text table gets.
+const maxServerWidth = 60
+
+// fit cuts s to width characters, the last three of them "...", so the
+// column after it stays in line. The JSON form keeps the whole text.
+func fit(s string, width int) string {
+	if utf8.RuneCountInString(s) <= width {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:width-3]) + "..."
 }
 
 func rowHeader(width int) string {
@@ -334,7 +348,7 @@ func rowHeader(width int) string {
 
 func rowLine(r api.ConnectionRow, width int) string {
 	return fmt.Sprintf("%-6d  %-19s  %-3s  %-5s  %-*s  %s\n", r.ID, localTime(r.SeenAt), plain(r.Direction),
-		plain(r.Protocol), width, server(r), plain(r.Program))
+		plain(r.Protocol), width, fit(server(r), width), plain(r.Program))
 }
 
 // rowsText is the list for a person: a table, then what it leaves out.

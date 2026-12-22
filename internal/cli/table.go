@@ -91,7 +91,7 @@ var rows = []row{
 	{"connection list", v010, "", "List the connections zoyya has seen",
 		[]string{"follow", "group", "find", "direction", "denied", "since", "until", "focus", "hide-self"},
 		[]string{"zoyya connection list", "zoyya connection list --follow", "zoyya connection list --group program --since 1h --limit 20"}},
-	{"connection show", v010, "NAME", "Show everything about one connection, question or program", nil,
+	{"connection show", v010, "NAME", "Show everything about one connection or program", nil,
 		[]string{"zoyya connection show 12", "zoyya connection show Spotify"}},
 	{"connection traffic list", v010, "", "List the bytes sent and received per time unit",
 		[]string{"group", "since", "until"},

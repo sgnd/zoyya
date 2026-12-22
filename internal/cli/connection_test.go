@@ -344,6 +344,30 @@ func TestConnectionListFollow(t *testing.T) {
 	}
 }
 
+// A follower's text keeps its columns in line whatever servers come later:
+// the column takes its widest, and a longer server is cut to it.
+func TestConnectionListFollowTextKeepsItsColumns(t *testing.T) {
+	long := strings.Repeat("a", 70) + ".example"
+	f := &follower{
+		first:  api.ConnectionListData{Accounts: "all", Connections: []api.ConnectionRow{crow(1, "/a", "", "192.0.2.1")}, Last: 1},
+		follow: []api.ConnectionListData{{Connections: []api.ConnectionRow{crow(2, "/b", "host.example", "192.0.2.2"), crow(3, "/c", long, "192.0.2.3")}, Last: 3}},
+	}
+	var o bytes.Buffer
+	if code, stderr := runFollow(t, f, &o, true); code != 0 || stderr != "" {
+		t.Fatalf("exit %d %q", code, stderr)
+	}
+	lines := strings.Split(strings.TrimRight(o.String(), "\n"), "\n")
+	at := strings.Index(lines[0], "PROGRAM")
+	for i, want := range []string{"/a", "/b", "/c"} {
+		if strings.Index(lines[i+1], want) != at {
+			t.Fatalf("line %d: the program is not under its heading:\n%s", i+1, o.String())
+		}
+	}
+	if !strings.Contains(lines[3], strings.Repeat("a", 57)+"...") {
+		t.Fatalf("the long server is not cut: %q", lines[3])
+	}
+}
+
 // In JSON a follower prints each row as an envelope of its own, then one
 // envelope with no rows at the end.
 func TestConnectionListFollowJSON(t *testing.T) {
