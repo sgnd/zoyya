@@ -343,6 +343,9 @@ func rowsText(d listData, args api.ConnectionListArgs, limit int) string {
 	if len(d.Connections) == 0 {
 		if args.Find != "" || args.Focus != "" || args.Since != "" || args.Until != "" || args.Direction != "" {
 			b.WriteString("No connection matches.\n")
+			if args.Focus != "" {
+				b.WriteString("A program started through a link is listed under the file it runs: --find with its name finds it too.\n")
+			}
 		} else {
 			b.WriteString("No connections yet: zoyya lists each connection once zoyyad has seen it.\n")
 		}

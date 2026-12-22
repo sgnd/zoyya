@@ -399,7 +399,13 @@ func TestConnectionShowOfAnotherAccountIsNotFound(t *testing.T) {
 	if strings.Replace(other.Error.Message, "2", "99", 1) != missing.Error.Message || other.Error.Hint != missing.Error.Hint {
 		t.Fatalf("the answers differ: %+v %+v", other.Error, missing.Error)
 	}
-	wantCode(t, h.mustCall(showReq("wget")), out.ConnectionNotFound)
+	resp := h.mustCall(showReq("wget"))
+	wantCode(t, resp, out.ConnectionNotFound)
+	// A program started through a link is recorded under the file it runs;
+	// the hint says how to find it by the name a person types.
+	if !strings.Contains(resp.Error.Hint, "listed under the file it runs") || !strings.Contains(resp.Error.Hint, "--find") {
+		t.Fatalf("hint %q", resp.Error.Hint)
+	}
 	if d := showOf(t, h, "1"); d.Accounts != api.AccountsOwn || d.Program.Accounts != 1 {
 		t.Fatalf("its own: %+v", d)
 	}

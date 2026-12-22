@@ -295,7 +295,10 @@ check "root sees the connect of the account nobody" \
 check "root reads every account's connections" [ "$(json "e['data']['accounts']")" = all ]
 check "bash's path is proven" \
 	[ "$(json "all(r['proof']=='proven' for r in e['data']['connections'] if r['program'].endswith('/bash'))")" = True ]
-expect 0 zoyya connection list --since 15m --focus python3 -o json
+# python3 is a link (to python3.12 on Ubuntu 24.04, python3.14 on Fedora
+# 44): the row names the file the kernel ran, so the walk focuses on that.
+python=$(readlink -f "$(command -v python3)")
+expect 0 zoyya connection list --since 15m --focus "$python" -o json
 python_list=$got
 check "the DNS query is listed: UDP to port 53" \
 	[ "$(json "any(r['protocol']=='udp' and r['port']==53 for r in e['data']['connections'])")" = True ]
@@ -314,6 +317,19 @@ expect 0 zoyya connection list --since 15m --direction incoming -o text
 has "No connection matches."
 expect 0 zoyya connection list --since 15m --hide-self=false -n 5 -o text
 
+say "Edge: a program started through a link, by the name a person types"
+expect 0 zoyya connection list --since 15m --focus python3 -o text
+if [ "$python" = "$(dirname "$python")/python3" ]; then
+	ok "python3 is no link here"
+else
+	has "listed under the file it runs"
+fi
+expect 0 zoyya connection list --since 15m --find python3 -o json
+check "--find python3 finds the rows of $python" \
+	[ "$(json "any(r['program']=='$python' for r in e['data']['connections'])")" = True ]
+expect 0 zoyya connection show "$(basename "$python")" -o text
+has "proof        proven"
+
 say "Edge: what comes later, and bad input"
 expect 1 zoyya connection list --group country
 has NOT_BUILT
@@ -325,7 +341,11 @@ expect 2 zoyya connection list --follow --group program
 
 say "connection show, on one connection and on a program"
 got=$python_list
-python_id=$(json "[r['id'] for r in e['data']['connections'] if r['port']==80][-1]")
+python_id=$(json "([r['id'] for r in e['data']['connections'] if r['port']==80] or [''])[-1]")
+# No id means the walk found no row to show: say so, never run show with
+# an empty name.
+check "the walk has the id of the connect to example.com" [ -n "$python_id" ]
+python_id=${python_id:-0}
 expect 0 zoyya connection show "$python_id" -o text
 has example.com
 has "proof        proven"

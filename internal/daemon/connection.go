@@ -306,7 +306,11 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 		}
 		switch {
 		case len(paths) == 0:
-			return nil, out.Errf(out.ConnectionNotFound, "run `zoyya connection list --group program` to see the programs",
+			// A program started through a link (python3) is recorded under
+			// the file the kernel ran (python3.12): the link's name is not
+			// a fact zoyya has, so the hint says how to find it.
+			return nil, out.Errf(out.ConnectionNotFound, "a program started through a link is listed under the file it runs; "+
+				"`zoyya connection list --find` with the name searches every program, `--group program` lists them",
 				"no connection of a program named %.64q", a.Name)
 		case len(paths) > 1:
 			return nil, ambiguous(a.Name, paths)

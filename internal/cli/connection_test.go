@@ -123,6 +123,13 @@ func TestConnectionListTextWithNoRows(t *testing.T) {
 	if r.code != 0 || r.stdout != "No connection matches.\n" {
 		t.Fatalf("exit %d %q", r.code, r.stdout)
 	}
+	// python3 is a link to python3.12 on Ubuntu: a focus on the name a
+	// person types finds nothing, and the answer says where to look.
+	r = runWith(t, pages(api.ConnectionListData{Accounts: "all"}), true, caller.Person, "connection", "list", "--focus", "python3")
+	want := "No connection matches.\nA program started through a link is listed under the file it runs: --find with its name finds it too.\n"
+	if r.code != 0 || r.stdout != want {
+		t.Fatalf("a focus with no match: exit %d %q", r.code, r.stdout)
+	}
 }
 
 func TestConnectionListJSON(t *testing.T) {
