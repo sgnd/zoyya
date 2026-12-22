@@ -1112,7 +1112,7 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 {
 	__u8 ip[40] = {}, ports[4] = {}, doff = 0;
 	__u8 *peer = 0;
-	__u32 l4 = 0, end = 0, off = 0, frag;
+	__u32 l4 = 0, end = 0, off = 0, frag, len;
 	__u64 n = 0, cookie;
 	__u16 family = 0, port;
 	__u8 proto = 0;
@@ -1184,10 +1184,20 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 			e->dir = dir;
 			e->protocol = proto;
 			e->wire_len = n;
-			if (n > DNS_DATA)
-				n = DNS_DATA;
-			e->len = n;
-			if (n > 0 && n <= DNS_DATA && bpf_skb_load_bytes(skb, off, e->data, n) == 0)
+			len = n > DNS_DATA ? DNS_DATA : n;
+			// The verifier must see the length it is given at least 1 and at
+			// most DNS_DATA, on the register that is passed. clang knows len
+			// lies in 1 to DNS_DATA here and drops a test it finds redundant,
+			// which leaves the verifier with no lower bound (zero is refused).
+			// The empty asm hides what clang knows; then ((len - 1) & 2047) + 1,
+			// which leaves 1 to 2048 as they are, gives the verifier 1 to 2048
+			// by arithmetic, and the clamp gives it at most DNS_DATA.
+			asm volatile("" : "+r"(len));
+			len = ((len - 1) & 2047) + 1;
+			if (len > DNS_DATA)
+				len = DNS_DATA;
+			e->len = len;
+			if (bpf_skb_load_bytes(skb, off, e->data, len) == 0)
 				bpf_ringbuf_submit(e, 0);
 			else
 				bpf_ringbuf_discard(e, 0);

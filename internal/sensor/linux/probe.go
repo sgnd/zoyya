@@ -46,10 +46,6 @@ var programTypes = []struct {
 	{ebpf.CGroupSock, "cgroup_sock", []asm.BuiltinFunc{
 		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnKtimeGetBootNs, asm.FnMapUpdateElem, asm.FnMapDeleteElem,
 	}},
-	{ebpf.CGroupSKB, "cgroup_skb", []asm.BuiltinFunc{
-		asm.FnSkbLoadBytes, asm.FnGetSocketCookie, asm.FnMapLookupElem,
-		asm.FnRingbufReserve, asm.FnRingbufSubmit, asm.FnRingbufDiscard,
-	}},
 	{ebpf.RawTracepoint, "raw_tracepoint", []asm.BuiltinFunc{
 		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
 		asm.FnCurrentTaskUnderCgroup, asm.FnKtimeGetBootNs, asm.FnProbeReadKernel, asm.FnRingbufOutput,

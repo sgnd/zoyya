@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -182,15 +184,47 @@ func (d *dnsReader) drain(now time.Time) error {
 	return nil
 }
 
+// dnsHelpers are the helpers the DNS programs call.
+var dnsHelpers = []asm.BuiltinFunc{asm.FnSkbLoadBytes, asm.FnGetSocketCookie, asm.FnMapLookupElem,
+	asm.FnRingbufReserve, asm.FnRingbufSubmit, asm.FnRingbufDiscard}
+
+// probeNames tells whether the kernel has what the DNS programs need: the
+// program type cgroup_skb, its two hooks and its helpers. They are not
+// among the features the sensor requires: without them it runs, and no
+// connection gets a host name.
+func probeNames(k kernelFeatures) error {
+	no := func(what string, err error) error {
+		if errors.Is(err, ebpf.ErrNotSupported) {
+			return errors.New("the kernel lacks " + what)
+		}
+		return fmt.Errorf("the probe for %s failed: %v", what, err)
+	}
+	if err := k.ProgramType(ebpf.CGroupSKB); err != nil {
+		return no("program type cgroup_skb", err)
+	}
+	for _, a := range dnsAttachments {
+		if err := k.AttachType(a.typ, a.attach); err != nil {
+			return no("hook "+a.hook, err)
+		}
+	}
+	for _, fn := range dnsHelpers {
+		if err := k.Helper(ebpf.CGroupSKB, fn); err != nil {
+			return no("helper "+helperNames[fn]+" in cgroup_skb", err)
+		}
+	}
+	return nil
+}
+
 // namesCheck is the doctor line of the host names: where they come from,
 // how many answers gave names, and how many DNS packets gave none, by why.
-// hostErr is why the host network namespace is not known, which leaves
-// every connection without a name.
-func namesCheck(hostErr error, resolvers []netip.Addr, gave uint64, ign names.Ignored) sensor.Check {
+// off is why no connection gets a name: the DNS programs do not run, or
+// the host network namespace is not known.
+func namesCheck(off error, resolvers []netip.Addr, gave uint64, ign names.Ignored) sensor.Check {
 	const name = "host names"
-	if hostErr != nil {
-		return sensor.Check{Name: name, Message: "no connection gets a host name: " + hostErr.Error(),
-			Fix: "run zoyyad in the host's network namespace, on Linux 5.14 or later; until then a rule by host name matches nothing, and a deny rule by address still holds"}
+	if off != nil {
+		return sensor.Check{Name: name, Message: "no connection gets a host name: " + off.Error(),
+			Fix: "run zoyyad in the host's network namespace, on a kernel whose cgroup_skb programs load, as the kernels zoyya is tested on (5.15 to 6.18) do; " +
+				"until then a rule by host name matches nothing, and a deny rule by address still holds"}
 	}
 	if len(resolvers) == 0 {
 		return sensor.Check{Name: name, Message: "no connection gets a host name: neither " + strings.Join(resolverFiles, " nor ") + " names a resolver",

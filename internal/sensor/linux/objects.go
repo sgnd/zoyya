@@ -45,6 +45,17 @@ var attachments = []struct {
 	{"zoyya_sendmsg6", ebpf.CGroupSockAddr, ebpf.AttachCGroupUDP6Sendmsg, "cgroup/sendmsg6"},
 	{"zoyya_sock_create", ebpf.CGroupSock, ebpf.AttachCGroupInetSockCreate, "cgroup/sock_create"},
 	{"zoyya_sock_release", ebpf.CGroupSock, ebpf.AttachCgroupInetSockRelease, "cgroup/sock_release"},
+}
+
+// dnsAttachments are the DNS programs, which the sensor loads and attaches
+// on its own, after the others: host names are optional, so a kernel that
+// refuses them leaves the rest running.
+var dnsAttachments = []struct {
+	name   string
+	typ    ebpf.ProgramType
+	attach ebpf.AttachType
+	hook   string
+}{
 	{"zoyya_dns_out", ebpf.CGroupSKB, ebpf.AttachCGroupInetEgress, "cgroup_skb/egress"},
 	{"zoyya_dns_in", ebpf.CGroupSKB, ebpf.AttachCGroupInetIngress, "cgroup_skb/ingress"},
 }

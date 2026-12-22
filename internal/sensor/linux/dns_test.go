@@ -3,6 +3,7 @@ package linux
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -219,5 +221,39 @@ func TestNamesCheck(t *testing.T) {
 	}
 	if c := dnsLostCheck(0, nil); c.Status != sensor.OK {
 		t.Fatalf("%+v", c)
+	}
+}
+
+// The DNS programs need cgroup_skb, its two hooks and its six helpers; the
+// probe names the first that is missing, and any other probe error counts
+// as missing too.
+func TestProbeNames(t *testing.T) {
+	if err := probeNames(fakeKernel{}); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"CGroupSKB": "the kernel lacks program type cgroup_skb",
+		fmt.Sprintf("%v %v", ebpf.CGroupSKB, ebpf.AttachCGroupInetIngress): "the kernel lacks hook cgroup_skb/ingress",
+		"CGroupSKB FnRingbufReserve":                                       "the kernel lacks helper bpf_ringbuf_reserve in cgroup_skb",
+		"CGroupSKB FnSkbLoadBytes":                                         "the kernel lacks helper bpf_skb_load_bytes in cgroup_skb",
+	} {
+		err := probeNames(fakeKernel{missing: map[string]error{key: ebpf.ErrNotSupported}})
+		if err == nil || err.Error() != want {
+			t.Errorf("%s missing: %v, want %q", key, err, want)
+		}
+	}
+	err := probeNames(fakeKernel{missing: map[string]error{"CGroupSKB": errors.New("operation not permitted")}})
+	if err == nil || !strings.Contains(err.Error(), "the probe for program type cgroup_skb failed") {
+		t.Errorf("a failed probe: %v", err)
+	}
+	// The sensor's required features do not include them.
+	checks, missing := probe(fakeKernel{missing: map[string]error{"CGroupSKB": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
+	if len(missing) != 0 {
+		t.Fatalf("missing %v: names are optional", missing)
+	}
+	for _, c := range checks {
+		if strings.Contains(c.Name, "cgroup_skb") {
+			t.Errorf("a required check for the DNS programs: %+v", c)
+		}
 	}
 }

@@ -60,10 +60,10 @@ type Sensor struct {
 	// device of a subvolume as stat gives it.
 	btrfsTypes bool
 	live       *liveMaps // the counts, while the programs are attached
-	// names takes the DNS packets, and hostErr is why the host network
-	// namespace is not known; both are set once the programs run.
-	names   *names.Tracker
-	hostErr error
+	// names takes the DNS packets, and namesOff is why no connection gets
+	// a name; both are set once the programs run.
+	names    *names.Tracker
+	namesOff error
 }
 
 // liveMaps are the maps of the object that Checks, Socket, KernelSockets
@@ -118,7 +118,7 @@ func (s *Sensor) Checks() []sensor.Check {
 	}
 	if s.names != nil {
 		gave, ign := s.names.Counts()
-		checks = append(checks, namesCheck(s.hostErr, s.names.Resolvers(), gave, ign))
+		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign))
 	}
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
@@ -190,6 +190,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 			"the sensor cannot run on this kernel: it lacks %s", strings.Join(missing, ", "))
 	}
 	marksErr := probeMarks(k)
+	namesErr := probeNames(k)
 	full, err := collectionSpec()
 	if errors.Is(err, fs.ErrNotExist) {
 		return s.failed(out.Errf(out.PlatformUnsupported, "install a release build of zoyya",
@@ -202,6 +203,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// does not load.
 	spec := full.Copy()
 	delete(spec.Programs, kernelUDPProgram)
+	for _, a := range dnsAttachments {
+		delete(spec.Programs, a.name)
+	}
 	if marksErr != nil {
 		withoutMarks(spec)
 	}
@@ -249,12 +253,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		return s.failed(fmt.Errorf("reading the ring: %w", err))
 	}
 	defer rd.Close()
-	dnsRd, err := ringbuf.NewReader(m.dnsEvents)
-	if err != nil {
-		return s.failed(fmt.Errorf("reading the DNS ring: %w", err))
-	}
-	defer dnsRd.Close()
-	dns := s.openNames(dnsRd)
+
 	tps, err := attachTracepoints(coll)
 	if err != nil {
 		return s.failed(err)
@@ -283,6 +282,20 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		return s.failed(err)
 	}
 	defer closeLinks(links)
+	// The DNS programs load and attach on their own: without them the
+	// sensor runs, and no connection gets a host name.
+	var dnsLinks []link.Link
+	if namesErr == nil {
+		dnsLinks, namesErr = openDNS(full, m, cache, cg)
+	}
+	defer closeLinks(dnsLinks)
+	var dnsRd *ringbuf.Reader
+	if namesErr == nil {
+		if dnsRd, namesErr = ringbuf.NewReader(m.dnsEvents); namesErr == nil {
+			defer dnsRd.Close()
+		}
+	}
+	dns := s.openNames(dnsRd, namesErr)
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
@@ -310,14 +323,21 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 
 // openNames makes the tracker of host names, reading DNS records from rd:
 // for the network namespace and the resolvers of the options, or for the
-// host's and the machine's configured ones. Without the host network
-// namespace the sensor runs on, and no connection gets a name.
-func (s *Sensor) openNames(rd ringReader) *dnsReader {
-	host, hostErr := s.netns, error(nil)
-	if host == 0 {
-		host, hostErr = hostNetns()
+// host's and the machine's configured ones. When off says why the DNS
+// programs do not run, or the host network namespace is not known, the
+// sensor runs on, no connection gets a name, and the reader is nil.
+func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
+	host := s.netns
+	if off == nil && host == 0 {
+		host, off = hostNetns()
 	}
 	t := names.NewTracker(host)
+	if off != nil {
+		s.mu.Lock()
+		s.names, s.namesOff = t, off
+		s.mu.Unlock()
+		return nil
+	}
 	d := &dnsReader{rd: rd, tracker: t}
 	if s.resolvers != nil {
 		t.SetResolvers(s.resolvers)
@@ -326,9 +346,44 @@ func (s *Sensor) openNames(rd ringReader) *dnsReader {
 	}
 	_ = d.drain(time.Now()) // reads the resolvers; the ring is empty yet
 	s.mu.Lock()
-	s.names, s.hostErr = t, hostErr
+	s.names = t
 	s.mu.Unlock()
 	return d
+}
+
+// openDNS loads the DNS programs of spec with the maps of the running
+// collection, and attaches them to cg as cgroup links. On an error nothing
+// of them stays attached. The programs can be closed once the links hold
+// them.
+func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.File) (links []link.Link, err error) {
+	var objs struct {
+		Out *ebpf.Program `ebpf:"zoyya_dns_out"`
+		In  *ebpf.Program `ebpf:"zoyya_dns_in"`
+	}
+	if err := spec.LoadAndAssign(&objs, &ebpf.CollectionOptions{Cache: cache, MapReplacements: map[string]*ebpf.Map{
+		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost}}); err != nil {
+		return nil, fmt.Errorf("the kernel refused the DNS programs: %w", err)
+	}
+	defer objs.Out.Close()
+	defer objs.In.Close()
+	defer func() {
+		if err != nil {
+			closeLinks(links)
+			links = nil
+		}
+	}()
+	for _, a := range dnsAttachments {
+		p := objs.Out
+		if a.name == "zoyya_dns_in" {
+			p = objs.In
+		}
+		l, aerr := link.AttachRawLink(link.RawLinkOptions{Target: int(cg.Fd()), Program: p, Attach: a.attach})
+		if aerr != nil {
+			return links, fmt.Errorf("attaching %s to %s: %w", a.name, cg.Name(), aerr)
+		}
+		links = append(links, l)
+	}
+	return links, nil
 }
 
 // openIterator loads the UDP socket iterator of spec with the maps of the
@@ -427,8 +482,10 @@ func (s *Sensor) read(rd *ringbuf.Reader, recs *records) error {
 				return nil
 			}
 			if errors.Is(err, os.ErrDeadlineExceeded) {
-				if err := recs.dns.drain(time.Now()); err != nil {
-					return s.failed(err)
+				if recs.dns != nil {
+					if err := recs.dns.drain(time.Now()); err != nil {
+						return s.failed(err)
+					}
 				}
 				continue
 			}

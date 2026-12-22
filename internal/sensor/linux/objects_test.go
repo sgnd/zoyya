@@ -55,6 +55,12 @@ func TestTheSensorAttachesEveryProgram(t *testing.T) {
 		}
 		attached[a.name] = true
 	}
+	for _, a := range dnsAttachments {
+		if p, ok := programs[a.name]; !ok || p.attach != a.attach || p.typ != a.typ {
+			t.Errorf("DNS program %s of type %v on %v", a.name, a.typ, a.attach)
+		}
+		attached[a.name] = true
+	}
 	for _, tp := range tracepoints {
 		if p, ok := programs[tp.name]; !ok || p.to != tp.tracepoint {
 			t.Errorf("process program %s on %s", tp.name, tp.tracepoint)
