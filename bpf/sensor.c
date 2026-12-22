@@ -477,7 +477,7 @@ int zoyya_fork(struct bpf_raw_tracepoint_args *ctx)
 		key.tgid = ev.tgid;
 		key.start = ev.start / TICK_NS;
 		// The child runs its parent's file: it gets a copy of its parent's
-		// entry, charged to the child's account. A parent without an entry
+		// entry, charged to the forking account. A parent without an entry
 		// has a child without one.
 		e = bpf_map_lookup_elem(&exec_map, &parent);
 		if (e) {

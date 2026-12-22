@@ -48,8 +48,11 @@ jobs:
         run: make ebpf
       - name: Object tests
         run: ZOYYA_REQUIRE_BPF_OBJECTS=1 go test -race -count=1 ./internal/sensor/...
+      # -v, so a skipped test shows. The runner's kernel has
+      # CONFIG_CHECKPOINT_RESTORE, so the test of the executable swap must
+      # run here, not skip.
       - name: Privileged tests
-        run: go test -race -count=1 -tags privileged -exec sudo ./internal/sensor/linux/
+        run: go test -v -race -count=1 -tags privileged -exec "sudo env ZOYYA_REQUIRE_CHECKPOINT_RESTORE=1" ./internal/sensor/linux/
       - name: The committed objects are this build
         run: |
           git status --porcelain -- internal/sensor/linux/objects
@@ -65,7 +68,8 @@ jobs:
   # The privileged sensor tests on each kernel series zoyya is tested on, in
   # a VM that vimto boots from a cilium/ci-kernels image (pinned by digest;
   # the tag is in the series name). The tests run as root inside the VM only,
-  # on the committed eBPF objects. The VM's setup is in .vimto.toml.
+  # on the committed eBPF objects, with -v so a skipped test shows. The VM's
+  # setup is in .vimto.toml.
   kernel-matrix:
     name: kernel ${{ matrix.series }}
     runs-on: ubuntu-24.04
@@ -101,4 +105,4 @@ jobs:
         env:
           KERNEL_IMAGE: ${{ matrix.image }}
           ZOYYA_REQUIRE_BPF_OBJECTS: "1"
-        run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -race -count=1 -tags privileged ./internal/sensor/linux/
+        run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -v -race -count=1 -tags privileged ./internal/sensor/linux/

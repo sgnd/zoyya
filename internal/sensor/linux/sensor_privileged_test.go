@@ -940,7 +940,7 @@ func TestAFullExecMapLeavesANewProcessWithoutARecord(t *testing.T) {
 		}
 	}
 	c := checkNamed(t, s, "exec records")
-	if c.Status != sensor.Fail || !strings.Contains(c.Message, "the exec map of 131072 processes was full") {
+	if c.Status != sensor.Fail || !strings.Contains(c.Message, "the exec map of 131072 processes, or its table of accounts, was full") {
 		t.Fatalf("doctor: %+v", c)
 	}
 }
@@ -1205,10 +1205,18 @@ func connectAfterASwap() error {
 		return err
 	}
 	res := clientResult{PID: os.Getpid()}
+	// /proc/sys/kernel/ns_last_pid exists only on a kernel built with
+	// CONFIG_CHECKPOINT_RESTORE, the option that brings PR_SET_MM_MAP. On
+	// such a kernel any error of the prctl below is a fault of the test.
+	if _, err := os.Stat("/proc/sys/kernel/ns_last_pid"); errors.Is(err, os.ErrNotExist) {
+		res.NoCheckpointRestore = true
+		return json.NewEncoder(os.Stdout).Encode(res)
+	} else if err != nil {
+		return err
+	}
 	var size uint32
 	if _, _, e := syscall.Syscall6(unix.SYS_PRCTL, unix.PR_SET_MM, unix.PR_SET_MM_MAP_SIZE, uintptr(unsafe.Pointer(&size)), 0, 0, 0); e != 0 {
-		res.NoCheckpointRestore = true // the kernel lacks CONFIG_CHECKPOINT_RESTORE
-		return json.NewEncoder(os.Stdout).Encode(res)
+		return fmt.Errorf("PR_SET_MM_MAP_SIZE on a kernel with CONFIG_CHECKPOINT_RESTORE: %w", e)
 	}
 	if uintptr(size) != unsafe.Sizeof(prctlMmMap{}) {
 		return fmt.Errorf("struct prctl_mm_map is %d bytes, want %d", size, unsafe.Sizeof(prctlMmMap{}))
@@ -1274,13 +1282,23 @@ func connectAfterASwap() error {
 // step of the proof would pass, and the exec record makes the child's
 // connect unknown. A grandchild it forks after the swap is caught the same
 // way.
+//
+// On a kernel without CONFIG_CHECKPOINT_RESTORE no process can swap its
+// executable, and the test skips and says so, unless
+// ZOYYA_REQUIRE_CHECKPOINT_RESTORE is 1: the CI job on the runner sets it,
+// so the swap is shown at least on the runner's kernel.
 func TestAnExecutableSwapIsCaught(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := startSensor(t, path)
 	_, bin := publicCopy(t)
 	res := runClient(t, cg, clientSpec{bin: bin, mode: "swap", unprivileged: true})
 	if res.NoCheckpointRestore {
-		t.Skip("this kernel has no CONFIG_CHECKPOINT_RESTORE: prctl(PR_SET_MM_MAP) does not exist, so no process can swap its executable")
+		const why = "this kernel has no CONFIG_CHECKPOINT_RESTORE (no /proc/sys/kernel/ns_last_pid): " +
+			"prctl(PR_SET_MM_MAP) does not exist, so no process can swap its executable"
+		if os.Getenv("ZOYYA_REQUIRE_CHECKPOINT_RESTORE") == "1" {
+			t.Fatal(why + ", and this run requires the test")
+		}
+		t.Skip(why)
 	}
 	if p := eventsOf(t, sink, res.PID, 1)[0].Program; p.Why != sensor.WhyProven || p.Path != bin {
 		t.Fatalf("before the swap: program %+v, want the proven %s", p, bin)

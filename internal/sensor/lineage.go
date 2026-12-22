@@ -30,6 +30,9 @@ type Lineage struct {
 	max     int
 	entries map[lineKey]*list.Element
 	order   list.List // of *lineEntry; the most recently used at the front
+	// epoch counts the losses of process records. An entry last written
+	// before the latest loss may hold a program its process no longer runs.
+	epoch uint64
 }
 
 // lineKey is a process key at the precision /proc gives: the start in
@@ -63,9 +66,16 @@ type lineEntry struct {
 	link    lineLink
 	program Program
 	comm    string
-	// inherited: program is the parent's, from the fork, and no exec of
-	// this process was recorded since.
-	inherited bool
+	epoch   uint64 // the lineage's epoch when program was written
+}
+
+// programNow is the program of e, or not known when a process record was
+// lost since it was written.
+func (l *Lineage) programNow(e *lineEntry) Program {
+	if e.epoch != l.epoch {
+		return Program{Why: WhyRecordLost}
+	}
+	return e.program
 }
 
 // NewLineage makes a lineage of at most max processes.
@@ -101,7 +111,7 @@ func (l *Lineage) Seed(p ProcessKey, prog Program, comm string, top bool) {
 	if l.get(keyOf(p)) != nil {
 		return
 	}
-	e := &lineEntry{key: keyOf(p), process: p, program: prog, comm: comm}
+	e := &lineEntry{key: keyOf(p), process: p, program: prog, comm: comm, epoch: l.epoch}
 	if top {
 		e.link = linkTop
 	}
@@ -120,9 +130,9 @@ func (l *Lineage) Fork(child, parent ProcessKey) {
 		ce = &lineEntry{key: keyOf(child)}
 		l.add(ce)
 	}
-	*ce = lineEntry{key: keyOf(child), process: child, parent: keyOf(parent), link: linkKnown, inherited: true}
+	*ce = lineEntry{key: keyOf(child), process: child, parent: keyOf(parent), link: linkKnown, epoch: l.epoch}
 	if pe := l.get(keyOf(parent)); pe != nil {
-		ce.program, ce.comm = pe.program, pe.comm
+		ce.program, ce.comm = l.programNow(pe), pe.comm
 	}
 }
 
@@ -134,21 +144,16 @@ func (l *Lineage) Exec(p ProcessKey, prog Program, comm string) {
 		e = &lineEntry{key: keyOf(p), process: p}
 		l.add(e)
 	}
-	e.program, e.comm, e.inherited = prog, comm, false
+	e.program, e.comm, e.epoch = prog, comm, l.epoch
 }
 
-// Forget is called when a process record was lost. A lost exec record
-// would leave its process with the program its parent ran at the fork, so
-// every program the lineage holds from a fork alone becomes not known. A
-// lost fork record needs nothing: the process has no entry, and its chain
-// is cut.
-func (l *Lineage) Forget() {
-	for _, el := range l.entries {
-		if e := el.Value.(*lineEntry); e.inherited {
-			e.program = Program{Why: WhyRecordLost}
-		}
-	}
-}
+// Forget is called when a process record was lost. Any process may have run
+// an exec whose record was the lost one, so every program the lineage holds
+// becomes not known, until a later exec record of that process proves it
+// again. A lost fork record needs nothing more: the process has no entry,
+// and its chain is cut. Forget takes constant time: it starts a new epoch,
+// and an entry of an older epoch reads as not known.
+func (l *Lineage) Forget() { l.epoch++ }
 
 // Parents are the processes above p, the nearest first, and whether they
 // are the whole chain: false when the chain meets a process that is not
@@ -168,7 +173,7 @@ func (l *Lineage) Parents(p ProcessKey) ([]Parent, bool) {
 		}
 		e = l.get(e.parent)
 		if e != nil {
-			ps = append(ps, Parent{Process: e.process, Program: e.program, Comm: e.comm})
+			ps = append(ps, Parent{Process: e.process, Program: l.programNow(e), Comm: e.comm})
 		}
 	}
 	return ps, false

@@ -12,8 +12,8 @@ import (
 const (
 	// connLostMap counts connect records: each is a connect with no log row.
 	connLostMap = "conn_lost"
-	// procLostMap counts exec and fork records: a parent whose record may
-	// be the lost one shows as not known.
+	// procLostMap counts exec and fork records: after a loss, every parent
+	// held then shows as not known until its next exec.
 	procLostMap = "proc_lost"
 )
 
@@ -29,7 +29,7 @@ func lostCheck(n uint64, err error) sensor.Check {
 // lostProcCheck is the doctor line of the exec and fork records lost.
 func lostProcCheck(n uint64, err error) sensor.Check {
 	return lostLine("lost process records", n, err,
-		fmt.Sprintf("%d exec or fork record(s) since zoyyad started were lost: the ring was full, and parents whose record may be among them show as not known", n),
+		fmt.Sprintf("%d exec or fork record(s) since zoyyad started were lost: the ring was full, and each parent held then shows as not known until its next exec", n),
 		"no exec or fork record was lost since zoyyad started")
 }
 

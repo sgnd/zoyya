@@ -46,18 +46,22 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 		return sensor.Exe{}, err
 	}
 	file, err := fileID(fd)
-	if onBtrfs(fd) {
-		h.btrfsSeen.Store(true)
+	var fs unix.Statfs_t
+	if serr := unix.Fstatfs(fd, &fs); serr != nil {
+		err = errors.Join(err, serr)
 	}
 	_ = unix.Close(fd)
 	if err != nil {
 		return sensor.Exe{}, err
 	}
+	if fs.Type == unix.BTRFS_SUPER_MAGIC {
+		h.btrfsSeen.Store(true)
+	}
 	st, err := h.Stat(pid)
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	return sensor.Exe{Link: link, File: file, StartTicks: st.StartTicks}, nil
+	return sensor.Exe{Link: link, File: file, StartTicks: st.StartTicks, FSMagic: int64(fs.Type)}, nil
 }
 
 // Stat reads /proc/<pid>/stat.

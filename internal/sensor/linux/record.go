@@ -157,8 +157,8 @@ type records struct {
 // records in, so a process's fork and exec come before its connects.
 //
 // Before a connect takes its parents, the count of lost process records is
-// read: when it grew, or cannot be read, the lineage forgets what a lost
-// exec record could make wrong. A program counts the loss in the same run
+// read: when it grew, or cannot be read, the lineage forgets every program
+// it holds, since any process may have run the exec whose record was lost. A program counts the loss in the same run
 // in which its record found no room, so a process whose exec record was
 // lost, and its children, connect only after the count grew.
 func (r *records) handle(raw []byte, now time.Time) error {

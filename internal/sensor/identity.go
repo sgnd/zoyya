@@ -42,6 +42,7 @@ type Exe struct {
 	Link       string // the text of /proc/<pid>/exe
 	File       FileID // the file that link opens
 	StartTicks uint64 // the start time, in clock ticks (/proc/<pid>/stat)
+	FSMagic    int64  // the type of the file's file system, as statfs gives it
 }
 
 // Host is what Identify needs from the system.

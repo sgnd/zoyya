@@ -170,23 +170,37 @@ func TestAForkReplacesAnEntryWithTheSameKey(t *testing.T) {
 	wantParents(t, l, child, []string{"/sbin/init", "/sbin/init"}, true)
 }
 
-// After a lost process record, every program the lineage holds from a
-// fork alone may be wrong (its exec record may be the lost one): it
-// becomes not known. Programs proven at an exec stay.
-func TestForgetClearsTheProgramsOfForksAlone(t *testing.T) {
+// After a lost process record, every program the lineage holds becomes
+// not known: any process may have run the exec whose record was lost. Here
+// P was proven as git at its exec, then ran another exec whose record was
+// lost, then forked Q: Q's parent P is not known, although P's last record
+// was an exec. A forked child of a process held before the loss gets the
+// same. A later exec record proves P again.
+func TestForgetMakesEveryProgramNotKnown(t *testing.T) {
 	l := NewLineage(16)
-	initp, git, x, curl := proc(1, 2), proc(100, 500), proc(101, 600), proc(102, 700)
+	initp, p, q, r := proc(1, 2), proc(100, 500), proc(101, 600), proc(102, 700)
 	l.Seed(initp, proven("/sbin/init"), "init", true)
-	l.Fork(git, initp)
-	l.Exec(git, proven("/usr/bin/git"), "git")
-	l.Fork(x, git) // x's exec record was lost: x shows as git
+	l.Fork(p, initp)
+	l.Exec(p, proven("/usr/bin/git"), "git")
+	// p's next exec record is lost.
 	l.Forget()
-	l.Fork(curl, x)
-	l.Exec(curl, proven("/usr/bin/curl"), "curl")
-	ps, known := l.Parents(curl)
-	if !known || len(ps) != 3 || ps[0].Program.Path != "" || ps[0].Program.Why != WhyRecordLost ||
-		ps[1].Program.Path != "/usr/bin/git" {
-		t.Fatalf("parents %+v known %v; want x not known, then git and init", ps, known)
+	l.Fork(q, p)
+	ps, known := l.Parents(q)
+	if !known || len(ps) != 2 || ps[0].Process != p || ps[0].Program.Path != "" || ps[0].Program.Why != WhyRecordLost ||
+		ps[1].Program.Why != WhyRecordLost {
+		t.Fatalf("parents %+v known %v; want p and init not known", ps, known)
+	}
+	l.Exec(p, proven("/usr/bin/ssh"), "ssh")
+	l.Fork(r, p)
+	ps, _ = l.Parents(r)
+	if len(ps) != 2 || ps[0].Program.Path != "/usr/bin/ssh" || ps[1].Program.Why != WhyRecordLost {
+		t.Fatalf("parents %+v; want p proven again by its exec, init still not known", ps)
+	}
+	// q was forked after the loss from p, which was not known then: q stays
+	// not known, also as a parent.
+	l.Fork(proc(103, 800), q)
+	if ps, _ := l.Parents(proc(103, 800)); ps[0].Program.Why != WhyRecordLost {
+		t.Fatalf("parents %+v; want q not known", ps)
 	}
 }
 

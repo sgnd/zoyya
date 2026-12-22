@@ -172,6 +172,34 @@ func TestSeedKeepsTheKernelsEntryAndCountsRefusals(t *testing.T) {
 	}
 }
 
+// A process whose executable is on btrfs or overlayfs gets no exec entry:
+// stat may name another device or inode there than the kernel records, and
+// its connects would read as an executable changed. It shows as "no exec
+// record" instead, and is still in the lineage.
+func TestSeedWritesNoEntryWhereStatMayDiffer(t *testing.T) {
+	onFS := func(path string, f sensor.FileID, ticks uint64, magic int64) *sensor.Exe {
+		e := exeAt(path, f, ticks)
+		e.FSMagic = magic
+		return e
+	}
+	p := fakeProcs{procs: map[uint32]fakeProc{
+		300: {sensor.Stat{Comm: "bash", PPID: 1, StartTicks: 500}, onFS("/usr/bin/bash", bashFile, 500, btrfsMagic)},
+		301: {sensor.Stat{Comm: "curl", PPID: 1, StartTicks: 510}, onFS("/usr/bin/curl", curlID, 510, overlayfsMagic)},
+		302: {sensor.Stat{Comm: "init", PPID: 0, StartTicks: 2}, onFS("/sbin/init", initFile, 2, 0xef53)}, // ext4
+	}}
+	table := &fakeTable{entries: map[execKey]execEntry{}}
+	l := sensor.NewLineage(16)
+	if missed, err := seed(p, table, l); err != nil || missed != 0 {
+		t.Fatalf("seed: %d missed, %v", missed, err)
+	}
+	if len(table.entries) != 1 || table.entries[execKey{Start: 2, Tgid: 302}] == (execEntry{}) {
+		t.Fatalf("entries %v; want only the process on ext4", table.entries)
+	}
+	if l.Len() != 3 {
+		t.Fatalf("%d processes in the lineage, want 3", l.Len())
+	}
+}
+
 // The sweep removes the entries of processes that are gone or whose PID
 // another process holds, keeps those it cannot read, and prunes the
 // accounts.
@@ -216,11 +244,11 @@ func TestExecCheck(t *testing.T) {
 	}{
 		{"none", 0, 0, 0, nil, sensor.OK, "every process zoyya saw start has an exec record"},
 		{"a full map", 3, 0, 0, nil, sensor.Fail,
-			"3 process(es) started without an exec record: the exec map of 131072 processes was full; their connections show as unknown"},
+			"3 process(es) started without an exec record: the exec map of 131072 processes, or its table of accounts, was full; their connections show as unknown"},
 		{"an account past its share", 0, 5, 1000, nil, sensor.Fail,
 			"5 process(es) started without an exec record: their account held its share of 32768 processes (last: account 1000); their connections show as unknown"},
 		{"both", 1, 2, 1001, nil, sensor.Fail,
-			"1 process(es) started without an exec record: the exec map of 131072 processes was full; " +
+			"1 process(es) started without an exec record: the exec map of 131072 processes, or its table of accounts, was full; " +
 				"2 process(es) started without an exec record: their account held its share of 32768 processes (last: account 1001); their connections show as unknown"},
 		{"unreadable", 0, 0, 0, errors.New("bad file descriptor"), sensor.Fail,
 			"the count of processes without an exec record cannot be read: bad file descriptor"},

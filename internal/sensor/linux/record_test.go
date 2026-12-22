@@ -254,10 +254,11 @@ func TestHandleRecordGivesEachConnectItsParents(t *testing.T) {
 	}
 }
 
-// When a process record was lost, the next connect finds the parent that
-// has its program from a fork alone not known: its exec record may be the
-// lost one. A count that cannot be read counts as a loss.
-func TestALostProcessRecordMakesInheritedParentsNotKnown(t *testing.T) {
+// When a process record was lost, the next connect finds every parent not
+// known: any of them may have run the exec whose record was lost. A count
+// that cannot be read counts as a loss; a count that did not grow changes
+// nothing.
+func TestALostProcessRecordMakesParentsNotKnown(t *testing.T) {
 	const s = 1_000_000_000
 	gitFile := sensor.FileID{Dev: 0x801, Ino: 40}
 	host := fakeProcs{
@@ -265,11 +266,13 @@ func TestALostProcessRecordMakesInheritedParentsNotKnown(t *testing.T) {
 		files: map[string]sensor.FileID{"/usr/bin/git": gitFile},
 	}
 	for _, tt := range []struct {
-		name string
-		lost func() (uint64, error)
+		name  string
+		lost  func() (uint64, error)
+		known bool
 	}{
-		{"the count grew", func() (uint64, error) { return 1, nil }},
-		{"the count cannot be read", func() (uint64, error) { return 0, errors.New("bad file descriptor") }},
+		{"the count grew", func() (uint64, error) { return 1, nil }, false},
+		{"the count cannot be read", func() (uint64, error) { return 0, errors.New("bad file descriptor") }, false},
+		{"the count did not grow", func() (uint64, error) { return 0, nil }, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l := sensor.NewLineage(16)
@@ -280,7 +283,7 @@ func TestALostProcessRecordMakesInheritedParentsNotKnown(t *testing.T) {
 			for _, raw := range [][]byte{
 				procBytes(t, procEvent{Kind: procFork, Tgid: 7, Start: 5 * s, ParentTgid: 1, ParentStart: 2 * sensor.TickNS}),
 				procBytes(t, procEvent{Kind: procExec, Tgid: 7, Start: 5 * s, ExeDev: 8<<20 | 1, ExeIno: 40}),
-				// 41 forked by git: its exec record is the one lost.
+				// 41 forked by git: in the first two cases its exec record is the one lost.
 				procBytes(t, procEvent{Kind: procFork, Tgid: 41, Start: 6 * s, ParentTgid: 7, ParentStart: 5 * s}),
 				procBytes(t, procEvent{Kind: procFork, Tgid: 42, Start: 12_340_000_000, ParentTgid: 41, ParentStart: 6 * s}),
 				rawEvent(2, 6, []byte{192, 0, 2, 1}, 443),
@@ -290,8 +293,14 @@ func TestALostProcessRecordMakesInheritedParentsNotKnown(t *testing.T) {
 				}
 			}
 			ps := sink[0].Parents
-			if len(ps) != 3 || ps[0].Program.Why != sensor.WhyRecordLost || ps[1].Program.Path != "/usr/bin/git" {
-				t.Fatalf("parents %+v; want 41 not known, then the proven git", ps)
+			want := []string{"/usr/bin/git", "/usr/bin/git", "/sbin/init"} // 41 runs git's program until its exec
+			if len(ps) != len(want) || !sink[0].ParentsKnown {
+				t.Fatalf("parents %+v known %v", ps, sink[0].ParentsKnown)
+			}
+			for i, p := range ps {
+				if tt.known && p.Program.Path != want[i] || !tt.known && p.Program.Why != sensor.WhyRecordLost {
+					t.Errorf("parent %d: %+v; want %s", i, p.Program, map[bool]string{true: want[i], false: "not known"}[tt.known])
+				}
 			}
 		})
 	}

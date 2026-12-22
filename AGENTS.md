@@ -6,7 +6,7 @@ Rules for AI coding agents working in this repository.
 
 - Go module `github.com/sgnd/zoyya`. Entry points `cmd/zoyya` (the command line) and `cmd/zoyyad` (the daemon).
 - `make gate` runs the gofmt check, `go vet`, `go test -race`, the build, and the notices and licence check. Run it before you say a change is ready.
-- `make ebpf` builds the eBPF objects from `bpf/` with the pinned clang. The objects are committed, so the gate needs no clang; CI builds them again and fails on any difference. The privileged sensor tests run in CI only: on the runner's kernel (`go test -tags privileged -exec sudo`), and on each kernel of the matrix in a VM that vimto boots (job `kernel-matrix`, setup in `.vimto.toml`).
+- `make ebpf` builds the eBPF objects from `bpf/` with the pinned clang. The objects are committed, so the gate needs no clang; CI builds them again and fails on any difference. The privileged sensor tests run in CI only, with `-v` so a skip shows: on the runner's kernel (`go test -tags privileged -exec sudo`), where the test of the executable swap must run, and on each kernel of the matrix in a VM that vimto boots (job `kernel-matrix`, setup in `.vimto.toml`).
 
 ## Layout
 

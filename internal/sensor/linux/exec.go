@@ -64,6 +64,15 @@ type execTable interface {
 	PruneAccounts() error
 }
 
+// The file systems where stat may give an executable another device or
+// inode than the kernel records: btrfs gives the subvolume's device, and an
+// overlayfs whose layers are on different file systems gives the layer's
+// device and inode.
+const (
+	btrfsMagic     = 0x9123683e
+	overlayfsMagic = 0x794c7630
+)
+
 // procs is /proc, as the seed and the sweep read it.
 type procs interface {
 	sensor.Host
@@ -81,8 +90,18 @@ type procs interface {
 // file before the programs were loaded passes for that file.
 //
 // Each process is read twice, its start before and after its executable, so
-// a process that ended or ran exec in between is left out. It returns how
-// many processes got no exec entry because the map refused it.
+// a process that ended or ran exec in between is left out. A process whose
+// executable is on btrfs or overlayfs gets no exec entry: the entry would
+// hold the device and inode stat gives, the connect program would compare
+// them with the kernel's, and on those file systems they may differ, which
+// would read as an executable changed. Such a process shows as "no exec
+// record" instead. A child that a process forks after the seed listed the
+// processes, and before the seed reached its parent, gets no entry either:
+// the fork program found none to copy. It shows as "no exec record" until
+// it runs exec.
+//
+// It returns how many processes got no exec entry because the map refused
+// it.
 func seed(p procs, t execTable, l *sensor.Lineage) (missed uint64, err error) {
 	pids, err := p.PIDs()
 	if err != nil {
@@ -99,8 +118,10 @@ func seed(p procs, t execTable, l *sensor.Lineage) (missed uint64, err error) {
 		}
 		k := sensor.Kernel{Process: sensor.ProcessKey{PID: pid, Start: st.StartTicks * sensor.TickNS},
 			ExeDev: sensor.KernelDev(exe.File.Dev), ExeIno: exe.File.Ino}
-		if err := t.Add(execKey{Start: st.StartTicks, Tgid: pid}, execEntry{ExeIno: k.ExeIno, ExeDev: k.ExeDev}); err != nil {
-			missed++
+		if exe.FSMagic != btrfsMagic && exe.FSMagic != overlayfsMagic {
+			if err := t.Add(execKey{Start: st.StartTicks, Tgid: pid}, execEntry{ExeIno: k.ExeIno, ExeDev: k.ExeDev}); err != nil {
+				missed++
+			}
 		}
 		l.Seed(k.Process, sensor.Identify(p, k), st.Comm, st.PPID == 0)
 	}
@@ -144,7 +165,7 @@ func execCheck(full, share uint64, uid uint32, err error) sensor.Check {
 	}
 	var msg, fix string
 	if full > 0 {
-		msg = fmt.Sprintf("%d process(es) started without an exec record: the exec map of %d processes was full", full, execMapSize)
+		msg = fmt.Sprintf("%d process(es) started without an exec record: the exec map of %d processes, or its table of accounts, was full", full, execMapSize)
 		fix = "find what runs so many processes; once they end, new processes get exec records again"
 	}
 	if share > 0 {

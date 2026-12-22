@@ -43,7 +43,7 @@ func TestLostProcCheck(t *testing.T) {
 	}
 	c := lostProcCheck(3, nil)
 	if c.Status != sensor.Fail || c.Fix == "" ||
-		c.Message != "3 exec or fork record(s) since zoyyad started were lost: the ring was full, and parents whose record may be among them show as not known" {
+		c.Message != "3 exec or fork record(s) since zoyyad started were lost: the ring was full, and each parent held then shows as not known until its next exec" {
 		t.Fatalf("%+v", c)
 	}
 	if c := lostProcCheck(0, errors.New("bad file descriptor")); c.Status != sensor.Fail ||
