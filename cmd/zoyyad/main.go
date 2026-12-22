@@ -113,7 +113,6 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// A failed message to systemd is no reason to stop: under Type=notify
 	// systemd says the start failed, and outside systemd there is none.
 	_ = notify.Ready()
-	defer func() { _ = notify.Stopping() }()
 	sctx, cancel := context.WithCancel(ctx)
 	pinged := make(chan struct{})
 	go func() {
@@ -133,6 +132,9 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	}()
 	sensed := runSensor(sctx, sen, obs)
 	err = srv.Serve(ctx, ln)
+	// Said before the teardown, so a slow one is not taken for a missed
+	// watchdog ping, which systemd would restart.
+	_ = notify.Stopping()
 	cancel()
 	<-pinged
 	<-watched

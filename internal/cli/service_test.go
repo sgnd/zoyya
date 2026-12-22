@@ -298,3 +298,22 @@ func decodeInto(s string, v any) error {
 	}
 	return json.Unmarshal(e.Data, v)
 }
+
+// At the bound of service read, the answer says only the newest lines are
+// shown.
+func TestServiceReadSaysWhenItHitTheBound(t *testing.T) {
+	m, sys := machine(t, true)
+	sys.lines = make([]string, service.MaxLines)
+	for i := range sys.lines {
+		sys.lines[i] = `{"__REALTIME_TIMESTAMP":"1766484000000000","MESSAGE":"line"}`
+	}
+	r := runService(t, m, nil, true, "service", "read", "-o", "text")
+	if r.code != 0 || !strings.Contains(r.stderr, "only the newest 10000 lines are shown") {
+		t.Fatalf("exit %d, %q", r.code, r.stderr)
+	}
+	sys.lines = sys.lines[:service.MaxLines-1]
+	r = runService(t, m, nil, true, "service", "read", "-o", "text")
+	if strings.Contains(r.stderr, "newest") {
+		t.Fatalf("a warning under the bound: %q", r.stderr)
+	}
+}

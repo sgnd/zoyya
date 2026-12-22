@@ -521,7 +521,9 @@ func TestZoyyadTellsSystemdReadyPingsAndStopping(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, sock, storeOptions(dir), nil, notify) }()
+	// A sensor whose stop takes a while: STOPPING=1 must come before it ends.
+	slow := &slowSensor{stopped: make(chan struct{})}
+	go func() { done <- run(ctx, sock, storeOptions(dir), slow, notify) }()
 
 	read := func() string {
 		_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -543,9 +545,6 @@ func TestZoyyadTellsSystemdReadyPingsAndStopping(t *testing.T) {
 		t.Fatalf("second message %q, want a watchdog ping", got)
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
 	for {
 		got := read()
 		if got == "STOPPING=1" {
@@ -555,4 +554,25 @@ func TestZoyyadTellsSystemdReadyPingsAndStopping(t *testing.T) {
 			t.Fatalf("message %q", got)
 		}
 	}
+	select {
+	case <-slow.stopped:
+		t.Fatal("STOPPING=1 came after the teardown")
+	default:
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
+
+// slowSensor takes half a second to stop, as a sensor with much to close
+// may, and says when it has stopped.
+type slowSensor struct{ stopped chan struct{} }
+
+func (s *slowSensor) Run(ctx context.Context, _ sensor.Sink) error {
+	<-ctx.Done()
+	time.Sleep(500 * time.Millisecond)
+	close(s.stopped)
+	return nil
+}
+
+func (s *slowSensor) Checks() []sensor.Check { return nil }
