@@ -447,9 +447,9 @@ func (s *Sensor) KernelSockets() (sensor.KernelSockets, error) {
 }
 
 // kernelUDP runs the iterator once and returns what it wrote, and whether
-// the unmarked hash was full.
+// the unmarked hash was full. The flag is read after the walk: a socket
+// that a hook saw during the walk and could not mark or list sets it.
 func (s *Sensor) kernelUDP() (raw []byte, full bool, err error) {
-	var isFull uint32
 	s.mu.Lock()
 	m := s.live
 	if m == nil {
@@ -460,25 +460,29 @@ func (s *Sensor) kernelUDP() (raw []byte, full bool, err error) {
 		s.mu.Unlock()
 		return nil, false, errNoIterator
 	}
-	// Under the lock: Run closes the link and the maps only after it took
-	// them away from here. The open run holds the program on its own.
+	// Under the lock: Run closes the link only after it took it away from
+	// here. The open run holds the program on its own.
 	rc, err := m.kernelUDP.Open()
-	if err == nil {
-		err = m.unmarkedFull.Lookup(uint32(0), &isFull)
-	}
 	s.mu.Unlock()
-	if rc != nil {
-		defer rc.Close()
-	}
 	if err != nil {
 		return nil, false, fmt.Errorf("running the UDP socket iterator: %w", err)
 	}
+	defer rc.Close()
 	raw, err = io.ReadAll(io.LimitReader(rc, kernelSocketsMax+1))
 	if err != nil {
 		return nil, false, fmt.Errorf("reading the UDP socket iterator: %w", err)
 	}
 	if len(raw) > kernelSocketsMax {
 		return nil, false, fmt.Errorf("the UDP socket iterator wrote more than %d bytes", kernelSocketsMax)
+	}
+	var isFull uint32
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live != m { // Run stopped meanwhile, and may have closed the map
+		return nil, false, errNotRunning
+	}
+	if err := m.unmarkedFull.Lookup(uint32(0), &isFull); err != nil {
+		return nil, false, fmt.Errorf("reading %s: %w", unmarkedFullName, err)
 	}
 	return raw, isFull != 0, nil
 }

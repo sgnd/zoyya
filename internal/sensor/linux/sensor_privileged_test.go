@@ -1784,7 +1784,8 @@ func (g gatedSink) Observe(ev sensor.Event) {
 // from its fork record, proven from the parent's exec, not forgotten (a
 // lost exec or fork record makes every parent "record lost"). The child's
 // own program is not asked for: it ended before the reader got its
-// records, so /proc has nothing left to prove it from.
+// records, so /proc has nothing left to prove it from. A skipped send
+// stamps the time of the last loss, as a lost record does.
 func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 	path, cg := testCgroup(t)
 	sink := gatedSink{gate: make(chan struct{}), out: make(chanSink, floodConnects)}
@@ -1795,7 +1796,17 @@ func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 			close(sink.gate)
 		}
 	})
+	if at, err := s.LastLoss(); err != nil || at != 0 {
+		t.Fatalf("a loss at %d before the flood: %v", at, err)
+	}
+	before := bootNow(t)
 	res := runClient(t, cg, clientSpec{mode: "sendflood"})
+	after := bootNow(t)
+	// No connect record is lost here (checked below), so the time is the
+	// last send left off the ring.
+	if at, err := s.LastLoss(); err != nil || at < before || at > after {
+		t.Fatalf("the last skipped send at %d, want between %d and %d (CLOCK_BOOTTIME): %v", at, before, after, err)
+	}
 	if c := checkNamed(t, s, "skipped send records"); c.Status != sensor.OK || c.Fix != "" ||
 		!strings.Contains(c.Message, "UDP send(s) since zoyyad started are not in the log") {
 		t.Fatalf("after %d sends into a ring nobody read: %+v; want sends skipped, shown, not a fault", res.Connects, c)
@@ -1886,7 +1897,9 @@ func loopFS(t *testing.T, feature, fstype string, mkfs ...string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = errors.Join(f.Truncate(256<<20), f.Close()) // sparse: tmpfs holds only what mkfs writes
+	// 512 MiB, sparse: tmpfs holds only what mkfs writes. mkfs.xfs refuses
+	// less than 300 MiB.
+	err = errors.Join(f.Truncate(512<<20), f.Close())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2019,6 +2032,7 @@ func TestAReplacedExecutableKeepsItsProvenPath(t *testing.T) {
 			return loopFS(t, "ext4", "ext4", "mkfs.ext4", "-q", "-F", "-I", "128")
 		}, false},
 		{"btrfs", "btrfs", func(t *testing.T) string { return loopFS(t, "btrfs", "btrfs", "mkfs.btrfs", "-q", "-f") }, true},
+		{"xfs", "xfs", func(t *testing.T) string { return loopFS(t, "xfs", "xfs", "mkfs.xfs", "-q", "-f") }, true},
 	} {
 		t.Run(fs.name, func(t *testing.T) {
 			bin := filepath.Join(fs.dir(t), "client")
@@ -2129,11 +2143,14 @@ func connectKernelSocket(fd int) error {
 	}
 	defer ln.Close()
 	res := clientResult{PID: os.Getpid(), TCP4: ln.Addr().(*net.TCPAddr).Port}
-	if res.Cookie, _, err = cookieOf(fd); err != nil {
-		return err
-	}
 	if err := unix.Connect(fd, &unix.SockaddrInet4{Port: res.TCP4, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
 		return fmt.Errorf("connect: %w", err)
+	}
+	// After the connect: SO_COOKIE makes the cookie when the socket has
+	// none, so read before, it would fill the record's cookie itself. Read
+	// after, it equals the record's only when sock_create made it.
+	if res.Cookie, _, err = cookieOf(fd); err != nil {
+		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(res)
 }
@@ -2201,19 +2218,20 @@ func rdsClient() error {
 }
 
 // rootCgroupEnv allows a test to attach the programs to the root cgroup.
-// Only the kernel matrix sets it: its VM is thrown away, while on the
-// runner a test never attaches there.
+// Only CI sets it, on the runner and in the VM of the kernel matrix: both
+// are thrown away after the job. A machine that is kept never sets it.
 const rootCgroupEnv = "ZOYYA_SENSOR_TEST_ROOT_CGROUP"
 
 // RDS connects its TCP socket from a kernel worker, for any program: the
 // record says a kernel thread ran the hook on the kernel's socket, to RDS's
 // port, and no program is proven. The worker is in the root cgroup, so the
-// programs must be attached there, which a test does only in the VM of the
-// kernel matrix.
+// programs must be attached there, which a test does only where CI allows
+// it (rootCgroupEnv). It is the one test that shows the kernel-thread flag
+// on a real hook.
 func TestAnRDSConnectIsAKernelThreads(t *testing.T) {
 	if os.Getenv(rootCgroupEnv) != "1" {
-		t.Skip("the RDS connect runs in a kernel worker of the root cgroup, and outside the VM of the kernel matrix " +
-			"the tests never attach there (" + rootCgroupEnv + ")")
+		t.Skip("the RDS connect runs in a kernel worker of the root cgroup, and only a machine CI throws away " +
+			"lets a test attach there (" + rootCgroupEnv + ")")
 	}
 	_, cg := testCgroup(t)
 	sink := startSensor(t, rootCgroup)

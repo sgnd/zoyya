@@ -102,7 +102,7 @@ func (h *procHost) Close() error { return h.root.Close() }
 
 // Exe reads the link of /proc/<pid>/exe, then the file it opens (O_PATH: no
 // read access to the file is needed) with its birth time where the file
-// system keeps one, then the start time.
+// system keeps one and statx gives it, then the start time.
 func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	dir := "/proc/" + strconv.FormatUint(uint64(pid), 10)
 	link, err := os.Readlink(dir + "/exe")
@@ -119,9 +119,12 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if serr := unix.Fstatfs(fd, &fs); serr != nil {
 		err = errors.Join(err, serr)
 	}
+	// The birth time is optional: a statx that fails (refused by a seccomp
+	// filter, say) leaves the file without one, and only the exception for
+	// replaced files is lost.
 	var stx unix.Statx_t
-	if serr := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stx); serr != nil {
-		err = errors.Join(err, serr)
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stx) != nil {
+		stx.Mask = 0
 	}
 	_ = unix.Close(fd)
 	if err != nil {
