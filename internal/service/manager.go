@@ -114,6 +114,17 @@ func (m Manager) Install(ctx context.Context, dryRun bool) (InstallResult, *out.
 		}
 	default:
 		res.Layout = Archive
+		// The folders it writes into first: when zoyya runs from one of them
+		// (a second install from the installed copy), the fault is there.
+		var te *targetError
+		if err := checkTargets(m.Root, []string{LocalCommand, LocalDaemon, LocalUnit}); errors.As(err, &te) {
+			return InstallResult{}, out.Errf(out.ServiceDenied,
+				"close "+te.folder+" to writes by other accounts (`sudo chmod go-w "+shellQuote(te.folder)+"`), "+
+					"or make it root's, then run `sudo zoyya service install` again",
+				"%v; nothing was installed", err)
+		} else if err != nil {
+			return InstallResult{}, installFailed(err)
+		}
 		cmd, daemon, err := []byte(nil), []byte(nil), error(fs.ErrNotExist)
 		if m.Self != "" {
 			cmd, daemon, err = readArchive(m.Self)
@@ -419,4 +430,13 @@ func Describe(l Layout) string {
 		return "from an archive, in " + filepath.Dir(LocalCommand) + " and " + filepath.Dir(LocalDaemon)
 	}
 	return "not installed"
+}
+
+// shellQuote quotes s for a POSIX shell, so a path in a hint cannot run
+// anything. Plain paths are left as they are.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.,:/@%+=") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

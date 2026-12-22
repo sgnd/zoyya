@@ -566,3 +566,33 @@ func TestUninstallNamesThePackageManagerThatOwnsTheUnit(t *testing.T) {
 		})
 	}
 }
+
+// root writes zoyya only into folders no other account could change, as
+// the GitHub runner's /usr/local/bin (mode 0777) could be. The refusal names
+// the folder and how to close it, also when zoyya runs from that folder.
+func TestInstallRefusesATargetFolderOthersCanWrite(t *testing.T) {
+	root, sys := t.TempDir(), &fakeSystem{}
+	bin := filepath.Join(root, filepath.Dir(LocalCommand))
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, self := range []string{unpacked(t, "daemon v1"), filepath.Join(bin, "zoyya")} {
+		_, oe := Manager{Root: root, Sys: sys, Self: self}.Install(context.Background(), false)
+		wantCode(t, oe, out.ServiceDenied)
+		if !strings.Contains(oe.Message, bin+", where the install puts zoyya, can be written by every account") ||
+			!strings.Contains(oe.Hint, "sudo chmod go-w "+shellQuote(bin)) || strings.Contains(oe.Hint, "unpack") {
+			t.Fatalf("from %s: %q, hint %q", self, oe.Message, oe.Hint)
+		}
+		for _, p := range []string{LocalCommand, LocalDaemon, LocalUnit} {
+			if there(root, p) {
+				t.Fatalf("%s was written", p)
+			}
+		}
+		if len(sys.changes()) != 0 {
+			t.Fatalf("ran %q", sys.changes())
+		}
+	}
+}

@@ -96,6 +96,14 @@ expect 0 uname -srm
 expect 0 cat /etc/os-release
 expect 0 findmnt /sys/fs/bpf
 expect 0 stat -fc %T /sys/fs/cgroup /
+# The GitHub runner's image ships /usr/local/bin with mode 0777; a machine
+# a person sets up has it 0755, root's. The rehearsal sets it so, and puts
+# the mode back at the end.
+localbin_mode=$(stat -c %a /usr/local/bin)
+# The folders an install from an archive writes into, and those above them.
+printf '$ %s\n' "stat of the install's folders"
+stat -c '%a %U %n' / /usr /usr/local /usr/local/bin /usr/local/libexec /etc /etc/systemd /etc/systemd/system 2>&1
+expect 0 chmod 0755 /usr/local/bin
 
 say "Edge: the package of another architecture is refused, and nothing is installed"
 case $kind in
@@ -132,6 +140,19 @@ has "zoyyad does not answer"
 expect 0 "$z" service install --dry-run -o text
 has "would"
 if active; then fail "a dry run started zoyyad"; else ok "the dry run started nothing"; fi
+
+if [ "$kind" = archive ]; then
+	say "Edge: an install into a /usr/local/bin other accounts can write is refused, and nothing is installed"
+	chmod 0777 /usr/local/bin
+	expect 5 "$z" service install
+	has SERVICE_DENIED
+	has "/usr/local/bin, where the install puts zoyya, can be written by every account"
+	for p in /usr/local/bin/zoyya /usr/local/libexec/zoyya /etc/systemd/system/zoyyad.service; do
+		if [ -e "$p" ]; then fail "the refused install wrote $p"; else ok "the refused install wrote no $p"; fi
+	done
+	if active; then fail "the refused install started zoyyad"; else ok "the refused install started nothing"; fi
+	chmod 0755 /usr/local/bin
+fi
 
 say "Edge: service install without admin rights"
 expect 6 as_user "$z" service install
@@ -328,6 +349,8 @@ archive)
 esac
 
 say "The machine is left as it was found"
+expect 0 chmod "$localbin_mode" /usr/local/bin
+if [ "$(stat -c %a /usr/local/bin)" = "$localbin_mode" ]; then ok "/usr/local/bin has its mode $localbin_mode again"; else fail "/usr/local/bin is not back to $localbin_mode"; fi
 for p in /usr/bin/zoyya /usr/libexec/zoyya /usr/lib/systemd/system/zoyyad.service /etc/systemd/system/zoyyad.service \
 	/etc/systemd/system/multi-user.target.wants/zoyyad.service /usr/local/bin/zoyya /usr/local/libexec/zoyya \
 	/etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya; do

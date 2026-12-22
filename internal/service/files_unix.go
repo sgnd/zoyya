@@ -16,6 +16,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// targetError is a folder the install would write into, or one above it,
+// that another account could change.
+type targetError struct{ folder, why string }
+
+func (e *targetError) Error() string {
+	return e.folder + ", where the install puts zoyya, " + e.why
+}
+
 // maxProgram bounds the bytes read of one program of an archive.
 const maxProgram = 512 << 20
 
@@ -138,4 +146,38 @@ func readAt(df *os.File, dir, name string, owner uint32) ([]byte, error) {
 		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxProgram)
 	}
 	return b, nil
+}
+
+// checkTargets holds the folders an install from an archive writes into,
+// and every folder above them, to the rule of internal/trust, with the
+// account that runs the install (root) as the only one besides root: no
+// other account may rename what is in them, or it could put its own zoyya
+// where root runs it. A folder not made yet is judged by the nearest one
+// above it that is there. root is put in front of every path, as in
+// Manager.
+func checkTargets(root string, targets []string) error {
+	account := uint32(os.Geteuid())
+	for _, t := range targets {
+		for p := filepath.Join(root, filepath.Dir(t)); ; p = filepath.Dir(p) {
+			fi, err := os.Lstat(p)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+			case err != nil:
+				return err
+			default:
+				st, ok := fi.Sys().(*syscall.Stat_t)
+				if !ok {
+					return &targetError{folder: p, why: "has no owner the system reports"}
+				}
+				f := trust.Folder{Mode: fi.Mode(), Owner: st.Uid, Group: st.Gid}
+				if why := trust.Above(f, account, trust.SystemGroups(runtime.GOOS)); why != "" {
+					return &targetError{folder: p, why: why}
+				}
+			}
+			if filepath.Dir(p) == p {
+				break
+			}
+		}
+	}
+	return nil
 }
