@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/features"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/sys/unix"
@@ -22,6 +24,7 @@ type procHost struct {
 	root      *os.File
 	btrfsSeen atomic.Bool // an executable it opened was on btrfs
 	hashes    *hashes
+	proofs    *sensor.Proofs
 }
 
 func openProcHost() (*procHost, error) {
@@ -29,11 +32,15 @@ func openProcHost() (*procHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening /proc/1/root: %w", err)
 	}
-	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root"), hashes: newHashes(openExe)}, nil
+	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root"), hashes: newHashes(openExe),
+		proofs: sensor.NewProofs(sensor.ProofFiles)}, nil
 }
 
 // Hash is the hash of exe from the cache, or "" while a worker hashes it.
 func (h *procHost) Hash(pid uint32, exe sensor.Exe) string { return h.hashes.of(pid, exe) }
+
+// Proofs is the cache of the paths proven files were proven at.
+func (h *procHost) Proofs() *sensor.Proofs { return h.proofs }
 
 // exeFile is the executable of a process, held by an O_PATH descriptor: no
 // open of the file itself happens until the first Read, which opens that
@@ -94,7 +101,8 @@ func stampOf(st *unix.Stat_t) sensor.Stamp {
 func (h *procHost) Close() error { return h.root.Close() }
 
 // Exe reads the link of /proc/<pid>/exe, then the file it opens (O_PATH: no
-// read access to the file is needed), then the start time.
+// read access to the file is needed) with its birth time where the file
+// system keeps one and statx gives it, then the start time.
 func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	dir := "/proc/" + strconv.FormatUint(uint64(pid), 10)
 	link, err := os.Readlink(dir + "/exe")
@@ -111,6 +119,13 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if serr := unix.Fstatfs(fd, &fs); serr != nil {
 		err = errors.Join(err, serr)
 	}
+	// The birth time is optional: a statx that fails (refused by a seccomp
+	// filter, say) leaves the file without one, and only the exception for
+	// replaced files is lost.
+	var stx unix.Statx_t
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stx) != nil {
+		stx.Mask = 0
+	}
 	_ = unix.Close(fd)
 	if err != nil {
 		return sensor.Exe{}, err
@@ -122,8 +137,12 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	return sensor.Exe{Link: link, File: sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, Stamp: stampOf(&st),
-		StartTicks: stat.StartTicks, FSMagic: int64(fs.Type)}, nil
+	exe := sensor.Exe{Link: link, File: sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, Stamp: stampOf(&st),
+		StartTicks: stat.StartTicks, FSMagic: int64(fs.Type)}
+	if stx.Mask&unix.STATX_BTIME != 0 {
+		exe.Birth, exe.HasBirth = stx.Btime.Sec*1_000_000_000+int64(stx.Btime.Nsec), true
+	}
+	return exe, nil
 }
 
 // Stat reads /proc/<pid>/stat.
@@ -251,6 +270,30 @@ func perCPUSum(m *ebpf.Map, slot uint32) (uint64, error) {
 		n += c
 	}
 	return n, nil
+}
+
+// perCPUMax is the largest of the per-CPU values in slot of m.
+func perCPUMax(m *ebpf.Map, slot uint32) (uint64, error) {
+	var perCPU []uint64
+	if err := m.Lookup(slot, &perCPU); err != nil {
+		return 0, err
+	}
+	return slices.Max(append(perCPU, 0)), nil
+}
+
+// btrfsTypes tells whether the programs found btrfs's types when they were
+// loaded with cache: in the kernel's BTF, or in the BTF of the btrfs module
+// among the modules the load saw.
+func btrfsTypes(cache *btf.Cache) bool {
+	var bi *btf.Struct
+	if k, err := cache.Kernel(); err == nil && k.TypeByName("btrfs_inode", &bi) == nil {
+		return true
+	}
+	if mods, err := cache.Modules(); err != nil || !slices.Contains(mods, "btrfs") {
+		return false
+	}
+	m, err := cache.Module("btrfs")
+	return err == nil && m.TypeByName("btrfs_inode", &bi) == nil
 }
 
 // cgroup2Magic is the file system magic of a cgroup v2 tree.

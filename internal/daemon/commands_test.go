@@ -936,12 +936,12 @@ func TestDoctorShowsASensorPartThatComesLaterAsNotInstalled(t *testing.T) {
 	cfg := f.config(nil)
 	cfg.Sensor = &sensor.Fake{Found: []sensor.Check{
 		{Name: "programs", Status: sensor.OK, Message: "attached"},
-		{Name: "btrfs", Status: sensor.NotInstalled, Message: "the root file system is btrfs"},
+		{Name: "hold", Status: sensor.NotInstalled, Message: "connections are not held yet"},
 	}}
 	h := start(t, cfg, nil)
 	d := decodeData[api.DoctorData](t, h.mustCall(request("doctor", false)))
-	c := checkOf(t, d, "sensor: btrfs")
-	if c.Status != api.CheckNotInstalled || c.Message != "the root file system is btrfs" || c.Fix != "" {
+	c := checkOf(t, d, "sensor: hold")
+	if c.Status != api.CheckNotInstalled || c.Message != "connections are not held yet" || c.Fix != "" {
 		t.Errorf("%+v", c)
 	}
 	if !d.Healthy {

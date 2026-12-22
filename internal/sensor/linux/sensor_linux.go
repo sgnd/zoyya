@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/sgnd/zoyya/internal/out"
@@ -42,17 +44,24 @@ type Sensor struct {
 	checks []sensor.Check
 	host   *procHost // set once the host is open: then the btrfs line is known
 	rootFS bool      // the root file system is btrfs
-	live   *liveMaps // the counts, while the programs are attached
+	// btrfsTypes: the programs found btrfs's types, so they record the
+	// device of a subvolume as stat gives it.
+	btrfsTypes bool
+	live       *liveMaps // the counts, while the programs are attached
 }
 
-// liveMaps are the maps of the object that Checks and Socket read.
+// liveMaps are the maps of the object that Checks, Socket, KernelSockets
+// and LastLoss read.
 type liveMaps struct {
 	connLost, procLost *ebpf.Map
+	connLostTime       *ebpf.Map
 	sendSkipped        *ebpf.Map
 	execMisses         *ebpf.Map
 	execShareUID       *ebpf.Map
 	sockMap, execMap   *ebpf.Map
-	seedMissed         uint64 // processes the seed could not write to the exec map
+	unmarkedFull       *ebpf.Map
+	kernelUDP          *link.Iter // nil where the iterator is not loaded
+	seedMissed         uint64     // processes the seed could not write to the exec map
 }
 
 // execCheck reads the counts of processes without an exec record.
@@ -74,9 +83,11 @@ func New(o Options) *Sensor {
 }
 
 // Checks returns what the sensor found so far: the probes, whether the
-// programs are attached, how many records were lost or, for sends, left
-// off a ring over half full, how many processes
-// have no exec record while they are, and whether programs are on btrfs.
+// programs are attached, whether they can tell the kernel's own sockets,
+// how many records were lost or, for sends, left off a ring over half
+// full, how many processes have no exec record while they are, whether
+// programs on btrfs are proven, and how often a program replaced while it
+// ran stayed unknown.
 func (s *Sensor) Checks() []sensor.Check {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,7 +99,8 @@ func (s *Sensor) Checks() []sensor.Check {
 			sendSkippedCheck(perCPUSum(m.sendSkipped, 0)), m.execCheck())
 	}
 	if s.host != nil {
-		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load()))
+		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
+			replacedCheck(s.host.proofs.Counts()))
 	}
 	return checks
 }
@@ -110,18 +122,23 @@ func (s *Sensor) failed(err error) error {
 type objectMaps struct {
 	events, cgroup           *ebpf.Map
 	connLost, procLost       *ebpf.Map
+	connLostTime             *ebpf.Map
 	sendSkipped              *ebpf.Map
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
 	sockMap                  *ebpf.Map
+	kernelMarks, unmarked    *ebpf.Map
+	unmarkedFull             *ebpf.Map
 }
 
 func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 	m := objectMaps{}
 	for name, dst := range map[string]**ebpf.Map{
 		"events": &m.events, "sensor_cgroup": &m.cgroup, connLostMap: &m.connLost, procLostMap: &m.procLost,
-		execMapName: &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
+		connLostTimeMap: &m.connLostTime,
+		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
+		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -135,18 +152,21 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 // runs already, attaches the programs of the cgroup tree, and gives each
 // connect and send to sink, with its program, the program's hash when it is
 // known, and its parents, until ctx ends. A missing feature or an object the
-// kernel refuses is PLATFORM_UNSUPPORTED, and nothing is attached. The
-// programs are not pinned: they end with this process. The programs of the
-// cgroup tree allow everything, so their end changes nothing on the
-// network.
+// kernel refuses is PLATFORM_UNSUPPORTED, and nothing is attached. Without
+// the marks of the kernel's sockets, or the UDP socket iterator, the sensor
+// runs and doctor says what is lost. The programs are not pinned: they end
+// with this process. The programs of the cgroup tree allow everything, so
+// their end changes nothing on the network.
 func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
-	checks, missing := probe(runningKernel{}, s.cgroup)
+	k := runningKernel{}
+	checks, missing := probe(k, s.cgroup)
 	s.addChecks(checks...)
 	if len(missing) > 0 {
 		return out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
 			"the sensor cannot run on this kernel: it lacks %s", strings.Join(missing, ", "))
 	}
-	spec, err := collectionSpec()
+	marksErr := probeMarks(k)
+	full, err := collectionSpec()
 	if errors.Is(err, fs.ErrNotExist) {
 		return s.failed(out.Errf(out.PlatformUnsupported, "install a release build of zoyya",
 			"this build of zoyyad has no eBPF objects"))
@@ -154,7 +174,15 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err != nil {
 		return s.failed(err)
 	}
-	coll, err := ebpf.NewCollection(spec)
+	// The iterator loads on its own, after the rest: the rest runs where it
+	// does not load.
+	spec := full.Copy()
+	delete(spec.Programs, kernelUDPProgram)
+	if marksErr != nil {
+		withoutMarks(spec)
+	}
+	cache := btf.NewCache() // the same types for both loads and for the btrfs line
+	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{Cache: cache})
 	if err != nil {
 		return s.failed(out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
 			"the kernel refused the sensor's programs: %v", err))
@@ -164,13 +192,25 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err != nil {
 		return s.failed(err)
 	}
+	var (
+		kernelUDP *link.Iter
+		iterErr   error
+	)
+	if marksErr == nil { // without marks no socket may count as the kernel's own
+		kernelUDP, iterErr = openIterator(full, m, cache)
+	}
+	if kernelUDP != nil {
+		defer kernelUDP.Close()
+	}
+	s.addChecks(kernelSocketsCheck(marksErr, iterErr))
 	host, err := openProcHost()
 	if err != nil {
 		return s.failed(err)
 	}
 	defer host.Close()
+	types := btrfsTypes(cache)
 	s.mu.Lock()
-	s.host, s.rootFS = host, host.rootOnBtrfs()
+	s.host, s.rootFS, s.btrfsTypes = host, host.rootOnBtrfs(), types
 	s.mu.Unlock()
 	cg, err := os.Open(s.cgroup)
 	if err != nil {
@@ -200,7 +240,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}()
 	table := bpfExecMap{entries: m.execMap, accounts: m.execUIDs}
 	lineage := sensor.NewLineage(sensor.LineageSize)
-	missed, err := seed(host, table, lineage)
+	missed, err := seed(host, table, lineage, types)
 	if err != nil {
 		return s.failed(err)
 	}
@@ -214,8 +254,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}
 	defer closeLinks(links)
 	s.mu.Lock()
-	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, sendSkipped: m.sendSkipped, execMisses: m.execMisses,
-		execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap, seedMissed: missed}
+	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
+		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
+		unmarkedFull: m.unmarkedFull, kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -234,6 +275,22 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	defer stop()
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) }}
 	return s.read(rd, recs)
+}
+
+// openIterator loads the UDP socket iterator of spec with the maps of the
+// running collection, and attaches it. The program can be closed once the
+// link holds it.
+func openIterator(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache) (*link.Iter, error) {
+	var objs struct {
+		Prog *ebpf.Program `ebpf:"zoyya_kernel_udp"`
+	}
+	err := spec.LoadAndAssign(&objs, &ebpf.CollectionOptions{Cache: cache,
+		MapReplacements: map[string]*ebpf.Map{kernelMarksName: m.kernelMarks, unmarkedName: m.unmarked}})
+	if err != nil {
+		return nil, err
+	}
+	defer objs.Prog.Close()
+	return link.AttachIter(link.IterOptions{Program: objs.Prog})
 }
 
 // sweepUntil sweeps the exec map every interval until ctx ends.
@@ -366,4 +423,79 @@ func (s *Sensor) Socket(cookie uint64) (sensor.Socket, bool, error) {
 	}
 	sock, err := socketOf(host, cookie, e, exec)
 	return sock, err == nil, err
+}
+
+// errNoIterator: the kernel's UDP socket iterator is not loaded; doctor's
+// line of the kernel sockets says why.
+var errNoIterator = errors.New("the kernel's UDP socket iterator is not loaded")
+
+// kernelSocketsMax bounds the output of one run of the iterator: 16 bytes
+// a socket, so a million sockets.
+const kernelSocketsMax = 16 << 20
+
+// KernelSockets runs the UDP socket iterator over the network namespace of
+// the calling thread (the kernel takes the namespace of the process that
+// opens the iterator), and returns the UDP sockets of the kernel no hook
+// saw. A caller that wants another namespace runs it on a locked thread
+// that joined that namespace.
+func (s *Sensor) KernelSockets() (sensor.KernelSockets, error) {
+	raw, full, err := s.kernelUDP()
+	if err != nil {
+		return sensor.KernelSockets{}, err
+	}
+	return kernelSockets(raw, full)
+}
+
+// kernelUDP runs the iterator once and returns what it wrote, and whether
+// the unmarked hash was full. The flag is read after the walk: a socket
+// that a hook saw during the walk and could not mark or list sets it.
+func (s *Sensor) kernelUDP() (raw []byte, full bool, err error) {
+	s.mu.Lock()
+	m := s.live
+	if m == nil {
+		s.mu.Unlock()
+		return nil, false, errNotRunning
+	}
+	if m.kernelUDP == nil {
+		s.mu.Unlock()
+		return nil, false, errNoIterator
+	}
+	// Under the lock: Run closes the link only after it took it away from
+	// here. The open run holds the program on its own.
+	rc, err := m.kernelUDP.Open()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, false, fmt.Errorf("running the UDP socket iterator: %w", err)
+	}
+	defer rc.Close()
+	raw, err = io.ReadAll(io.LimitReader(rc, kernelSocketsMax+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the UDP socket iterator: %w", err)
+	}
+	if len(raw) > kernelSocketsMax {
+		return nil, false, fmt.Errorf("the UDP socket iterator wrote more than %d bytes", kernelSocketsMax)
+	}
+	var isFull uint32
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live != m { // Run stopped meanwhile, and may have closed the map
+		return nil, false, errNotRunning
+	}
+	if err := m.unmarkedFull.Lookup(uint32(0), &isFull); err != nil {
+		return nil, false, fmt.Errorf("reading %s: %w", unmarkedFullName, err)
+	}
+	return raw, isFull != 0, nil
+}
+
+// LastLoss is when a connect or send record was last lost, or a send left
+// off a ring over half full: in ns since boot, the clock of CLOCK_BOOTTIME
+// and of the records' times; 0 when none was since the programs were
+// loaded.
+func (s *Sensor) LastLoss() (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil {
+		return 0, errNotRunning
+	}
+	return perCPUMax(s.live.connLostTime, 0)
 }

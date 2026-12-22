@@ -43,6 +43,31 @@ type Event struct {
 	// kernel runs no hook for it, and the socket's last connect names who
 	// connected it (Socket).
 	Send bool
+	// KernelSocket: the kernel made the socket for itself. MPTCP subflows,
+	// SMC's TCP socket and tunnels are such sockets, often on behalf of a
+	// program, so the flag alone names no program.
+	KernelSocket bool
+	// KernelThread: a kernel thread ran the hook. The process fields are
+	// that thread's, and no program of an account stands behind them here.
+	KernelThread bool
+	// MPTCP: the socket is an MPTCP subflow. MPTCPCookie is the cookie of
+	// the MPTCP socket the program opened, whose owner the subflow acts for;
+	// 0 when the kernel gave none.
+	MPTCP       bool
+	MPTCPCookie uint64
+}
+
+// KernelSockets is what one run of the kernel's UDP socket iterator found
+// in one network namespace: the UDP sockets the kernel made for itself and
+// no hook saw, such as a WireGuard or VXLAN tunnel that sends below every
+// hook. Left out are the sockets a hook saw (marked, or listed as not
+// marked) and rxrpc's, which it makes at bind, before any send.
+type KernelSockets struct {
+	Cookies []uint64
+	// Full: a hook could not mark a socket it saw and found no room to
+	// list it, so a socket in Cookies may be one a hook saw. No cookie may
+	// then count as the kernel's own.
+	Full bool
 }
 
 // Socket is what the kernel holds of one TCP or UDP socket, from its

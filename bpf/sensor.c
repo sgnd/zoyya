@@ -16,10 +16,16 @@
 // do the same for each send with an address on a UDP socket that is not
 // connected. The socket programs keep the sock map: for each TCP and UDP
 // socket, from its creation to its release, its network namespace and the
-// last connect on it, which the connect programs write. They never deny:
-// every program has one exit, and the exit of a connect, send or socket
-// program returns 1 (allow). A process program's exit returns 0, the value
-// the kernel ignores there.
+// last connect on it, which the connect programs write. The connect and
+// send programs also say whether the socket is the kernel's, whether a
+// kernel thread runs the hook, and for an MPTCP subflow the cookie of its
+// MPTCP socket; each kernel socket they see is marked in socket-local
+// storage. The iterator lists the kernel's UDP sockets of a network
+// namespace with those facts, so the daemon can tell a tunnel that sends
+// below every hook. They never deny: every program has one exit, and the
+// exit of a connect, send or socket program returns 1 (allow). A process
+// program's and the iterator's exit return 0, the value the kernel ignores
+// there.
 //
 // Written from the kernel's documented interfaces (the BPF helpers, the
 // cgroup sock_addr context, the raw tracepoint context, BTF and CO-RE). No
@@ -35,9 +41,12 @@ typedef unsigned long long __u64;
 #define SEC(name) __attribute__((section(name), used))
 #define __always_inline inline __attribute__((always_inline))
 
+struct bpf_sock;
+
 // The context of a cgroup sock_addr program (struct bpf_sock_addr of the
 // kernel's BPF interface), up to the last field read here. Addresses and
-// the port are in network byte order.
+// the port are in network byte order. sk is the socket, a pointer of 64
+// bits.
 struct bpf_sock_addr {
 	__u32 user_family;
 	__u32 user_ip4;
@@ -46,6 +55,12 @@ struct bpf_sock_addr {
 	__u32 family;
 	__u32 type;
 	__u32 protocol;
+	__u32 msg_src_ip4;
+	__u32 msg_src_ip6[4];
+	union {
+		struct bpf_sock *sk;
+		__u64 sk_bits;
+	} __attribute__((aligned(8)));
 };
 
 // The context of a cgroup sock program (struct bpf_sock of the kernel's
@@ -70,12 +85,27 @@ struct bpf_raw_tracepoint_args {
 // Kernel types read with CO-RE: only the fields used.
 struct super_block {
 	__u32 s_dev;
+	unsigned long s_magic;
 } __attribute__((preserve_access_index));
 
 struct inode {
 	unsigned long i_ino;
 	struct super_block *i_sb;
 } __attribute__((preserve_access_index));
+
+// btrfs's types, in the kernel's BTF or in the btrfs module's. On btrfs a
+// file's device is its subvolume's (root->anon_dev), as stat gives it, and
+// the inode is the vfs_inode inside struct btrfs_inode.
+struct btrfs_root {
+	__u32 anon_dev;
+} __attribute__((preserve_access_index));
+
+struct btrfs_inode {
+	struct btrfs_root *root;
+	struct inode vfs_inode;
+} __attribute__((preserve_access_index));
+
+#define BTRFS_SUPER_MAGIC 0x9123683EUL
 
 struct file {
 	struct inode *f_inode;
@@ -106,6 +136,59 @@ struct task_struct {
 // PF_KTHREAD in task_struct.flags: the task is a kernel thread.
 #define PF_KTHREAD 0x00200000
 
+typedef struct {
+	long long counter;
+} atomic64_t;
+
+// The socket types read with CO-RE. sk_kern_sock is a bit field: the
+// kernel made the socket for itself (sock_create_kern). An MPTCP subflow
+// is a TCP socket with is_mptcp set, whose ULP data is its subflow context,
+// and the context's conn is the MPTCP socket a program opened.
+struct sock_common {
+	atomic64_t skc_cookie;
+} __attribute__((preserve_access_index));
+
+struct sock {
+	struct sock_common __sk_common;
+	__u8 sk_kern_sock : 1;
+} __attribute__((preserve_access_index));
+
+struct inet_sock {
+	struct sock sk;
+} __attribute__((preserve_access_index));
+
+struct inet_connection_sock {
+	struct inet_sock icsk_inet;
+	void *icsk_ulp_data;
+} __attribute__((preserve_access_index));
+
+struct tcp_sock {
+	struct inet_connection_sock inet_conn;
+	__u8 is_mptcp;
+} __attribute__((preserve_access_index));
+
+struct mptcp_subflow_context {
+	struct sock *conn;
+} __attribute__((preserve_access_index));
+
+struct udp_sock {
+	struct inet_sock inet;
+	__u8 encap_type;
+} __attribute__((preserve_access_index));
+
+// The context of the UDP socket iterator: its meta data, with the output,
+// and one socket, NULL on the last call.
+struct seq_file;
+
+struct bpf_iter_meta {
+	struct seq_file *seq;
+};
+
+struct bpf_iter__udp {
+	struct bpf_iter_meta *meta;
+	struct udp_sock *udp_sk;
+};
+
 // The helpers used, by their number in the kernel's list.
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)2;
@@ -122,6 +205,8 @@ static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
 static __u64 (*bpf_ktime_get_boot_ns)(void) = (void *)125;
 static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 flags) = (void *)130;
 static __u64 (*bpf_ringbuf_query)(void *ringbuf, __u64 flags) = (void *)134;
+static void *(*bpf_sk_storage_get)(void *map, void *sk, void *value, __u64 flags) = (void *)107;
+static long (*bpf_seq_write)(struct seq_file *m, const void *data, __u32 len) = (void *)127;
 
 // read copies a kernel field, found by CO-RE, and returns 0 when it could.
 // On a fault (a NULL pointer on the way, for a task without memory) the
@@ -129,12 +214,46 @@ static __u64 (*bpf_ringbuf_query)(void *ringbuf, __u64 flags) = (void *)134;
 #define read(dst, src) \
 	bpf_probe_read_kernel(&(dst), sizeof(dst), __builtin_preserve_access_index(&(src)))
 
+// The kinds of CO-RE facts about a field or a type (clang's
+// __builtin_preserve_field_info and __builtin_preserve_type_info).
+#define FIELD_BYTE_OFFSET 0
+#define FIELD_BYTE_SIZE 1
+#define FIELD_EXISTS 2
+#define FIELD_LSHIFT_U64 4
+#define FIELD_RSHIFT_U64 5
+#define TYPE_EXISTS 0
+
+// field_offset is where field lies in type, in the running kernel.
+#define field_offset(type, field) __builtin_preserve_field_info(((type *)0)->field, FIELD_BYTE_OFFSET)
+
+// type_exists tells whether the running kernel, or a module loaded when the
+// programs were, describes type. A program reads such a type only behind
+// this test, so it still loads on a kernel without it.
+#define type_exists(type) __builtin_preserve_type_info(*(type *)0, TYPE_EXISTS)
+
+// read_bits reads the field of the kernel object at ptr (a bit field or
+// a plain integer field), found by CO-RE, into dst. On a fault dst is 0.
+#define read_bits(dst, ptr, field)                                                                   \
+	({                                                                                         \
+		__u64 bits_ = 0;                                                                   \
+		bpf_probe_read_kernel(&bits_, __builtin_preserve_field_info((ptr)->field, FIELD_BYTE_SIZE), \
+				      (const void *)(ptr) +                                        \
+					      __builtin_preserve_field_info((ptr)->field, FIELD_BYTE_OFFSET)); \
+		bits_ <<= __builtin_preserve_field_info((ptr)->field, FIELD_LSHIFT_U64);           \
+		bits_ >>= __builtin_preserve_field_info((ptr)->field, FIELD_RSHIFT_U64);           \
+		(dst) = bits_;                                                                     \
+	})
+
 #define BPF_MAP_TYPE_HASH 1
 #define BPF_MAP_TYPE_ARRAY 2
 #define BPF_MAP_TYPE_PERCPU_ARRAY 6
 #define BPF_MAP_TYPE_CGROUP_ARRAY 8
 #define BPF_MAP_TYPE_LRU_HASH 9
+#define BPF_MAP_TYPE_SK_STORAGE 24
 #define BPF_MAP_TYPE_RINGBUF 27
+
+#define BPF_F_NO_PREALLOC 1
+#define BPF_SK_STORAGE_GET_F_CREATE 1
 
 #define BPF_ANY 0
 #define BPF_NOEXIST 1
@@ -182,6 +301,16 @@ struct {
 	__u32 *key;
 	__u64 *value;
 } conn_lost SEC(".maps");
+
+// conn_lost_time holds, per CPU, when that CPU last lost a connect or send
+// record, or left a send record off the ring: ns since boot, 0 before the
+// first. The daemon takes the latest of the CPUs.
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u64 *value;
+} conn_lost_time SEC(".maps");
 
 // send_skipped counts, per CPU, the send records left off a ring that was
 // fuller than SEND_ROOM.
@@ -273,6 +402,9 @@ struct {
 // The flags of a connect record.
 #define CONN_NO_EXEC_RECORD 1 // the process has no exec entry
 #define CONN_EXE_CHANGED 2    // its executable is not the one of its exec entry
+#define CONN_KERNEL_SOCKET 4  // the kernel made the socket for itself
+#define CONN_KERNEL_THREAD 8  // a kernel thread runs the hook
+#define CONN_MPTCP 16         // the socket is an MPTCP subflow
 
 // The kinds of a connect record.
 #define CONN_CONNECT 1 // a connect()
@@ -297,9 +429,10 @@ struct conn_event {
 	__u16 family;         // 2: IPv4, 10: IPv6
 	__u16 protocol;       // 6: TCP, 17: UDP
 	__u8 comm[16];
-	__u32 flags;          // CONN_NO_EXEC_RECORD, CONN_EXE_CHANGED
+	__u32 flags;          // CONN_NO_EXEC_RECORD, CONN_EXE_CHANGED, CONN_KERNEL_SOCKET, CONN_KERNEL_THREAD, CONN_MPTCP
 	__u32 kind;           // CONN_CONNECT or CONN_SEND
 	__u32 pad;
+	__u64 mptcp_cookie;   // CONN_MPTCP: the cookie of the subflow's MPTCP socket; 0 when it has none
 };
 
 // The sock map holds this many sockets. An LRU: when it is full, the
@@ -307,7 +440,9 @@ struct conn_event {
 // nothing of it, which makes its program unknown.
 #define SOCK_MAP_SIZE 65536
 
-// sock_entry is what the sock map holds of one socket.
+// sock_entry is what the sock map holds of one socket. A kernel socket
+// that connects never runs the release program, so its entry stays until
+// the LRU drops it.
 struct sock_entry {
 	__u64 netns;            // cookie of the socket's network namespace
 	__u64 created;          // ns since boot, at sock_create; 0 when a connect made the entry
@@ -324,6 +459,50 @@ struct {
 	__u64 *key;
 	struct sock_entry *value;
 } sock_map SEC(".maps");
+
+// kernel_marks marks each kernel socket a connect or send program saw. The
+// mark lives and dies with the socket, and nothing evicts it.
+struct {
+	int (*type)[BPF_MAP_TYPE_SK_STORAGE];
+	int (*map_flags)[BPF_F_NO_PREALLOC];
+	int *key;
+	__u8 *value;
+} kernel_marks SEC(".maps");
+
+// The unmarked hash holds this many cookies. It never evicts.
+#define UNMARKED_SIZE 4096
+
+// unmarked holds the cookie of each kernel socket a program saw but could
+// not mark. The iterator says so of each socket in it, and the daemon
+// leaves it out of the kernel's own.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[UNMARKED_SIZE];
+	__u64 *key;
+	__u8 *value;
+} unmarked SEC(".maps");
+
+// unmarked_full is 1 once a cookie found no room in unmarked: from then on
+// some kernel socket a program saw may be neither marked nor in the hash.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u32 *value;
+} unmarked_full SEC(".maps");
+
+// The flags of a kernel UDP socket the iterator lists.
+#define KUDP_MARKED 1   // a connect or send program saw it
+#define KUDP_UNMARKED 2 // a program saw it and could not mark it
+
+// kernel_udp is one UDP socket the kernel made for itself, as the iterator
+// lists it. internal/sensor/linux mirrors it.
+struct kernel_udp {
+	__u64 cookie;
+	__u32 flags; // KUDP_MARKED, KUDP_UNMARKED
+	__u8 encap;  // udp_sock.encap_type: 6 is rxrpc's
+	__u8 pad[3];
+};
 
 // The kinds of a process record.
 #define PROC_EXEC 1
@@ -347,6 +526,7 @@ struct proc_event {
 // zoyyad does not load the data section they land in.
 struct conn_event *unused_conn_event __attribute__((unused));
 struct proc_event *unused_proc_event __attribute__((unused));
+struct kernel_udp *unused_kernel_udp __attribute__((unused));
 
 // count adds one to slot of the per-CPU count map.
 static __always_inline void count(void *map, __u32 slot)
@@ -358,16 +538,30 @@ static __always_inline void count(void *map, __u32 slot)
 }
 
 // file_identity reads the device and inode of f, the way every program
-// records a file. A NULL f gives zeroes.
+// records a file: the device as stat gives it. That is the file system's,
+// except on btrfs, where it is the subvolume's: btrfs numbers inodes per
+// subvolume, so a file of another subvolume may have the same number. A
+// kernel that does not describe btrfs's types gives the file system's
+// device there, which stat never shows, so no program on btrfs is proven.
+// A NULL f gives zeroes, and so does a read that fails.
 static __always_inline void file_identity(struct file *f, __u32 *dev, __u64 *ino)
 {
 	struct inode *in = 0;
 	struct super_block *sb = 0;
+	struct btrfs_inode *bi;
+	struct btrfs_root *root = 0;
+	unsigned long magic = 0;
 
 	read(in, f->f_inode);
 	read(*ino, in->i_ino);
 	read(sb, in->i_sb);
 	read(*dev, sb->s_dev);
+	read(magic, sb->s_magic);
+	if (type_exists(struct btrfs_inode) && magic == BTRFS_SUPER_MAGIC) {
+		bi = (struct btrfs_inode *)((void *)in - field_offset(struct btrfs_inode, vfs_inode));
+		read(root, bi->root);
+		read(*dev, root->anon_dev);
+	}
 }
 
 // exe_of is the executable of task; NULL for a task without memory.
@@ -594,6 +788,7 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx, __u
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct exec_entry *e;
 	struct proc_key key = {};
+	unsigned int task_flags = 0;
 
 	ev->kind = kind;
 	ev->time = bpf_ktime_get_boot_ns();
@@ -617,12 +812,74 @@ static __always_inline void record_process(struct conn_event *ev, void *ctx, __u
 		ev->flags = CONN_NO_EXEC_RECORD;
 	else if (e->exe_dev != ev->exe_dev || e->exe_ino != ev->exe_ino)
 		ev->flags = CONN_EXE_CHANGED;
+	read(task_flags, task->flags);
+	if (task_flags & PF_KTHREAD)
+		ev->flags |= CONN_KERNEL_THREAD;
+}
+
+// kernel_sock is the kernel's struct sock behind ctx->sk, as a plain
+// address the CO-RE reads take: the verifier allows no arithmetic on the
+// socket pointer itself, so its value is copied through the stack.
+static __always_inline struct sock *kernel_sock(struct bpf_sock_addr *ctx)
+{
+	struct bpf_sock *bs = ctx->sk;
+	struct sock *sk = 0;
+
+	bpf_probe_read_kernel(&sk, sizeof(sk), &bs);
+	return sk;
+}
+
+// record_socket fills in ev whether its socket is the kernel's and, for an
+// MPTCP subflow, the cookie of the MPTCP socket it belongs to. The MPTCP
+// socket got its cookie at sock_create. A kernel without MPTCP has no
+// is_mptcp and no subflow context, and its records never carry CONN_MPTCP.
+static __always_inline void record_socket(struct conn_event *ev, struct bpf_sock_addr *ctx)
+{
+	struct sock *sk = kernel_sock(ctx);
+	struct tcp_sock *tp = (struct tcp_sock *)sk;
+	struct mptcp_subflow_context *sf = 0;
+	struct sock *conn = 0;
+	__u8 kern = 0, mptcp = 0;
+
+	read_bits(kern, sk, sk_kern_sock);
+	if (kern)
+		ev->flags |= CONN_KERNEL_SOCKET;
+	if (ctx->protocol == IPPROTO_TCP && type_exists(struct mptcp_subflow_context) &&
+	    __builtin_preserve_field_info(tp->is_mptcp, FIELD_EXISTS)) {
+		read_bits(mptcp, tp, is_mptcp);
+		if (mptcp) {
+			ev->flags |= CONN_MPTCP;
+			read(sf, tp->inet_conn.icsk_ulp_data);
+			read(conn, sf->conn);
+			read(ev->mptcp_cookie, conn->__sk_common.skc_cookie.counter);
+		}
+	}
+}
+
+// mark_kernel marks the socket of ctx, when it is the kernel's, so the
+// iterator knows a program saw it. A mark that cannot be made puts the
+// socket's cookie into unmarked, and a cookie that finds no room there
+// sets unmarked_full.
+static __always_inline void mark_kernel(struct conn_event *ev, struct bpf_sock_addr *ctx)
+{
+	__u8 one = 1, *m;
+	__u32 zero = 0, full = 1;
+
+	if (ev->flags & CONN_KERNEL_SOCKET) {
+		m = bpf_sk_storage_get(&kernel_marks, ctx->sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+		if (m)
+			*m = 1;
+		else if (bpf_map_update_elem(&unmarked, &ev->cookie, &one, BPF_ANY) != 0)
+			bpf_map_update_elem(&unmarked_full, &zero, &full, BPF_ANY);
+	}
 }
 
 // record_v4 fills in ev one connect or send to an IPv4 address.
 static __always_inline void record_v4(struct conn_event *ev, struct bpf_sock_addr *ctx, __u32 kind)
 {
 	record_process(ev, ctx, kind);
+	record_socket(ev, ctx);
+	mark_kernel(ev, ctx);
 	ev->family = 2;
 	ev->protocol = ctx->protocol;
 	ev->port = ctx->user_port;
@@ -633,6 +890,8 @@ static __always_inline void record_v4(struct conn_event *ev, struct bpf_sock_add
 static __always_inline void record_v6(struct conn_event *ev, struct bpf_sock_addr *ctx, __u32 kind)
 {
 	record_process(ev, ctx, kind);
+	record_socket(ev, ctx);
+	mark_kernel(ev, ctx);
 	ev->family = 10;
 	ev->protocol = ctx->protocol;
 	ev->port = ctx->user_port;
@@ -666,6 +925,27 @@ static __always_inline void keep_connect(struct sock_entry *s)
 	}
 }
 
+// stamp_loss notes the time of a connect or send record that is not on
+// the ring.
+static __always_inline void stamp_loss(void)
+{
+	__u32 zero = 0;
+	__u64 *t = bpf_map_lookup_elem(&conn_lost_time, &zero);
+
+	if (t)
+		*t = bpf_ktime_get_boot_ns();
+}
+
+// output_conn puts the connect or send record ev on the ring, or counts
+// it as lost and notes when.
+static __always_inline void output_conn(struct conn_event *ev)
+{
+	if (bpf_ringbuf_output(&events, ev, sizeof(*ev), 0) != 0) {
+		count(&conn_lost, 0);
+		stamp_loss();
+	}
+}
+
 SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
@@ -673,7 +953,7 @@ int zoyya_connect4(struct bpf_sock_addr *ctx)
 
 	record_v4(&s.last, ctx, CONN_CONNECT);
 	keep_connect(&s);
-	output(&s.last, sizeof(s.last), &conn_lost);
+	output_conn(&s.last);
 	return 1;
 }
 
@@ -684,18 +964,21 @@ int zoyya_connect6(struct bpf_sock_addr *ctx)
 
 	record_v6(&s.last, ctx, CONN_CONNECT);
 	keep_connect(&s);
-	output(&s.last, sizeof(s.last), &conn_lost);
+	output_conn(&s.last);
 	return 1;
 }
 
 // output_send puts the send record ev on the ring while the ring is no
-// fuller than SEND_ROOM; else it counts the record as skipped.
+// fuller than SEND_ROOM; else it counts the record as skipped, and notes
+// when.
 static __always_inline void output_send(struct conn_event *ev)
 {
-	if (bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) <= SEND_ROOM)
-		output(ev, sizeof(*ev), &conn_lost);
-	else
+	if (bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) <= SEND_ROOM) {
+		output_conn(ev);
+	} else {
 		count(&send_skipped, 0);
+		stamp_loss();
+	}
 }
 
 // A send on a connected UDP socket, with no address, runs no send hook:
@@ -722,15 +1005,16 @@ int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
 
 // The kernel runs the sock_create hook for each socket a program opens,
 // and in the network namespace the socket lives in for its whole life.
-// Only TCP and UDP sockets get an entry: the daemon joins no other kind.
+// Every socket gets its cookie here, so the record of an MPTCP subflow can
+// name its MPTCP socket's. Only TCP and UDP sockets get an entry: the
+// daemon joins no other kind.
 SEC("cgroup/sock_create")
 int zoyya_sock_create(struct bpf_sock *ctx)
 {
 	struct sock_entry s = {};
-	__u64 cookie;
+	__u64 cookie = bpf_get_socket_cookie(ctx);
 
 	if (ctx->protocol == IPPROTO_TCP || ctx->protocol == IPPROTO_UDP) {
-		cookie = bpf_get_socket_cookie(ctx);
 		s.netns = bpf_get_netns_cookie(ctx);
 		s.created = bpf_ktime_get_boot_ns();
 		bpf_map_update_elem(&sock_map, &cookie, &s, BPF_ANY);
@@ -747,6 +1031,37 @@ int zoyya_sock_release(struct bpf_sock *ctx)
 
 	bpf_map_delete_elem(&sock_map, &cookie);
 	return 1;
+}
+
+// The UDP socket iterator runs once for each UDP socket of the network
+// namespace of the process that reads it, and once more with no socket at
+// the end. It writes each socket the kernel made for itself, with its
+// cookie, whether a program marked it or could not, and its encapsulation
+// type: rxrpc makes its socket as a tunnel at bind, before any send. The
+// daemon decides from these which sockets count as the kernel's own.
+SEC("iter/udp")
+int zoyya_kernel_udp(struct bpf_iter__udp *ctx)
+{
+	struct seq_file *seq = ctx->meta->seq;
+	struct udp_sock *udp = ctx->udp_sk;
+	struct sock *sk;
+	struct kernel_udp rec = {};
+	__u8 kern = 0;
+
+	if (udp) {
+		sk = &udp->inet.sk;
+		read_bits(kern, sk, sk_kern_sock);
+		if (kern) {
+			rec.cookie = bpf_get_socket_cookie(sk);
+			read(rec.encap, udp->encap_type);
+			if (bpf_sk_storage_get(&kernel_marks, sk, 0, 0))
+				rec.flags |= KUDP_MARKED;
+			if (bpf_map_lookup_elem(&unmarked, &rec.cookie))
+				rec.flags |= KUDP_UNMARKED;
+			bpf_seq_write(seq, &rec, sizeof(rec));
+		}
+	}
+	return 0;
 }
 
 char _license[] SEC("license") = "GPL";

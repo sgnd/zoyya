@@ -19,7 +19,7 @@ import (
 // conn_event lays them out, from the offsets written beside each field in
 // bpf/sensor.c.
 func rawEvent(family, proto uint16, addr []byte, port uint16) []byte {
-	b := make([]byte, 120)
+	b := make([]byte, 128)
 	le := binary.LittleEndian
 	le.PutUint64(b[0:], 12_340_000_000)  // start_boottime
 	le.PutUint64(b[8:], 77)              // cgroup_id
@@ -38,6 +38,7 @@ func rawEvent(family, proto uint16, addr []byte, port uint16) []byte {
 	le.PutUint16(b[90:], proto)
 	copy(b[92:108], "curl\x00garbage")
 	le.PutUint32(b[112:], connConnect) // kind
+	le.PutUint64(b[120:], 555)         // mptcp_cookie
 	return b
 }
 
@@ -65,9 +66,9 @@ func TestDecodeRecord(t *testing.T) {
 		{"TCP over IPv4", rawEvent(2, 6, []byte{192, 0, 2, 1}, 443), "192.0.2.1", 443, 6, false},
 		{"UDP over IPv6", rawEvent(10, 17, netip.MustParseAddr("2001:db8::53").AsSlice(), 53), "2001:db8::53", 53, 17, false},
 		{"an unknown family", rawEvent(1, 6, nil, 1), "", 0, 0, true},
-		{"a short record", rawEvent(2, 6, nil, 1)[:119], "", 0, 0, true},
+		{"a short record", rawEvent(2, 6, nil, 1)[:127], "", 0, 0, true},
 		{"a long record", append(rawEvent(2, 6, nil, 1), 0), "", 0, 0, true},
-		{"a flag this build does not know", withFlags(rawEvent(2, 6, nil, 1), 4), "", 0, 0, true},
+		{"a flag this build does not know", withFlags(rawEvent(2, 6, nil, 1), 32), "", 0, 0, true},
 		{"a kind this build does not know", withKind(rawEvent(2, 6, nil, 1), 3), "", 0, 0, true},
 		{"no kind", withKind(rawEvent(2, 6, nil, 1), 0), "", 0, 0, true},
 	}
@@ -100,15 +101,23 @@ func TestDecodeRecord(t *testing.T) {
 	}
 }
 
-// The flags of a connect record become the kernel's facts for the proof.
+// The flags of a connect record become the kernel's facts for the proof,
+// and the facts of the socket and the task in the event. The MPTCP
+// socket's cookie is the record's, also without the flag (it is 0 there in
+// the kernel's records).
 func TestDecodeRecordFlags(t *testing.T) {
 	tests := []struct {
-		flags              uint32
-		noRecord, exeSwaps bool
+		flags                         uint32
+		noRecord, exeSwaps            bool
+		kernelSocket, kthread, subflo bool
 	}{
-		{0, false, false},
-		{connNoExecRecord, true, false},
-		{connExeChanged, false, true},
+		{0, false, false, false, false, false},
+		{connNoExecRecord, true, false, false, false, false},
+		{connExeChanged, false, true, false, false, false},
+		{connKernelSocket, false, false, true, false, false},
+		{connKernelThread, false, false, false, true, false},
+		{connMPTCP | connKernelSocket, false, false, true, false, true},
+		{connFlags, true, true, true, true, true},
 	}
 	for _, tt := range tests {
 		r, err := decodeRecord(withFlags(rawEvent(2, 6, []byte{192, 0, 2, 1}, 443), tt.flags))
@@ -117,6 +126,10 @@ func TestDecodeRecordFlags(t *testing.T) {
 		}
 		if r.kernel.NoExecRecord != tt.noRecord || r.kernel.ExeChanged != tt.exeSwaps {
 			t.Errorf("flags %#x: kernel %+v", tt.flags, r.kernel)
+		}
+		ev := r.event
+		if ev.KernelSocket != tt.kernelSocket || ev.KernelThread != tt.kthread || ev.MPTCP != tt.subflo || ev.MPTCPCookie != 555 {
+			t.Errorf("flags %#x: event %+v", tt.flags, ev)
 		}
 	}
 }
@@ -182,7 +195,8 @@ func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	compareStruct(t, spec, "proc_event", reflect.TypeFor[procEvent](), procRecordSize)
 	compareStruct(t, spec, "proc_key", reflect.TypeFor[execKey](), 16)
 	compareStruct(t, spec, "exec_entry", reflect.TypeFor[execEntry](), 32)
-	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 136)
+	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 144)
+	compareStruct(t, spec, "kernel_udp", reflect.TypeFor[kernelUDP](), 16)
 }
 
 func compareStruct(t *testing.T, spec *ebpf.CollectionSpec, name string, goType reflect.Type, size uintptr) {

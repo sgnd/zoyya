@@ -64,6 +64,7 @@ var mapTypes = []struct {
 	{ebpf.LRUHash, "lru_hash"},
 	{ebpf.Array, "array"},
 	{ebpf.CGroupArray, "cgroup_array"},
+	{ebpf.SkStorage, "sk_storage"},
 }
 
 // helperNames are the kernel names of the helpers the programs call.

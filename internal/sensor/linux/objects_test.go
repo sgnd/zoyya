@@ -21,11 +21,12 @@ const bpfDir = "../../../bpf"
 // program is what the object says of one program: its type, its hook, and
 // the one value its exit returns. A program on the cgroup tree returns 1,
 // which allows the connect, the send or the socket; a process program
-// returns 0, which the kernel ignores on a raw tracepoint.
+// returns 0, which the kernel ignores on a raw tracepoint, and so does the
+// iterator.
 type program struct {
 	typ    ebpf.ProgramType
 	attach ebpf.AttachType
-	to     string // the tracepoint of a process program
+	to     string // the tracepoint of a process program, the target of the iterator
 	exit   int64
 }
 
@@ -40,6 +41,7 @@ var programs = map[string]program{
 	"zoyya_exec":         {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
 	"zoyya_fork":         {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
 	"zoyya_exit":         {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
+	kernelUDPProgram:     {typ: ebpf.Tracing, attach: ebpf.AttachTraceIter, to: "udp", exit: 0},
 }
 
 // The programs the sensor attaches are the programs of the object.
@@ -57,6 +59,10 @@ func TestTheSensorAttachesEveryProgram(t *testing.T) {
 		}
 		attached[tp.name] = true
 	}
+	if p, ok := programs[kernelUDPProgram]; !ok || p.attach != ebpf.AttachTraceIter {
+		t.Errorf("no iterator %s", kernelUDPProgram)
+	}
+	attached[kernelUDPProgram] = true
 	if len(attached) != len(programs) {
 		t.Errorf("the sensor attaches %v, the object has %d programs", attached, len(programs))
 	}
@@ -96,7 +102,7 @@ func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
 }
 
 var (
-	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|raw_tp)/[a-z0-9_]+"\)\nint (\w+)\(`)
+	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|raw_tp|iter)/[a-z0-9_]+"\)\nint (\w+)\(`)
 	returnRe  = regexp.MustCompile(`\breturn\b[^;]*;`)
 )
 
@@ -293,14 +299,18 @@ type mapShape struct {
 var maps = map[string]mapShape{
 	"events":         {ebpf.RingBuf, 0, 0, 4 << 20},
 	connLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
+	connLostTimeMap:  {ebpf.PerCPUArray, 4, 8, 1},
 	procLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
 	sendSkippedMap:   {ebpf.PerCPUArray, 4, 8, 1},
 	execMapName:      {ebpf.Hash, 16, 32, execMapSize},
 	execAccountsName: {ebpf.Hash, 4, 8, 65_536},
 	execMissesName:   {ebpf.PerCPUArray, 4, 8, 2},
 	execShareUIDName: {ebpf.Array, 4, 4, 1},
-	sockMapName:      {ebpf.LRUHash, 8, 136, sockMapSize},
+	sockMapName:      {ebpf.LRUHash, 8, 144, sockMapSize},
 	"sensor_cgroup":  {ebpf.CGroupArray, 4, 4, 1},
+	kernelMarksName:  {ebpf.SkStorage, 4, 1, 0},
+	unmarkedName:     {ebpf.Hash, 8, 1, unmarkedSize},
+	unmarkedFullName: {ebpf.Array, 4, 4, 1},
 }
 
 // The object as zoyyad loads it keeps every program and every map in the
