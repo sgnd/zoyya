@@ -238,7 +238,7 @@ func TestConnectionQueryIsChecked(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	if _, err := s.ConnectionGroups(context.Background(), ConnectionQuery{}, "country"); err == nil {
+	if _, err := s.ConnectionGroups(context.Background(), ConnectionQuery{}, "country", 0); err == nil {
 		t.Error("an unknown grouping: no error")
 	}
 	if _, err := s.ProgramsNamed(context.Background(), long, "", 10); err == nil {
@@ -246,44 +246,83 @@ func TestConnectionQueryIsChecked(t *testing.T) {
 	}
 }
 
+func groupsOf(t *testing.T, s *Store, q ConnectionQuery, by string, offset int) GroupPage {
+	t.Helper()
+	p, err := s.ConnectionGroups(context.Background(), q, by, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func TestConnectionGroups(t *testing.T) {
 	s := sample(t)
-	observe(t, s, row(7, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443)) // 8
-	g, err := s.ConnectionGroups(context.Background(), ConnectionQuery{Account: "1000"}, GroupProgram)
-	if err != nil {
-		t.Fatal(err)
-	}
+	observe(t, s, row(7, "1000", "/usr/bin/curl", "WWW.Example.COM", "93.184.216.34", 443)) // 8
+	g := groupsOf(t, s, ConnectionQuery{Account: "1000"}, GroupProgram, 0)
 	want := []ConnectionGroup{
-		{Program: "/usr/bin/curl", Count: 3, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
-		{Program: "/opt/my app/bin/sync", Count: 1, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:03:00Z"},
-		{Program: "/usr/local/bin/curl", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
-		{Program: "unknown, no exec record (curl)", Count: 1, First: "2026-12-01T09:05:00Z", Last: "2026-12-01T09:05:00Z"},
+		{Key: "/usr/bin/curl", Count: 3, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
+		{Key: "/opt/my app/bin/sync", Count: 1, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:03:00Z"},
+		{Key: "/usr/local/bin/curl", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
+		{Key: "unknown, no exec record (curl)", Count: 1, First: "2026-12-01T09:05:00Z", Last: "2026-12-01T09:05:00Z"},
 	}
-	if fmt.Sprint(g) != fmt.Sprint(want) {
+	if fmt.Sprint(g.Groups) != fmt.Sprint(want) || g.More {
 		t.Fatalf("by program\n%+v\nwant\n%+v", g, want)
 	}
-	g, err = s.ConnectionGroups(context.Background(), ConnectionQuery{Focus: "curl"}, GroupServer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	g = groupsOf(t, s, ConnectionQuery{Focus: "curl"}, GroupServer, 0)
 	want = []ConnectionGroup{
-		{Host: "example.com", Count: 2, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
-		{Host: "ample.com", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
-		{Host: "www.example.com", Count: 1, First: "2026-12-01T09:01:00Z", Last: "2026-12-01T09:01:00Z"},
+		{Key: "www.example.com", Count: 2, First: "2026-12-01T09:01:00Z", Last: "2026-12-01T09:07:00Z"},
+		{Key: "ample.com", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
+		{Key: "example.com", Count: 1, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:00:00Z"},
 	}
-	if fmt.Sprint(g) != fmt.Sprint(want) {
+	if fmt.Sprint(g.Groups) != fmt.Sprint(want) {
 		t.Fatalf("by server\n%+v\nwant\n%+v", g, want)
 	}
-	g, err = s.ConnectionGroups(context.Background(), ConnectionQuery{Focus: "sync"}, GroupServer)
-	if err != nil {
-		t.Fatal(err)
+	// By domain: www.example.com in either case and example.com are one
+	// domain; notexample.com and ample.com are their own; a row with no
+	// host counts under its address.
+	g = groupsOf(t, s, ConnectionQuery{}, GroupDomain, 0)
+	keys := []string{}
+	for _, x := range g.Groups {
+		keys = append(keys, fmt.Sprintf("%s=%d", x.Key, x.Count))
 	}
-	if len(g) != 1 || g[0].Host != "" || g[0].IP != "192.0.2.7" {
+	if g.Groups[0].First != "2026-12-01T09:00:00Z" || g.Groups[0].Last != "2026-12-01T09:07:00Z" {
+		t.Fatalf("the times of example.com: %+v", g.Groups[0])
+	}
+	if got := strings.Join(keys, " "); got != "example.com=3 127.0.0.53=1 192.0.2.7=1 ample.com=1 example.org=1 notexample.com=1" {
+		t.Fatalf("by domain: %s", got)
+	}
+	if g := groupsOf(t, s, ConnectionQuery{Focus: "sync"}, GroupServer, 0); len(g.Groups) != 1 || g.Groups[0].Key != "192.0.2.7" {
 		t.Fatalf("a server with no name: %+v", g)
 	}
-	g, err = s.ConnectionGroups(context.Background(), ConnectionQuery{Account: "nobody"}, GroupServer)
-	if err != nil || len(g) != 0 {
-		t.Fatalf("no rows: %+v %v", g, err)
+	if g := groupsOf(t, s, ConnectionQuery{Account: "nobody"}, GroupServer, 0); len(g.Groups) != 0 || g.More {
+		t.Fatalf("no rows: %+v", g)
+	}
+}
+
+// Groups come a page at a time after an offset, and the page says when more
+// groups match.
+func TestConnectionGroupsPage(t *testing.T) {
+	s := sample(t)
+	var keys []string
+	offset := 0
+	for {
+		g := groupsOf(t, s, ConnectionQuery{Limit: 2}, GroupDomain, offset)
+		for _, x := range g.Groups {
+			keys = append(keys, x.Key)
+		}
+		offset += len(g.Groups)
+		if !g.More {
+			break
+		}
+		if len(g.Groups) != 2 {
+			t.Fatalf("a page that says more holds %d", len(g.Groups))
+		}
+	}
+	if got := strings.Join(keys, " "); got != "example.com 127.0.0.53 192.0.2.7 ample.com example.org notexample.com" {
+		t.Fatalf("pages: %s", got)
+	}
+	if _, err := s.ConnectionGroups(context.Background(), ConnectionQuery{}, GroupDomain, -1); err == nil {
+		t.Fatal("a negative offset: no error")
 	}
 }
 
@@ -466,8 +505,12 @@ func TestConnectionsOfALargeLog(t *testing.T) {
 			return len(p.Rows), err
 		},
 		"group by server": func() (int, error) {
-			g, err := s.ConnectionGroups(ctx, ConnectionQuery{}, GroupServer)
-			return len(g), err
+			g, err := s.ConnectionGroups(ctx, ConnectionQuery{}, GroupServer, 0)
+			return len(g.Groups), err
+		},
+		"group by domain": func() (int, error) {
+			g, err := s.ConnectionGroups(ctx, ConnectionQuery{}, GroupDomain, 0)
+			return len(g.Groups), err
 		},
 		"program stats": func() (int, error) {
 			st, _, err := s.ProgramStats(ctx, "/usr/bin/curl", "")
@@ -489,5 +532,99 @@ func TestConnectionsOfALargeLog(t *testing.T) {
 		if took > 3*time.Second {
 			t.Errorf("%s took %v", name, took)
 		}
+	}
+}
+
+func TestDomainOf(t *testing.T) {
+	for host, want := range map[string]string{
+		"www.example.com":   "example.com",
+		"example.com":       "example.com",
+		"a.b.example.co.uk": "example.co.uk",
+		"WWW.Example.COM.":  "example.com",
+		"localhost":         "localhost",
+		"com":               "com",
+		"co.uk":             "co.uk",
+		"bücher.example.de": "example.de",
+		"":                  "",
+	} {
+		if got := DomainOf(host); got != want {
+			t.Errorf("%q: %q, want %q", host, got, want)
+		}
+	}
+}
+
+// A page of the largest rows the log keeps (a 4 KB path and 8 KB of
+// parents, which any account can make with its own program) stops at the
+// bytes of a page, not at its count of rows: one read holds a few MiB, not
+// the 10,000 rows of a page. Measured before the bound: 292 MiB allocated
+// and 127 MiB live for one read.
+func TestConnectionsStopAtTheBytesOfAPage(t *testing.T) {
+	s := open(t, options(t))
+	db := raw(t, s.dir)
+	path := "/home/u/" + strings.Repeat("d/", (MaxPath-16)/2) + "x"
+	parents := `["` + strings.Repeat("p", 4000) + `","` + strings.Repeat("q", 4000) + `"]`
+	do(t, db, `INSERT INTO programs (id, path, first_seen_at) VALUES (1, ?, '2026-12-01T09:00:00Z')`, path)
+	do(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+		INSERT INTO connections (seen_at, last_seen_at, account, program_id, parents, direction, host, host_source,
+			ip, port, protocol, verdict, decided_by, mode)
+		SELECT '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z', '1000', 1, ?, 'out', '', 'unknown',
+			'192.0.2.1', i % 65536, 'tcp', 'allow', 'mode', 'silent-allow' FROM n`, parents)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	p, err := s.Connections(context.Background(), ConnectionQuery{Account: "1000"})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := 0
+	for _, r := range p.Rows {
+		size += r.textBytes()
+	}
+	alloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%d rows, %d KiB of text, %d MiB allocated", len(p.Rows), size>>10, alloc>>20)
+	if !p.More || len(p.Rows) == 0 || len(p.Rows) >= 1000 {
+		t.Fatalf("%d rows, more=%v", len(p.Rows), p.More)
+	}
+	if size > MaxPageBytes+16<<10 {
+		t.Fatalf("%d bytes of text in one page", size)
+	}
+	if alloc > 64<<20 {
+		t.Fatalf("one read allocated %d MiB", alloc>>20)
+	}
+	// The next page goes on below it, and the pages hold every row once.
+	seen := len(p.Rows)
+	for p.More {
+		if p, err = s.Connections(context.Background(), ConnectionQuery{Before: p.Rows[len(p.Rows)-1].ID}); err != nil {
+			t.Fatal(err)
+		}
+		seen += len(p.Rows)
+	}
+	if seen != 10000 {
+		t.Fatalf("the pages hold %d rows", seen)
+	}
+}
+
+// A grouping of many groups stops at the bytes of a page too.
+func TestConnectionGroupsStopAtTheBytesOfAPage(t *testing.T) {
+	s := open(t, options(t))
+	db := raw(t, s.dir)
+	do(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+		INSERT INTO programs (id, path, first_seen_at)
+		SELECT i, '/opt/' || i || '/' || printf('%.4000c', 'x'), '2026-12-01T09:00:00Z' FROM n`)
+	do(t, db, `INSERT INTO connections (seen_at, last_seen_at, account, program_id, direction, host_source,
+			ip, port, verdict, decided_by)
+		SELECT '2026-12-01T09:00:00Z', '2026-12-01T09:00:00Z', '1000', id, 'out', 'unknown', '192.0.2.1', 1,
+			'allow', 'mode' FROM programs`)
+	g, err := s.ConnectionGroups(context.Background(), ConnectionQuery{}, GroupProgram, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := 0
+	for _, x := range g.Groups {
+		size += len(x.Key)
+	}
+	if !g.More || len(g.Groups) >= 2000 || size > MaxPageBytes+8<<10 {
+		t.Fatalf("%d groups, %d bytes of keys, more=%v", len(g.Groups), size, g.More)
 	}
 }

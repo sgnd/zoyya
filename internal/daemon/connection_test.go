@@ -420,8 +420,8 @@ func TestConnectionShowAProgramByName(t *testing.T) {
 	}
 	resp := h.mustCall(showReq("curl"))
 	wantCode(t, resp, out.ProgramInvalid)
-	if !strings.Contains(resp.Error.Hint, `"/usr/bin/curl", "/usr/local/bin/curl"`) {
-		t.Fatalf("the hint does not list the programs: %+v", resp.Error)
+	if !strings.Contains(resp.Error.Hint, `"/usr/bin/curl", "/usr/local/bin/curl"`) || resp.Error.Message != `2 programs are named "curl"` {
+		t.Fatalf("the answer does not list the programs: %+v", resp.Error)
 	}
 	if d := showOf(t, h, "/usr/local/bin/curl"); d.Program.Connections != 1 {
 		t.Fatalf("by path: %+v", d)
@@ -445,6 +445,9 @@ func TestConnectionShowManyProgramsOfOneName(t *testing.T) {
 	wantCode(t, resp, out.ProgramInvalid)
 	if strings.Count(resp.Error.Hint, "/python3") != maxChoices || !strings.HasSuffix(resp.Error.Hint, ", and more") {
 		t.Fatalf("hint %q", resp.Error.Hint)
+	}
+	if resp.Error.Message != `more than 10 programs are named "python3"` {
+		t.Fatalf("message %q", resp.Error.Message)
 	}
 }
 
@@ -476,24 +479,6 @@ func TestRowID(t *testing.T) {
 	for _, name := range []string{"", "0", "-1", "+1", "1e3", " 1", "1 ", "9223372036854775808", "١٢"} {
 		if _, ok := rowID(name); ok {
 			t.Errorf("%q is read as an id", name)
-		}
-	}
-}
-
-func TestDomainOf(t *testing.T) {
-	for host, want := range map[string]string{
-		"www.example.com":   "example.com",
-		"example.com":       "example.com",
-		"a.b.example.co.uk": "example.co.uk",
-		"WWW.Example.COM.":  "example.com",
-		"localhost":         "localhost",
-		"com":               "com",
-		"co.uk":             "co.uk",
-		"bücher.example.de": "example.de",
-		"":                  "",
-	} {
-		if got := domainOf(host); got != want {
-			t.Errorf("%q: %q, want %q", host, got, want)
 		}
 	}
 }

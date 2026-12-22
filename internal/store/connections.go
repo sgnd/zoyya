@@ -3,10 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
+	"modernc.org/sqlite"
 )
 
 // Program is one program identity.
@@ -225,6 +230,11 @@ func programID(ctx context.Context, tx *sql.Tx, p Program, now string) (int64, e
 
 // The reading of connection rows.
 
+// MaxPageBytes bounds the text of the rows, or of the groups, one call
+// returns: a page of the largest rows holds a few hundred of them, never the
+// rows of MaxConnectionPage, so a caller cannot make zoyyad hold more.
+const MaxPageBytes = 4 << 20
+
 // MaxConnectionPage is the most rows one Connections call returns, and the
 // most groups one ConnectionGroups call counts per page of its caller.
 const MaxConnectionPage = 10000
@@ -420,16 +430,18 @@ func (s *Store) Connections(ctx context.Context, q ConnectionQuery) (ConnectionP
 			return err
 		}
 		defer rows.Close()
+		size := 0
 		for rows.Next() {
+			if len(page.Rows) == q.Limit || size >= MaxPageBytes {
+				page.More = true
+				break
+			}
 			r, err := scanConnection(rows)
 			if err != nil {
 				return err
 			}
-			if len(page.Rows) == q.Limit {
-				page.More = true
-				break
-			}
 			page.Rows = append(page.Rows, r)
+			size += r.textBytes()
 		}
 		return rows.Err()
 	})
@@ -439,60 +451,112 @@ func (s *Store) Connections(ctx context.Context, q ConnectionQuery) (ConnectionP
 	return page, nil
 }
 
+// textBytes is the size of the text of r, about what it takes in memory
+// and in an answer before escaping.
+func (r ConnectionRow) textBytes() int {
+	n := 64 + len(r.SeenAt) + len(r.Account) + len(r.Program) + len(r.SHA256) + len(r.Direction) + len(r.Host) +
+		len(r.HostSource) + len(r.IP) + len(r.Protocol) + len(r.Verdict) + len(r.DecidedBy) + len(r.Mode)
+	for _, p := range r.Parents {
+		n += len(p) + 16
+	}
+	return n
+}
+
 // The groupings of ConnectionGroups.
 const (
 	GroupProgram = "program"
+	GroupDomain  = "domain" // the host's registered domain; the address of a row with no host
 	GroupServer  = "server" // the host in lower case; the address of a row with no host
 )
 
-// ConnectionGroup counts the rows of one program, or of one server.
+// groupKeys are the SQL of each grouping's key.
+var groupKeys = map[string]string{
+	GroupProgram: "p.path",
+	GroupDomain:  "CASE WHEN c.host = '' THEN c.ip ELSE zoyya_domain(c.host) END",
+	GroupServer:  "CASE WHEN c.host = '' THEN c.ip ELSE lower(c.host) END",
+}
+
+// DomainOf is the registered domain of host: its public suffix and one
+// label more, by the public suffix list built into zoyyad, in lower case.
+// A host that is a suffix itself, or a single label, is its own domain. It
+// looks nothing up.
+func DomainOf(host string) string {
+	if host == "" {
+		return ""
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if d, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return d
+	}
+	return host
+}
+
+// zoyya_domain is DomainOf in SQL, so a grouping by domain is counted,
+// ordered and cut into pages inside SQLite, and zoyyad holds one page of it.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("zoyya_domain", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			host, _ := args[0].(string)
+			return DomainOf(host), nil
+		})
+}
+
+// ConnectionGroup counts the rows of one program, domain or server.
 type ConnectionGroup struct {
-	Program string // GroupProgram
-	// Host and IP name the server (GroupServer): the host, or, for rows with
-	// no host, the address.
-	Host, IP    string
+	Key         string
 	Count       int64
 	First, Last string // seen_at of the first and the last row
 }
 
-// ConnectionGroups counts the rows q chooses per program or per server,
-// the largest group first. q.Follow, q.Before, q.After and q.Limit are not
-// used.
-func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by string) ([]ConnectionGroup, error) {
-	q.Follow, q.Before, q.After, q.Limit = false, 0, 0, 0
+// GroupPage is one page of ConnectionGroups.
+type GroupPage struct {
+	Groups []ConnectionGroup
+	More   bool // groups past this page match too
+}
+
+// ConnectionGroups counts the rows q chooses per program, domain or server,
+// the largest group first, then by key: the page after offset groups, at
+// most q.Limit of them and MaxPageBytes of keys. q.Follow, q.Before and
+// q.After are not used.
+func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by string, offset int) (GroupPage, error) {
+	q.Follow, q.Before, q.After = false, 0, 0
 	q, err := q.check()
 	if err != nil {
-		return nil, err
+		return GroupPage{}, err
 	}
-	var key string
-	switch by {
-	case GroupProgram:
-		key = "p.path, '', ''"
-	case GroupServer:
-		key = "'', lower(c.host), CASE WHEN c.host = '' THEN c.ip ELSE '' END"
-	default:
-		return nil, fmt.Errorf("unknown grouping %q", clean(by, MaxShort))
+	key, ok := groupKeys[by]
+	switch {
+	case !ok:
+		return GroupPage{}, fmt.Errorf("unknown grouping %q", clean(by, MaxShort))
+	case offset < 0:
+		return GroupPage{}, errors.New("the offset is negative")
 	}
-	var groups []ConnectionGroup
+	var page GroupPage
 	err = s.readTx(ctx, func(tx *sql.Tx) error {
 		w, args := q.where()
 		rows, err := tx.QueryContext(ctx, "SELECT "+key+", count(*), min(c.seen_at), max(c.seen_at)"+
 			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+
-			" GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3", args...)
+			" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?", append(args, q.Limit+1, offset)...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		size := 0
 		for rows.Next() {
+			if len(page.Groups) == q.Limit || size >= MaxPageBytes {
+				page.More = true
+				break
+			}
 			var g ConnectionGroup
-			if err := rows.Scan(&g.Program, &g.Host, &g.IP, &g.Count, &g.First, &g.Last); err != nil {
+			if err := rows.Scan(&g.Key, &g.Count, &g.First, &g.Last); err != nil {
 				return err
 			}
-			groups = append(groups, g)
+			page.Groups = append(page.Groups, g)
+			size += 96 + len(g.Key)
 		}
 		return rows.Err()
 	})
-	return groups, err
+	return page, err
 }
 
 // Connection returns the row with id, when it is there and, with account

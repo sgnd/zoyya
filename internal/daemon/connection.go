@@ -1,15 +1,12 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/net/publicsuffix"
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/config"
@@ -26,13 +23,9 @@ const pageBytes = 4 << 20
 // maxNameBytes bounds a text the caller searches for or names a program by.
 const maxNameBytes = store.MaxPath
 
-// The groupings of `connection list`.
-const (
-	groupProgram = "program"
-	groupDomain  = "domain" // the host's registered domain; the address of a row with no host
-	groupServer  = "server" // the host; the address of a row with no host
-	groupCountry = "country"
-)
+// groupCountry is the grouping of `connection list` that waits for the
+// local database of server locations.
+const groupCountry = "country"
 
 // connectionReader says whose connections id may read: every account ("")
 // or its own. An AI agent, and a caller that may be one, reads only while
@@ -118,7 +111,7 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		return nil, oe
 	}
 	switch a.Group {
-	case "", groupProgram, groupDomain, groupServer:
+	case "", store.GroupProgram, store.GroupDomain, store.GroupServer:
 	case groupCountry:
 		return nil, out.Errf(out.NotBuilt, "group by program, domain or server",
 			"zoyya has no data of countries yet: the local database of server locations is not built")
@@ -139,12 +132,18 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 	}
 	d := api.ConnectionListData{Accounts: accountsWord(account), Connections: []api.ConnectionRow{}}
 	if a.Group != "" {
-		groups, err := s.connectionGroups(ctx, q, a.Group)
+		page, err := s.cfg.Audit.ConnectionGroups(ctx, q, a.Group, a.Offset)
 		if err != nil {
 			return nil, logFailed()
 		}
+		groups := make([]api.ConnectionGroup, len(page.Groups))
+		for i, g := range page.Groups {
+			groups[i] = api.ConnectionGroup{Key: g.Key, Count: g.Count, FirstSeenAt: g.First, LastSeenAt: g.Last}
+		}
+		var cut bool
 		d.Group = a.Group
-		d.Groups, d.More = pageOf(groups, a.Offset, limitOf(a.Limit))
+		d.Groups, cut = withinBytes(groups)
+		d.More = page.More || cut
 		return d, nil
 	}
 	page, err := s.cfg.Audit.Connections(ctx, q)
@@ -164,13 +163,6 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 	return d, nil
 }
 
-func limitOf(n int) int {
-	if n == 0 {
-		return store.MaxConnectionPage
-	}
-	return n
-}
-
 // withinBytes keeps the first items of list whose JSON stays within
 // pageBytes, and at least one. cut says items were left out.
 func withinBytes[T any](list []T) ([]T, bool) {
@@ -183,71 +175,6 @@ func withinBytes[T any](list []T) ([]T, bool) {
 		}
 	}
 	return list, false
-}
-
-// pageOf is the page of groups after offset, at most limit of them and
-// within pageBytes. more says groups past it are left.
-func pageOf(groups []api.ConnectionGroup, offset, limit int) ([]api.ConnectionGroup, bool) {
-	if offset >= len(groups) {
-		return []api.ConnectionGroup{}, false
-	}
-	rest := groups[offset:]
-	page := rest[:min(limit, len(rest))]
-	page, cut := withinBytes(page)
-	return page, cut || len(page) < len(rest)
-}
-
-// connectionGroups counts the rows q chooses per group, the largest first,
-// then by key. A domain is the host's registered domain, by the public
-// suffix list built into zoyyad; it sends nothing anywhere.
-func (s *Server) connectionGroups(ctx context.Context, q store.ConnectionQuery, by string) ([]api.ConnectionGroup, error) {
-	storeBy := store.GroupServer
-	if by == groupProgram {
-		storeBy = store.GroupProgram
-	}
-	gs, err := s.cfg.Audit.ConnectionGroups(ctx, q, storeBy)
-	if err != nil {
-		return nil, err
-	}
-	merged := map[string]*api.ConnectionGroup{}
-	for _, g := range gs {
-		key := g.Program
-		switch by {
-		case groupServer:
-			key = cmp.Or(g.Host, g.IP)
-		case groupDomain:
-			key = cmp.Or(domainOf(g.Host), g.IP)
-		}
-		m := merged[key]
-		if m == nil {
-			m = &api.ConnectionGroup{Key: key, FirstSeenAt: g.First, LastSeenAt: g.Last}
-			merged[key] = m
-		}
-		m.Count += g.Count
-		m.FirstSeenAt, m.LastSeenAt = min(m.FirstSeenAt, g.First), max(m.LastSeenAt, g.Last)
-	}
-	out := make([]api.ConnectionGroup, 0, len(merged))
-	for _, g := range merged {
-		out = append(out, *g)
-	}
-	slices.SortFunc(out, func(a, b api.ConnectionGroup) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Key, b.Key))
-	})
-	return out, nil
-}
-
-// domainOf is the registered domain of host: the public suffix and one
-// label more. A host that is a suffix itself, or a single label, is its own
-// domain.
-func domainOf(host string) string {
-	if host == "" {
-		return ""
-	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if d, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
-		return d
-	}
-	return host
 }
 
 // rowData is a row of the log as an answer gives it, with the proof of its
@@ -294,7 +221,8 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 			return nil, logFailed()
 		}
 		if !found {
-			return nil, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections and their numbers",
+			return nil, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections and their numbers; "+
+				"a name of digits only is a connection's number, so name such a program by its path",
 				"there is no connection %d", id)
 		}
 		row := rowData(r)
@@ -351,10 +279,12 @@ func ambiguous(name string, paths []string) *out.Error {
 		quoted[i] = strconv.Quote(p)
 	}
 	hint := "name one by its path: " + strings.Join(quoted, ", ")
+	count := strconv.Itoa(len(paths))
 	if len(paths) > maxChoices {
 		hint += ", and more"
+		count = "more than " + strconv.Itoa(maxChoices)
 	}
-	return out.Errf(out.ProgramInvalid, hint, "%d programs are named %.64q", len(shown), name)
+	return out.Errf(out.ProgramInvalid, hint, "%s programs are named %.64q", count, name)
 }
 
 func programData(path string, st store.ProgramStats) api.ProgramData {
