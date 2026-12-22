@@ -112,7 +112,7 @@ esac
 say "Install the previous build ($prev)"
 install_version "$prev"
 z=$(zoyya_of "$prev")
-expect 0 "$z" version
+expect 0 "$z" version -o text
 has "zoyya $prev"
 
 say "First run, before the service is installed"
@@ -167,15 +167,21 @@ expect 0 grep 'Max locked memory' "/proc/$pid/limits"
 has unlimited
 # ProtectSystem=strict and ProtectHome=read-only, seen from zoyyad's own
 # mount namespace: its three folders and /sys are writable, nothing else.
+# A folder, not a file: the bpf file system takes folders and pins only.
+# No dot in the name: the bpf file system refuses one with EPERM, as dots
+# are reserved there (bpf_lookup, kernel/bpf/inode.c).
+probe=zoyya-rehearsal
 for p in /etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya; do
-	# mkdir: the bpf file system takes folders and pins, no plain files.
-	nsenter -t "$pid" -m -- sh -c "mkdir $p/.rehearsal && rmdir $p/.rehearsal" || fail "zoyyad cannot write $p"
+	nsenter -t "$pid" -m -- sh -c "mkdir $p/$probe && rmdir $p/$probe" || fail "zoyyad cannot write $p"
 done
+# Each must fail because the mount is read-only, not for another reason.
 for p in /usr /etc /var /root /home; do
-	nsenter -t "$pid" -m -- sh -c "mkdir $p/.zoyya-rehearsal" 2>/dev/null && {
-		rmdir "$p/.zoyya-rehearsal"
+	if why=$(nsenter -t "$pid" -m -- mkdir "$p/$probe" 2>&1); then
+		rmdir "$p/$probe"
 		fail "zoyyad can write $p"
-	}
+	elif ! grep -q 'Read-only file system' <<<"$why"; then
+		fail "$p is not read-only to zoyyad, it fails otherwise: $why"
+	fi
 done
 for p in /etc/zoyya:755 /var/lib/zoyya:700 /run/zoyya:755 /sys/fs/bpf/zoyya:700; do
 	f=${p%%:*} mode=${p#*:}
@@ -275,7 +281,7 @@ pid=$(mainpid)
 install_version "$cand"
 [ "$kind" = archive ] && expect 0 "$(zoyya_of "$cand")" service install -o text
 until_ok 30 active
-expect 0 zoyya version
+expect 0 zoyya version -o text
 has "zoyya $cand"
 [ "$(mainpid)" != "$pid" ] || fail "the upgrade did not restart zoyyad on the new files"
 expect 0 ls -l "/proc/$(mainpid)/exe"

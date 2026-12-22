@@ -39,7 +39,9 @@ func MakePinFolder(path string) (sensor.Check, error) {
 // pinFolder makes the folder name in parent with mode 0700, or takes the one
 // there, and checks it through its own descriptor: a folder, not a link,
 // owned by owner, with no access for group or others. Only a folder this
-// call made gets its mode set, through its descriptor.
+// call made gets its mode set, through its descriptor. A name in a bpf file
+// system has no dot: the kernel refuses one with EPERM, because dots are
+// reserved there (bpf_lookup, kernel/bpf/inode.c).
 func pinFolder(parent, name string, owner uint32) error {
 	dir, err := unix.Open(parent, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
