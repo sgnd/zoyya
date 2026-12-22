@@ -671,3 +671,61 @@ func TestMigrationHookRunsForwardWithABackup(t *testing.T) {
 		t.Fatalf("backup: %v %v; want a 0600 copy", fi, err)
 	}
 }
+
+// Version 2 lets a row's host source be unconfirmed. A database of version
+// 1 keeps its rows, its indexes and its copy from before the migration.
+func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}}
+	s := open(t, o)
+	s.Observe(conn(time.Now(), "old.example"))
+	waitWritten(t, s, 1)
+	unconfirmed := conn(time.Now(), "new.example")
+	unconfirmed.HostSource = "unconfirmed"
+	s.Observe(unconfirmed)
+	waitWritten(t, s, 2)
+	if st := s.Stats(); st.Written != 1 || st.Failed != 1 {
+		t.Fatalf("stats %+v; version 1 takes no unconfirmed row", st)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o.migrations = migrations
+	s = open(t, o)
+	s.Observe(unconfirmed)
+	waitWritten(t, s, 1)
+	if st := s.Stats(); st.Written != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := raw(t, o.Dir)
+	rows, err := db.Query("SELECT host, host_source FROM connections ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var host, source string
+		if err := rows.Scan(&host, &source); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, host+" "+source)
+	}
+	if len(got) != 2 || got[0] != "old.example dns" || got[1] != "new.example unconfirmed" {
+		t.Fatalf("rows %v", got)
+	}
+	var indexes int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'connections' AND name LIKE 'connections_%'").Scan(&indexes); err != nil || indexes != 3 {
+		t.Fatalf("%d indexes on connections, %v", indexes, err)
+	}
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); err != nil {
+		t.Fatalf("no copy from before the migration: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO connections (seen_at, last_seen_at, account, program_id, direction, host_source, port, verdict, decided_by)
+		VALUES ('x', 'x', '1', 1, 'out', 'guessed', 1, 'allow', 'mode')`); err == nil {
+		t.Fatal("a host source outside the list was taken")
+	}
+}

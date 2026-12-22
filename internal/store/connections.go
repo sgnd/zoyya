@@ -25,7 +25,7 @@ type Connection struct {
 	Parents    []string // the program paths above it, nearest first
 	Direction  string   // out, in
 	Host       string
-	HostSource string // dns, flow, unknown
+	HostSource string // dns (a name zoyyad confirmed with its own lookup), unconfirmed, flow, unknown
 	IP         string
 	Port       uint16
 	Protocol   string
@@ -145,7 +145,7 @@ func oneOf(v string, set ...string) bool {
 
 func (c Connection) valid() bool {
 	return c.Program.Path != "" && oneOf(c.Direction, "out", "in") &&
-		oneOf(c.HostSource, "dns", "flow", "unknown") && oneOf(c.Verdict, "allow", "deny", "ask", "held") &&
+		oneOf(c.HostSource, "dns", "unconfirmed", "flow", "unknown") && oneOf(c.Verdict, "allow", "deny", "ask", "held") &&
 		oneOf(c.DecidedBy, "rule", "mode", "list", "fail") && c.RuleNumber >= 0
 }
 
