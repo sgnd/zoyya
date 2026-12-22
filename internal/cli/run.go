@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -31,6 +32,18 @@ type Env struct {
 	// Admin reports whether the command runs with admin rights (root).
 	// nil: it does not.
 	Admin func() bool
+	// Interrupt returns a context that ends on Ctrl-C or a request to stop
+	// (SIGTERM), so a command that follows new lines ends cleanly. nil: no
+	// signal is caught, and Ctrl-C ends the process the system's way.
+	Interrupt func(context.Context) (context.Context, context.CancelFunc)
+}
+
+// interrupt is Env.Interrupt, or a context that ends only by its cancel.
+func (e Env) interrupt() (context.Context, context.CancelFunc) {
+	if e.Interrupt == nil {
+		return context.WithCancel(context.Background())
+	}
+	return e.Interrupt(context.Background())
 }
 
 // IsPerson reports whether a person runs the command. Only Caller says so;

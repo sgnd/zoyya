@@ -67,6 +67,11 @@ func (a answer) reached() bool { return a.cause == nil }
 // ask sends one command to zoyyad. args is the object of the request's args,
 // nil for none.
 func (c call) ask(command string, args any, dryRun bool, timeout time.Duration) answer {
+	return c.askIn(context.Background(), command, args, dryRun, timeout)
+}
+
+// askIn is ask within ctx: when ctx ends, the request ends.
+func (c call) askIn(ctx context.Context, command string, args any, dryRun bool, timeout time.Duration) answer {
 	if c.env.Daemon == nil {
 		cause := errors.New("it is not wired to this command line")
 		return answer{err: unreachable(cause), cause: cause}
@@ -82,7 +87,7 @@ func (c call) ask(command string, args any, dryRun bool, timeout time.Duration) 
 	req.Approve = api.Approve{Yes: c.in.flags["yes"] == "true", AllowDangerous: c.in.flags["allow-dangerous"] == "true"}
 	req.Caller = api.Claim{Agent: c.env.isAgent()}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.env.Daemon(ctx, req)
 	if err != nil {

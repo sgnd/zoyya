@@ -3,8 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
+	"modernc.org/sqlite"
 )
 
 // Program is one program identity.
@@ -219,4 +226,472 @@ func programID(ctx context.Context, tx *sql.Tx, p Program, now string) (int64, e
 		RETURNING id`, clean(p.Path, MaxPath), clean(p.Ident, MaxShort), clean(p.SHA256, MaxShort),
 		clean(p.Signer, MaxShort), p.Signed, now).Scan(&id)
 	return id, err
+}
+
+// The reading of connection rows.
+
+// MaxPageBytes bounds the text of the rows, or of the groups, one call
+// returns: a page of the largest rows holds a few hundred of them, never the
+// rows of MaxConnectionPage, so a caller cannot make zoyyad hold more.
+const MaxPageBytes = 4 << 20
+
+// MaxConnectionPage is the most rows one Connections call returns, and the
+// most groups one ConnectionGroups call counts per page of its caller.
+const MaxConnectionPage = 10000
+
+// The directions a row may have; ConnectionQuery.Direction takes one, or ""
+// for both.
+const (
+	DirectionOut = "out"
+	DirectionIn  = "in"
+)
+
+// ConnectionQuery chooses connection rows. Every text is compared with the
+// text as the log keeps it, escapes included (clean), so a value copied
+// from the output finds its row.
+type ConnectionQuery struct {
+	Account   string    // "": every account
+	Since     time.Time // zero: from the first row
+	Until     time.Time // zero: to the last row; a row at Until is left out
+	Direction string    // DirectionOut, DirectionIn or "" for both
+	// Find is text that the program, the host or the address holds, in any
+	// case of the ASCII letters. "": no search.
+	Find string
+	// Focus is one program, domain, host or address: a row matches when its
+	// program is Focus or ends in "/"+Focus, its host is Focus or ends in
+	// "."+Focus in any case of the ASCII letters, or its address is Focus.
+	// "": no focus.
+	Focus string
+	// Hide is a program whose rows are left out; "": none.
+	Hide string
+	// Follow takes the oldest rows above After, as a follower reads them.
+	// Without it, the newest rows below Before, or from the newest row when
+	// Before is 0.
+	Follow        bool
+	Before, After int64
+	Limit         int // 1 to MaxConnectionPage; 0 means MaxConnectionPage
+}
+
+// ConnectionRow is one connection as the log keeps it.
+type ConnectionRow struct {
+	ID         int64    `json:"id"`
+	SeenAt     string   `json:"seen_at"` // UTC, RFC 3339 to the second
+	Account    string   `json:"account"`
+	Program    string   `json:"program"`
+	SHA256     string   `json:"sha256"` // "": not hashed (yet)
+	Parents    []string `json:"parents"`
+	Direction  string   `json:"direction"`
+	Host       string   `json:"host"`
+	HostSource string   `json:"host_source"`
+	IP         string   `json:"ip"`
+	Port       int      `json:"port"`
+	Protocol   string   `json:"protocol"`
+	Verdict    string   `json:"verdict"`
+	DecidedBy  string   `json:"decided_by"`
+	Mode       string   `json:"mode"`
+}
+
+// ConnectionPage is one answer of Connections.
+type ConnectionPage struct {
+	// Rows in the order the query reads them: the newest first, or with
+	// Follow the oldest first.
+	Rows []ConnectionRow
+	// Last is the highest id in the log when it was read: the place to go on
+	// from with After, so a follower sees only rows written after it.
+	Last int64
+	// More says rows past the last one returned match too.
+	More bool
+}
+
+func (q ConnectionQuery) check() (ConnectionQuery, error) {
+	switch {
+	case q.Limit < 0 || q.Limit > MaxConnectionPage:
+		return q, fmt.Errorf("limit %d is outside 0 to %d", q.Limit, MaxConnectionPage)
+	case q.Before < 0 || q.After < 0:
+		return q, errors.New("a row id is negative")
+	case q.Follow && q.Before > 0:
+		return q, errors.New("a follower reads above after, not below before")
+	case !q.Follow && q.After > 0:
+		return q, errors.New("after is a follower's place: set follow")
+	case q.Direction != "" && q.Direction != DirectionOut && q.Direction != DirectionIn:
+		return q, fmt.Errorf("unknown direction %q", clean(q.Direction, MaxShort))
+	case len(q.Find) > MaxPath || len(q.Focus) > MaxPath || len(q.Hide) > MaxPath:
+		return q, fmt.Errorf("a text to search is longer than %d bytes", MaxPath)
+	}
+	if q.Limit == 0 {
+		q.Limit = MaxConnectionPage
+	}
+	return q, nil
+}
+
+// where is the condition of q over connections c joined with programs p,
+// and its arguments.
+func (q ConnectionQuery) where() (string, []any) {
+	w := " WHERE 1 = 1"
+	var args []any
+	add := func(cond string, a ...any) {
+		w += " AND " + cond
+		args = append(args, a...)
+	}
+	if q.Account != "" {
+		add("c.account = ?", q.Account)
+	}
+	if !q.Since.IsZero() {
+		add("c.seen_at >= ?", q.Since.UTC().Format(timeFormat))
+	}
+	if !q.Until.IsZero() {
+		add("c.seen_at < ?", q.Until.UTC().Format(timeFormat))
+	}
+	if q.Direction != "" {
+		add("c.direction = ?", q.Direction)
+	}
+	if q.Find != "" {
+		// instr, not LIKE: no character of the text is a pattern.
+		add("(instr(lower(p.path), lower(?)) > 0 OR instr(lower(c.host), lower(?)) > 0 OR instr(lower(c.ip), lower(?)) > 0)",
+			q.Find, q.Find, q.Find)
+	}
+	if q.Focus != "" {
+		// A path is matched as it is, a host in any case of the ASCII
+		// letters, as DNS compares names.
+		add(`(p.path = ? OR substr(p.path, -length(?) - 1) = '/' || ?
+			OR lower(c.host) = lower(?) OR substr(lower(c.host), -length(?) - 1) = '.' || lower(?) OR c.ip = ?)`,
+			q.Focus, q.Focus, q.Focus, q.Focus, q.Focus, q.Focus, q.Focus)
+	}
+	if q.Hide != "" {
+		add("p.path != ?", q.Hide)
+	}
+	return w, args
+}
+
+const connectionColumns = `c.id, c.seen_at, c.account, p.path, p.sha256, c.parents, c.direction, c.host,
+	c.host_source, c.ip, c.port, c.protocol, c.verdict, c.decided_by, c.mode`
+
+func scanConnection(rows interface{ Scan(...any) error }) (ConnectionRow, error) {
+	var r ConnectionRow
+	var parents string
+	if err := rows.Scan(&r.ID, &r.SeenAt, &r.Account, &r.Program, &r.SHA256, &parents, &r.Direction, &r.Host,
+		&r.HostSource, &r.IP, &r.Port, &r.Protocol, &r.Verdict, &r.DecidedBy, &r.Mode); err != nil {
+		return r, err
+	}
+	// The list was written by parentsJSON; a row someone edited by hand into
+	// something else shows no parents rather than failing the whole read.
+	if json.Unmarshal([]byte(parents), &r.Parents) != nil || r.Parents == nil {
+		r.Parents = []string{}
+	}
+	return r, nil
+}
+
+// readTx runs f in one read transaction, so every query of f sees the log
+// as it was at one moment, while the writer goes on.
+func (s *Store) readTx(ctx context.Context, f func(*sql.Tx) error) error {
+	if s.isClosed() {
+		return ErrClosed
+	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // a read changes nothing to commit
+	return f(tx)
+}
+
+// Connections returns the rows q chooses, at most q.Limit.
+func (s *Store) Connections(ctx context.Context, q ConnectionQuery) (ConnectionPage, error) {
+	q, err := q.check()
+	if err != nil {
+		return ConnectionPage{}, err
+	}
+	var page ConnectionPage
+	err = s.readTx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(id), 0) FROM connections").Scan(&page.Last); err != nil {
+			return err
+		}
+		w, args := q.where()
+		order := " ORDER BY c.id DESC"
+		switch {
+		case q.Follow:
+			// Ids only grow while a row stays. When every row up to After
+			// was pruned, the log was emptied and ids started again from 1:
+			// each row there now came after the follower's last read.
+			after := q.After
+			if after > page.Last {
+				after = 0
+			}
+			w += " AND c.id > ?"
+			args = append(args, after)
+			order = " ORDER BY c.id"
+		case q.Before > 0:
+			w += " AND c.id < ?"
+			args = append(args, q.Before)
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT "+connectionColumns+
+			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+order+" LIMIT ?", append(args, q.Limit+1)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		size := 0
+		for rows.Next() {
+			if len(page.Rows) == q.Limit || size >= MaxPageBytes {
+				page.More = true
+				break
+			}
+			r, err := scanConnection(rows)
+			if err != nil {
+				return err
+			}
+			page.Rows = append(page.Rows, r)
+			size += r.textBytes()
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return ConnectionPage{}, err
+	}
+	return page, nil
+}
+
+// textBytes is the size of the text of r, about what it takes in memory
+// and in an answer before escaping.
+func (r ConnectionRow) textBytes() int {
+	n := 64 + len(r.SeenAt) + len(r.Account) + len(r.Program) + len(r.SHA256) + len(r.Direction) + len(r.Host) +
+		len(r.HostSource) + len(r.IP) + len(r.Protocol) + len(r.Verdict) + len(r.DecidedBy) + len(r.Mode)
+	for _, p := range r.Parents {
+		n += len(p) + 16
+	}
+	return n
+}
+
+// The groupings of ConnectionGroups.
+const (
+	GroupProgram = "program"
+	GroupDomain  = "domain" // the host's registered domain; the address of a row with no host
+	GroupServer  = "server" // the host in lower case; the address of a row with no host
+)
+
+// groupKeys are the SQL of each grouping's key.
+var groupKeys = map[string]string{
+	GroupProgram: "p.path",
+	GroupDomain:  "CASE WHEN c.host = '' THEN c.ip ELSE zoyya_domain(c.host) END",
+	GroupServer:  "CASE WHEN c.host = '' THEN c.ip ELSE lower(c.host) END",
+}
+
+// DomainOf is the registered domain of host: its public suffix and one
+// label more, by the public suffix list built into zoyyad, in lower case.
+// A host that is a suffix itself, or a single label, is its own domain. It
+// looks nothing up.
+func DomainOf(host string) string {
+	if host == "" {
+		return ""
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if d, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return d
+	}
+	return host
+}
+
+// zoyya_domain is DomainOf in SQL, so a grouping by domain is counted,
+// ordered and cut into pages inside SQLite, and zoyyad holds one page of it.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("zoyya_domain", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			host, _ := args[0].(string)
+			return DomainOf(host), nil
+		})
+}
+
+// ConnectionGroup counts the rows of one program, domain or server.
+type ConnectionGroup struct {
+	Key         string
+	Count       int64
+	First, Last string // seen_at of the first and the last row
+}
+
+// GroupPage is one page of ConnectionGroups.
+type GroupPage struct {
+	Groups []ConnectionGroup
+	More   bool // groups past this page match too
+}
+
+// ConnectionGroups counts the rows q chooses per program, domain or server,
+// the largest group first, then by key: the page after offset groups, at
+// most q.Limit of them and MaxPageBytes of keys. q.Follow, q.Before and
+// q.After are not used.
+func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by string, offset int) (GroupPage, error) {
+	q.Follow, q.Before, q.After = false, 0, 0
+	q, err := q.check()
+	if err != nil {
+		return GroupPage{}, err
+	}
+	key, ok := groupKeys[by]
+	switch {
+	case !ok:
+		return GroupPage{}, fmt.Errorf("unknown grouping %q", clean(by, MaxShort))
+	case offset < 0:
+		return GroupPage{}, errors.New("the offset is negative")
+	}
+	var page GroupPage
+	err = s.readTx(ctx, func(tx *sql.Tx) error {
+		w, args := q.where()
+		rows, err := tx.QueryContext(ctx, "SELECT "+key+", count(*), min(c.seen_at), max(c.seen_at)"+
+			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+
+			" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?", append(args, q.Limit+1, offset)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		size := 0
+		for rows.Next() {
+			if len(page.Groups) == q.Limit || size >= MaxPageBytes {
+				page.More = true
+				break
+			}
+			var g ConnectionGroup
+			if err := rows.Scan(&g.Key, &g.Count, &g.First, &g.Last); err != nil {
+				return err
+			}
+			page.Groups = append(page.Groups, g)
+			size += 96 + len(g.Key)
+		}
+		return rows.Err()
+	})
+	return page, err
+}
+
+// Connection returns the row with id, when it is there and, with account
+// set, that account's.
+func (s *Store) Connection(ctx context.Context, id int64, account string) (ConnectionRow, bool, error) {
+	var r ConnectionRow
+	found := false
+	err := s.readTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		r, err = scanConnection(tx.QueryRowContext(ctx, "SELECT "+connectionColumns+
+			" FROM connections c JOIN programs p ON p.id = c.program_id WHERE c.id = ? AND (? = '' OR c.account = ?)",
+			id, account, account))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		found = true
+		return nil
+	})
+	return r, found, err
+}
+
+// ProgramsNamed returns the programs with rows, of account when it is set,
+// whose text is name or ends in "/"+name: at most max, in order.
+func (s *Store) ProgramsNamed(ctx context.Context, name, account string, max int) ([]string, error) {
+	if len(name) > MaxPath {
+		return nil, fmt.Errorf("a program name is longer than %d bytes", MaxPath)
+	}
+	var paths []string
+	err := s.readTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.path FROM programs p
+			WHERE (p.path = ? OR substr(p.path, -length(?) - 1) = '/' || ?)
+			AND EXISTS (SELECT 1 FROM connections c WHERE c.program_id = p.id AND (? = '' OR c.account = ?))
+			ORDER BY p.path LIMIT ?`, name, name, name, account, account, max)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				return err
+			}
+			paths = append(paths, p)
+		}
+		return rows.Err()
+	})
+	return paths, err
+}
+
+// MaxServers is the most servers ProgramStats lists.
+const MaxServers = 20
+
+// ServerCount counts the rows of one program to one server, port and
+// protocol. The host is in lower case: DNS names do not differ by case.
+type ServerCount struct {
+	Host     string `json:"host"`
+	IP       string `json:"ip"` // for a row with no host; "" when Host is set
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+	Count    int64  `json:"count"`
+	Last     string `json:"last_seen_at"`
+}
+
+// HashCount counts the rows of one program with one hash of its file.
+type HashCount struct {
+	SHA256 string `json:"sha256"` // "": rows written before the file was hashed
+	Count  int64  `json:"count"`
+}
+
+// ProgramStats are the counts of one program's rows.
+type ProgramStats struct {
+	Count       int64
+	First, Last string // seen_at
+	Accounts    int64  // how many accounts the rows are of
+	Servers     int64  // how many servers, ports and protocols
+	// Top are the servers with the most rows, at most MaxServers.
+	Top    []ServerCount
+	Hashes []HashCount // the most rows first
+	// Newest is the newest row of the program.
+	Newest ConnectionRow
+}
+
+// ProgramStats counts the rows of the program with this text, of account
+// when it is set. found is false when it has none.
+func (s *Store) ProgramStats(ctx context.Context, path, account string) (st ProgramStats, found bool, err error) {
+	const from = " FROM connections c JOIN programs p ON p.id = c.program_id WHERE p.path = ? AND (? = '' OR c.account = ?)"
+	args := []any{path, account, account}
+	err = s.readTx(ctx, func(tx *sql.Tx) error {
+		var first, last sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT count(*), min(c.seen_at), max(c.seen_at), count(DISTINCT c.account),"+
+			" count(DISTINCT lower(c.host) || ' ' || CASE WHEN c.host = '' THEN c.ip ELSE '' END || ' ' || c.port || ' ' || c.protocol)"+
+			from, args...).Scan(&st.Count, &first, &last, &st.Accounts, &st.Servers); err != nil {
+			return err
+		}
+		if st.Count == 0 {
+			return nil
+		}
+		found, st.First, st.Last = true, first.String, last.String
+		var err error
+		if st.Newest, err = scanConnection(tx.QueryRowContext(ctx, "SELECT "+connectionColumns+from+
+			" ORDER BY c.id DESC LIMIT 1", args...)); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT lower(c.host), CASE WHEN c.host = '' THEN c.ip ELSE '' END, c.port, c.protocol,"+
+			" count(*), max(c.seen_at)"+from+" GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC, 6 DESC LIMIT ?", append(args, MaxServers)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sc ServerCount
+			if err := rows.Scan(&sc.Host, &sc.IP, &sc.Port, &sc.Protocol, &sc.Count, &sc.Last); err != nil {
+				return err
+			}
+			st.Top = append(st.Top, sc)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		hrows, err := tx.QueryContext(ctx, "SELECT p.sha256, count(*)"+from+" GROUP BY 1 ORDER BY 2 DESC, 1", args...)
+		if err != nil {
+			return err
+		}
+		defer hrows.Close()
+		for hrows.Next() {
+			var h HashCount
+			if err := hrows.Scan(&h.SHA256, &h.Count); err != nil {
+				return err
+			}
+			st.Hashes = append(st.Hashes, h)
+		}
+		return hrows.Err()
+	})
+	return st, found, err
 }

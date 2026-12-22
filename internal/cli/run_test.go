@@ -57,7 +57,8 @@ func decode(t *testing.T, s string) envelope {
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
 		"config show": true, "config get": true, "config set": true,
-		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true}
+		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true,
+		"connection list": true, "connection show": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -86,8 +87,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 54 {
-		t.Fatalf("%d unbuilt leaves ran, want 54", n)
+	if n != 52 {
+		t.Fatalf("%d unbuilt leaves ran, want 52", n)
 	}
 }
 
@@ -108,7 +109,7 @@ func TestARealCommandLineReachesTheCommand(t *testing.T) {
 	for _, args := range [][]string{
 		{"rule", "create", "--program", "Spotify", "--action", "deny"},
 		{"run", "--allow", "github.com", "--", "npm", "install"},
-		{"connection", "list", "--follow", "--since", "1h", "-n", "5"},
+		{"connection", "traffic", "list", "--group", "program", "--since", "1h", "-n", "5"},
 		{"rule", "remove", "3", "4", "5", "6", "--yes"},
 	} {
 		e := decode(t, run(t, false, args...).stdout)

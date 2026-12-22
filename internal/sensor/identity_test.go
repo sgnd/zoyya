@@ -3,6 +3,7 @@ package sensor
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"testing"
 )
 
@@ -218,10 +219,12 @@ func TestDisplay(t *testing.T) {
 		{"proven", Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: WhyProven}, "curl", "/usr/bin/curl"},
 		{"not on the host", Program{Shown: "/usr/bin/curl", Why: WhyNotOnHost}, "curl", "not on the host: /usr/bin/curl"},
 		{"gone", Program{Why: WhyGone}, "curl", "unknown (curl)"},
-		{"another file", Program{Shown: "/usr/bin/wget", Why: WhyExeDiffers}, "wget", "unknown (wget)"},
+		{"not on the host, nothing shown", Program{Why: WhyNotOnHost}, "curl", "unknown (curl)"},
+		{"another file", Program{Shown: "/usr/bin/wget", Why: WhyExeDiffers}, "wget", "unknown, file or process changed (wget)"},
 		{"the executable changed", Program{Why: WhyExeChanged}, "curl", "unknown, executable changed (curl)"},
 		{"no exec record", Program{Why: WhyNoExecRecord}, "curl", "unknown, no exec record (curl)"},
 		{"exec since the connect", Program{Why: WhyExecSince}, "bash", "unknown, ran exec since it connected (bash)"},
+		{"exec record lost", Program{Why: WhyRecordLost}, "sh", "unknown, exec record lost (sh)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -229,6 +232,61 @@ func TestDisplay(t *testing.T) {
 				t.Fatalf("Display = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// ParseDisplay reads back every text Display writes, with the name of the
+// process however odd it is: brackets, the words of another cause, a path.
+func TestParseDisplayReadsEveryTextDisplayWrites(t *testing.T) {
+	comms := []string{"curl", "a (b)", "x)", "unknown (y)", ", no exec record (z", "/usr/bin/fake", ""}
+	for why := WhyGone; why <= WhyProven; why++ {
+		for _, comm := range comms {
+			p := Program{Why: why, Shown: "/opt/app"}
+			if why == WhyProven {
+				p.Path = "/usr/bin/curl"
+			}
+			text := p.Display(comm)
+			got := ParseDisplay(text)
+			switch why {
+			case WhyProven:
+				if got != (Proof{Proof: ProofProven, Name: "/usr/bin/curl"}) {
+					t.Errorf("%q: %+v", text, got)
+				}
+			case WhyNotOnHost:
+				if got != (Proof{Proof: ProofNotOnHost, Name: "/opt/app"}) {
+					t.Errorf("%q: %+v", text, got)
+				}
+			default:
+				if got.Proof != ProofUnknown || got.Name != comm {
+					t.Errorf("why %d, %q: %+v", why, text, got)
+				}
+				if want := reasonOf(why); got.Reason != want {
+					t.Errorf("why %d, %q: reason %q, want %q", why, text, got.Reason, want)
+				}
+			}
+		}
+	}
+}
+
+// reasonOf is the reason word of each step, written out by hand.
+func reasonOf(w Why) string {
+	return map[Why]string{
+		WhyGone: ReasonNotKnown, WhyNoExecRecord: "no_exec_record", WhyExeChanged: "executable_changed",
+		WhyExecSince: "exec_since_connect", WhyRecordLost: "exec_record_lost", WhyExeDiffers: "process_changed",
+	}[w]
+}
+
+// A text Display never writes is never proven: only a leading "/" is.
+func TestParseDisplayNeverProvesAStrangeText(t *testing.T) {
+	for _, text := range []string{"", "usr/bin/curl", " /usr/bin/curl", "unknown", "unknown, gone", "unknown, no exec record",
+		"Unknown (curl)", "not on the host:/x", "\\x2fusr"} {
+		got := ParseDisplay(text)
+		if got.Proof == ProofProven {
+			t.Errorf("%q is read as proven", text)
+		}
+		if got.Proof == ProofUnknown && !slices.Contains(Reasons(), got.Reason) {
+			t.Errorf("%q: reason %q is not a reason word", text, got.Reason)
+		}
 	}
 }
 
