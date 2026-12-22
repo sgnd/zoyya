@@ -3,6 +3,7 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -11,9 +12,18 @@ import (
 // whose sockets alone give host names. zoyyad must live in it: a cookie it
 // read in a namespace of its own would make answers to that namespace's
 // sockets count, and those of the host's not.
+//
+// A network namespace belongs to a thread, not to the process: setns moves
+// one thread, and /proc/self names the process's first thread, which some
+// other part of the program may have moved (Go never ends its first thread,
+// so a goroutine that joins another namespace there and ends leaves it in
+// that namespace). So the check and the socket that gives the cookie run on
+// one locked thread, and the check reads that thread's own namespace.
 func hostNetns() (uint64, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	var self, init unix.Stat_t
-	if err := unix.Stat("/proc/self/ns/net", &self); err != nil {
+	if err := unix.Stat("/proc/thread-self/ns/net", &self); err != nil {
 		return 0, fmt.Errorf("reading the network namespace of zoyyad: %w", err)
 	}
 	if err := unix.Stat("/proc/1/ns/net", &init); err != nil {

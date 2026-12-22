@@ -180,6 +180,8 @@ func helper(mode string) error {
 		return tunnelsClient()
 	case "dns":
 		return dnsClient()
+	case "hostns":
+		return hostNetnsFromTwoThreads()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }
@@ -2701,5 +2703,70 @@ func TestTheSensorKnowsTheHostNetworkNamespace(t *testing.T) {
 	c := checkNamed(t, s, "host names")
 	if c.Status == sensor.Fail && strings.Contains(c.Message, "namespace") {
 		t.Fatalf("doctor: %+v", c)
+	}
+}
+
+// hostNetnsResult is what mode hostns found.
+type hostNetnsResult struct {
+	OnLeader  bool   // the thread that left the host's namespace was the process's first
+	Elsewhere string // what hostNetns said on that thread
+	Here      string // and on another thread
+}
+
+// hostNetnsFromTwoThreads moves the thread of the main goroutine (at the
+// start of the process, its first thread, which /proc/self names) into a
+// new network namespace, then asks hostNetns on that thread and on another
+// one, and says what each answered.
+func hostNetnsFromTwoThreads() error {
+	runtime.LockOSThread() // never unlocked: the process ends with it moved
+	res := hostNetnsResult{OnLeader: unix.Gettid() == os.Getpid()}
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		return err
+	}
+	say := func(err error) string {
+		if err != nil {
+			return err.Error()
+		}
+		return ""
+	}
+	_, err := hostNetns()
+	res.Elsewhere = say(err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := hostNetns()
+		done <- err
+	}()
+	res.Here = say(<-done)
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// The host namespace is judged on the thread that reads it: a thread moved
+// into another network namespace, the process's first one included, is
+// refused there, and another thread of the same process still finds the
+// host's. Before, the check read /proc/self, the first thread's, while the
+// cookie came from a socket of the calling thread: a moved first thread
+// turned names off for the whole process, and a moved calling thread gave
+// another namespace's cookie as the host's.
+func TestTheHostNamespaceIsJudgedPerThread(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = withMode("hostns")
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("mode hostns: %v", err)
+	}
+	var res hostNetnsResult
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatalf("mode hostns said %q: %v", b, err)
+	}
+	if !strings.Contains(res.Elsewhere, "network namespace of its own") {
+		t.Errorf("on the moved thread (the first: %v) hostNetns said %q, want a refusal", res.OnLeader, res.Elsewhere)
+	}
+	if res.Here != "" {
+		t.Errorf("on another thread (the moved one the first: %v) hostNetns said %q, want the host's namespace", res.OnLeader, res.Here)
 	}
 }
