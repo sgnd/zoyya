@@ -3,13 +3,20 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/names"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
@@ -54,7 +61,7 @@ func connRows(t *testing.T, dir string) []connRow {
 // this step holds nothing, with the program proven or marked unknown.
 func TestObserverWritesARowForEachConnect(t *testing.T) {
 	st, dir := openLog(t)
-	o := Observer{Log: st}
+	o := &Observer{Log: st}
 	o.Observe(sensor.Event{Seen: time.Now(), UID: 1000, Comm: "curl",
 		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
 		IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6})
@@ -89,7 +96,7 @@ func TestObserverWritesARowForEachConnect(t *testing.T) {
 func TestObserverWritesTheProgramsHash(t *testing.T) {
 	const sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	st, dir := openLog(t)
-	o := Observer{Log: st}
+	o := &Observer{Log: st}
 	o.Observe(sensor.Event{Seen: time.Now(), Comm: "curl", IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6,
 		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven, Hash: sum}})
 	o.Observe(sensor.Event{Seen: time.Now(), Comm: "dig", IP: netip.MustParseAddr("192.0.2.53"), Port: 53, Protocol: 17,
@@ -128,7 +135,7 @@ func TestObserverWritesTheProgramsHash(t *testing.T) {
 // marked unknown, and a chain that is not whole ends in "unknown".
 func TestObserverWritesTheParents(t *testing.T) {
 	st, dir := openLog(t)
-	o := Observer{Log: st}
+	o := &Observer{Log: st}
 	git := sensor.Parent{Program: sensor.Program{Path: "/usr/bin/git", Shown: "/usr/bin/git", Why: sensor.WhyProven}, Comm: "git"}
 	fake := sensor.Parent{Program: sensor.Program{Shown: "/usr/bin/git", Why: sensor.WhyNotOnHost}, Comm: "git"}
 	initp := sensor.Parent{Program: sensor.Program{Path: "/sbin/init", Shown: "/sbin/init", Why: sensor.WhyProven}, Comm: "init"}
@@ -178,5 +185,249 @@ func TestObserverWritesTheParents(t *testing.T) {
 
 // With no log, an observed connect is dropped without a fault.
 func TestObserverWithoutALogDropsTheRow(t *testing.T) {
-	Observer{}.Observe(sensor.Event{Comm: "curl"})
+	(&Observer{}).Observe(sensor.Event{Comm: "curl"})
+}
+
+// silentResolver never answers: each lookup waits for its context.
+type silentResolver struct{ asked atomic.Int64 }
+
+func (r *silentResolver) LookupNetIP(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+	r.asked.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// tableResolver answers from its table at once.
+type tableResolver map[string][]netip.Addr
+
+func (r tableResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	return r[host], nil
+}
+
+func rulesFrom(t *testing.T, src string) func() (*rules.Matcher, rules.Query) {
+	t.Helper()
+	set, err := rules.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := rules.NewMatcher(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() (*rules.Matcher, rules.Query) { return m, rules.Query{Now: time.Now()} }
+}
+
+// named is a connect of curl to 192.0.2.10 with the names given.
+func named(pid uint32, ns ...sensor.Name) sensor.Event {
+	return sensor.Event{Seen: time.Now(), UID: 1000, Comm: "curl", Process: sensor.ProcessKey{PID: pid, Start: 1},
+		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
+		IP:      netip.MustParseAddr("192.0.2.10"), Port: 443, Protocol: 6, Names: ns}
+}
+
+// waitWritten waits until the log wrote n rows.
+func waitWritten(t *testing.T, st *store.Store, n uint64, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for st.Stats().Written < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d rows written after %v, want %d", st.Stats().Written, within, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// runObserver runs o until the test ends, and returns the function that
+// stops it and waits for its end.
+func runObserver(t *testing.T, o *Observer) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		o.Run(ctx)
+	}()
+	stop = func() {
+		cancel()
+		<-done
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+const allowAllowed = "[[rule]]\nhost = \"allowed.example\"\naction = \"allow\"\n"
+
+// A name from DNS answers is shown as not confirmed until zoyyad confirms
+// it; without lookups it stays so.
+func TestObserverShowsANameAsNotConfirmed(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st}
+	o.Observe(named(1, sensor.Name{Host: "allowed.example", Own: true, TTL: 60}))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	if len(got) != 1 || got[0].host != "allowed.example" || got[0].hostSource != "unconfirmed" {
+		t.Fatalf("rows %+v", got)
+	}
+}
+
+// When an allow rule would match through a name that is not confirmed,
+// the name is looked up; the row waits for the lookup and then shows the
+// name as confirmed (dns), and a later connect finds it confirmed at once.
+func TestObserverConfirmsANameAnAllowRuleNeeds(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st, Rules: rulesFrom(t, allowAllowed),
+		Lookups: names.NewPool(tableResolver{"allowed.example.": {netip.MustParseAddr("192.0.2.10")}})}
+	stop := runObserver(t, o)
+	waitRun(t, o)
+	name := sensor.Name{Host: "allowed.example", Own: true, TTL: 60}
+	o.Observe(named(1, name))
+	waitWritten(t, st, 1, 5*time.Second)
+	o.Observe(named(1, name))
+	waitWritten(t, st, 2, 5*time.Second)
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	if len(got) != 2 || got[0].hostSource != "dns" || got[1].hostSource != "dns" || got[0].host != "allowed.example" {
+		t.Fatalf("rows %+v", got)
+	}
+	if c := o.Lookups.Counts(); c.Started != 1 || c.Confirmed != 1 {
+		t.Fatalf("lookups %+v", c)
+	}
+}
+
+// pendingRows is how many rows wait for a lookup.
+func pendingRows(o *Observer) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, p := range o.pending {
+		if !p.done {
+			n++
+		}
+	}
+	return n
+}
+
+// waitRun waits until Run took the observer, so lookups may start.
+func waitRun(t *testing.T, o *Observer) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		o.mu.Lock()
+		running := o.ctx != nil
+		o.mu.Unlock()
+		if running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Run did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// With a resolver that never answers, the rows that need no lookup are
+// written at once while a row waits; the waiting row is written after
+// names.LookupTime with its name not confirmed; within the 5 seconds a
+// timeout is kept, the same name is not looked up again and its rows are
+// written at once; and nothing is left running after the stop.
+func TestObserverGoesOnWhileTheResolverIsSilent(t *testing.T) {
+	before := runtime.NumGoroutine()
+	st, dir := openLog(t)
+	r := &silentResolver{}
+	o := &Observer{Log: st, Rules: rulesFrom(t, allowAllowed), Lookups: names.NewPool(r)}
+	stop := runObserver(t, o)
+	waitRun(t, o)
+	start := time.Now()
+	name := sensor.Name{Host: "allowed.example", Own: true, TTL: 60}
+	o.Observe(named(1, name))
+	for i := range 100 {
+		o.Observe(named(uint32(100 + i)))
+	}
+	if took := time.Since(start); took >= names.LookupTime/2 || pendingRows(o) != 1 {
+		t.Fatalf("the rows that need no lookup took %v, %d rows wait; want them queued at once, one waiting", took, pendingRows(o))
+	}
+	for pendingRows(o) != 0 {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the waiting row was never written")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if took := time.Since(start); took < names.LookupTime {
+		t.Fatalf("the waiting row was written after %v, before its lookup's time", took)
+	}
+	o.Observe(named(1, name))
+	if n := pendingRows(o); n != 0 {
+		t.Fatalf("%d rows wait for a pair whose timeout is kept", n)
+	}
+	if n := r.asked.Load(); n != 1 {
+		t.Fatalf("%d lookups, want 1: a timed-out pair is kept 5 s", n)
+	}
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows := connRows(t, dir)
+	unconfirmed := 0
+	for _, row := range rows {
+		if row.host == "allowed.example" && row.hostSource == "unconfirmed" {
+			unconfirmed++
+		}
+	}
+	if len(rows) != 102 || unconfirmed != 2 {
+		t.Fatalf("%d rows, %d with the name not confirmed", len(rows), unconfirmed)
+	}
+	if c := o.Lookups.Counts(); c.Started != 1 || c.Errors != 1 {
+		t.Fatalf("lookups %+v", c)
+	}
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d goroutines after the stop, %d before", runtime.NumGoroutine(), before)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// One process has at most 64 rows waiting; its rows past them are written
+// at once, with the name not confirmed. At the stop every waiting row is
+// written.
+func TestObserverBoundsTheWaitingRows(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st, Rules: rulesFrom(t, allowAllowed), Lookups: names.NewPool(&silentResolver{})}
+	stop := runObserver(t, o)
+	waitRun(t, o)
+	name := sensor.Name{Host: "allowed.example", Own: true, TTL: 60}
+	for range maxPendingPerProcess + 6 {
+		o.Observe(named(1, name))
+	}
+	if waiting := pendingRows(o); waiting != maxPendingPerProcess {
+		t.Fatalf("%d rows wait, want %d", waiting, maxPendingPerProcess)
+	}
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := connRows(t, dir); len(rows) != maxPendingPerProcess+6 {
+		t.Fatalf("%d rows after the stop", len(rows))
+	}
+}
+
+// doctor's line of the lookups names each count, and is never a fault: a
+// name that was not confirmed only means its connection was decided by
+// its address.
+func TestLookupsCheck(t *testing.T) {
+	c := lookupsCheck(names.Counts{Started: 7, Confirmed: 4, Failed: 2, Errors: 1, Full: 3, TooOften: 5})
+	if c.Status != api.CheckOK || c.Name != "name lookups" {
+		t.Fatalf("%+v", c)
+	}
+	for _, part := range []string{"7 lookup(s) started", "4 name(s) confirmed", "2 not confirmed because the resolver answered without the address",
+		"1 because the lookup timed out", "3 request(s) skipped because 8 lookups ran already", "5 because a process asked more than 4 times"} {
+		if !strings.Contains(c.Message, part) {
+			t.Errorf("%q lacks %q", c.Message, part)
+		}
+	}
 }

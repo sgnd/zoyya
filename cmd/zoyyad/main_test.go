@@ -34,7 +34,7 @@ func TestZoyyadAnswersStatus(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
-	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil)
+	ln, srv, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestZoyyadRefusesAFolderOthersCanWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil, nil, nil); err == nil {
+	if ln, _, _, err := listen(context.Background(), filepath.Join(dir, "zoyyad.sock"), storeOptions(dir), nil, nil, nil, nil); err == nil {
 		_ = ln.Close()
 		t.Fatal("zoyyad started in a folder every account can write")
 	}
@@ -365,7 +365,7 @@ func storeOptions(dir string) config.Options {
 // zoyyad exits with the exit code the catalog gives an error's code, as
 // zoyya does: PLATFORM_UNSUPPORTED is 2, an error without a code is 1.
 func TestZoyyadExitsWithTheCodesExit(t *testing.T) {
-	_, _, _, err := listen(context.Background(), "", config.Options{}, nil, nil, nil)
+	_, _, _, err := listen(context.Background(), "", config.Options{}, nil, nil, nil, nil)
 	if got := exitCode(err); got != 2 {
 		t.Errorf("PLATFORM_UNSUPPORTED: exit %d; want 2 (err %v)", got, err)
 	}
@@ -483,7 +483,7 @@ func TestTheSocketFolderIs0755UnderAStrictUmask(t *testing.T) {
 	path := filepath.Join(dir, "run", "zoyyad.sock")
 
 	old := syscall.Umask(0o077)
-	ln, _, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil)
+	ln, _, _, err := listen(context.Background(), path, storeOptions(dir), nil, nil, nil, nil)
 	syscall.Umask(old)
 	if err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
@@ -30,6 +31,9 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkLastGood(),
 	}
 	checks = append(checks, s.sensorChecks()...)
+	if s.cfg.Sensor != nil && s.cfg.Lookups != nil {
+		checks = append(checks, lookupsCheck(s.cfg.Lookups.Counts()))
+	}
 	return api.DoctorData{Healthy: api.Healthy(checks), Checks: checks}, nil
 }
 
@@ -58,6 +62,16 @@ func (s *Server) sensorChecks() []api.Check {
 		checks = append(checks, fail(name, c.Message, fix))
 	}
 	return checks
+}
+
+// lookupsCheck is the doctor line of the lookups that confirm host names.
+// A name that failed is information, not a fault: its connection was
+// decided by its address, which is the rule.
+func lookupsCheck(c names.Counts) api.Check {
+	return pass("name lookups", fmt.Sprintf("%d lookup(s) started since zoyyad started: %d name(s) confirmed, "+
+		"%d not confirmed because the resolver answered without the address, %d because the lookup timed out or failed; "+
+		"%d request(s) skipped because %d lookups ran already, %d because a process asked more than %d times in a second",
+		c.Started, c.Confirmed, c.Failed, c.Errors, c.Full, names.MaxLookups, c.TooOften, names.LookupsPerProcess))
 }
 
 func fail(name, message, fix string) api.Check {

@@ -11,16 +11,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 )
@@ -60,7 +64,8 @@ func exitCode(err error) int {
 // `audit check` answer AUDIT_INVALID or LOG_FAILED. A log that does not close
 // at the stop, in its deadline or at all, ends run with LOG_FAILED. The
 // sensor sen (nil: none on this platform) runs beside the server, and each
-// connect it sees goes into the log.
+// connect it sees goes into the log, with the host name DNS answers gave
+// and whether zoyyad confirmed it.
 func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -83,7 +88,10 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	if closer != nil {
 		defer func() { err = errors.Join(err, closeLog(closer)) }()
 	}
-	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen)
+	// The lookups that confirm host names use Go's own resolver, which
+	// reads /etc/resolv.conf: the machine's configured resolvers.
+	lookups := names.NewPool(&net.Resolver{PreferGo: true})
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen, lookups)
 	if err != nil {
 		return err
 	}
@@ -93,12 +101,29 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
-	sensed := runSensor(sctx, sen, daemon.Observer{Log: log})
+	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups}
+	observed := make(chan struct{})
+	go func() {
+		defer close(observed)
+		obs.Run(sctx)
+	}()
+	sensed := runSensor(sctx, sen, obs)
 	err = srv.Serve(ctx, ln)
 	cancel()
 	<-watched
 	<-sensed
+	<-observed
 	return err
+}
+
+// rulesOf returns the rules in force in cfg, with the query of the active
+// profile, at each call.
+func rulesOf(cfg *config.Store) func() (*rules.Matcher, rules.Query) {
+	return func() (*rules.Matcher, rules.Query) {
+		snap := cfg.Current()
+		profile, _ := snap.Settings().Get("profile")
+		return snap.Matcher(), rules.Query{Profile: profile.Text, Now: time.Now()}
+	}
 }
 
 // runSensor runs sen into sink until ctx ends, and closes the channel it
@@ -154,7 +179,7 @@ func recordIn(log *store.Store, logErr error) config.Recorder {
 // the process umask around the bind, so no goroutine of zoyyad may make a
 // file meanwhile: the log's only goroutine writes rows into files that are
 // there already.
-func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor) (*transport.Listener, *daemon.Server, *config.Store, error) {
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor, lookups *names.Pool) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
@@ -174,7 +199,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen})
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err
