@@ -40,7 +40,14 @@ expect() {
 	printf '$ %s\n' "$*"
 	got=$("$@" 2>&1)
 	local rc=$?
-	[ -n "$got" ] && printf '%s\n' "$got"
+	# A long answer is summed up: GitHub's job log stops showing a step's
+	# output after a line of a few hundred KB, and the rest of the walk
+	# would be hidden there (the uploaded walk log keeps every line).
+	if [ "${#got}" -gt 65536 ]; then
+		printf '(%d bytes of output, the first 2000 shown)\n%s...\n' "${#got}" "${got:0:2000}"
+	elif [ -n "$got" ]; then
+		printf '%s\n' "$got"
+	fi
 	printf '(exit %d)\n' "$rc"
 	if [ "$rc" = "$want" ]; then ok "exit $rc"; else fail "exit $rc, want $want: $*"; fi
 }
@@ -70,9 +77,15 @@ active() { systemctl is-active --quiet "$unit"; }
 json() { python3 -c "import json,sys; e=json.load(sys.stdin); print($1)" <<<"$got"; }
 as_user() { runuser -u nobody -- "$@"; }
 # A TCP connect and a UDP send, from bash; the port is closed, the connect
-# and the send are seen all the same.
+# and the send are seen all the same. These processes end at once: one
+# that ended before zoyyad read /proc shows as `unknown (bash)`, as it
+# should, since the path is proven from the running process.
 tcp_to() { bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; true; }
 udp_to() { bash -c "echo zoyya-walk >/dev/udp/$1/$2" 2>/dev/null; true; }
+# The same, from a bash that lives a second after it, so zoyyad proves its
+# path. A failed redirection that is not on exec does not end the shell.
+tcp_to_held() { bash -c "{ : 3<>/dev/tcp/$1/$2; } 2>/dev/null; sleep 1"; true; }
+udp_to_held() { bash -c "echo zoyya-walk 2>/dev/null >/dev/udp/$1/$2; sleep 1"; true; }
 # dns_then_connect NAME: one process asks the machine's resolver for NAME
 # over UDP, as a program with its own DNS code does, then connects over TCP
 # to the first address of the answer, port 80. It prints that address.
@@ -280,8 +293,8 @@ has "No connection matches."
 expect 0 zoyya connection list -n 10 -o text
 
 say "Connections: real ones over TCP and UDP, and a DNS lookup, as root and as another account"
-tcp_to 127.0.0.1 9
-udp_to 127.0.0.1 9
+tcp_to_held 127.0.0.1 9
+udp_to_held 127.0.0.1 9
 expect 0 dns_then_connect example.com
 example_ip=$(tail -n 1 <<<"$got")
 as_user bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>/dev/null
@@ -410,8 +423,14 @@ sleep 2
 start=$(date +%s%N)
 expect 0 zoyya connection list --since 15m --focus 127.0.0.1 -n 0 -o json
 took=$((($(date +%s%N) - start) / 1000000))
+# Each of these bash processes ends right after its connect; one that ended
+# before zoyyad read /proc is `unknown (bash)`, the reason not_known. Both
+# forms count; the log says how many were not proven.
 check "connection list has the thousand connects, read in ${took} ms" \
-	[ "$(json "sum(1 for r in e['data']['connections'] if r['program'].endswith('/bash') and r['port']==9) >= 1000")" = True ]
+	[ "$(json "sum(1 for r in e['data']['connections'] if r['account']=='0' and r['protocol']=='tcp' and r['port']==9 and (r['program'].endswith('/bash') or r['program']=='unknown (bash)')) >= 1000")" = True ]
+check "a connect not proven says the process had ended" \
+	[ "$(json "all(r['reason']=='not_known' for r in e['data']['connections'] if r['program']=='unknown (bash)')")" = True ]
+ok "of them, $(json "sum(1 for r in e['data']['connections'] if r['program']=='unknown (bash)')") ended before zoyyad read /proc"
 start=$(date +%s%N)
 expect 0 zoyya connection list --since 15m --group program -o text
 took=$((($(date +%s%N) - start) / 1000000))
