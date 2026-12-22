@@ -144,8 +144,9 @@ func TestNoHashForFUSEOrAFileOverTheSizeBound(t *testing.T) {
 }
 
 // A read that passes the time bound gives no hash, and the cache keeps
-// that, so the file is not read again at the next event. So does a file
-// that grows past the size bound while it is read.
+// that for hashRetry, so the file is not read again at each event; after
+// that, the next event asks again. A file that grows past the size bound
+// while it is read keeps "no hash" past hashRetry.
 func TestNoHashForAReadOverTheBounds(t *testing.T) {
 	slow := func() *fakeExe {
 		f := abcFile()
@@ -162,18 +163,26 @@ func TestNoHashForAReadOverTheBounds(t *testing.T) {
 		new     func() *fakeExe
 		maxSize int64
 		maxTime time.Duration
+		retried bool // asked again after hashRetry
 	}{
-		{"over the time bound", slow, hashMaxSize, 20 * time.Millisecond},
-		{"past the size bound while read", grown, 16, hashMaxTime},
+		{"over the time bound", slow, hashMaxSize, 20 * time.Millisecond, true},
+		{"past the size bound while read", grown, 16, hashMaxTime, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := &opener{new: tt.new}
 			h := newHashes(o.open)
+			clock := time.Unix(1000, 0)
+			h.now = func() time.Time { return clock }
 			h.maxSize, h.maxTime = tt.maxSize, tt.maxTime
 			h.of(42, abcExe)
 			takeJob(t, h)
+			clock = clock.Add(hashRetry - time.Second)
 			if got := h.of(42, abcExe); got != "" || len(h.jobs) != 0 || o.opens.Load() != 1 {
-				t.Fatalf("%q, %d jobs, %d opens; want no hash, kept", got, len(h.jobs), o.opens.Load())
+				t.Fatalf("before the retry: %q, %d jobs, %d opens; want no hash, kept", got, len(h.jobs), o.opens.Load())
+			}
+			clock = clock.Add(time.Second)
+			if got := h.of(42, abcExe); got != "" || (len(h.jobs) == 1) != tt.retried {
+				t.Fatalf("at the retry: %q, %d jobs; want asked again %v", got, len(h.jobs), tt.retried)
 			}
 		})
 	}
@@ -252,13 +261,13 @@ func TestTheHashCacheIsBounded(t *testing.T) {
 	h.max = 2
 	a, b, c := keyOf(abcExe), keyOf(abcExe), keyOf(abcExe)
 	b.file.Ino, c.file.Ino = 8, 9
-	h.put(a, "a")
-	h.put(b, "b")
+	h.put(a, "a", time.Time{})
+	h.put(b, "b", time.Time{})
 	exeA := abcExe
 	if got := h.of(1, exeA); got != "a" { // a is now the most recent
 		t.Fatalf("a: %q", got)
 	}
-	h.put(c, "c")
+	h.put(c, "c", time.Time{})
 	if _, ok := h.cache[b]; ok || len(h.cache) != 2 {
 		t.Fatalf("cache %v; want b dropped", h.cache)
 	}
@@ -285,7 +294,8 @@ func TestAFullQueueNeverWaits(t *testing.T) {
 }
 
 // The workers hash what they are handed and stop when ctx ends; a file
-// still waiting then is let go.
+// still waiting then is let go, and so is a file held after that (a call
+// of Socket while zoyyad stops).
 func TestTheWorkersRunUntilTheirContextEnds(t *testing.T) {
 	o := &opener{new: abcFile}
 	h := newHashes(o.open)
@@ -313,5 +323,11 @@ func TestTheWorkersRunUntilTheirContextEnds(t *testing.T) {
 	h.run(ctx, hashWorkers) // ctx has ended: no worker takes it
 	if !waiting.closed || len(h.jobs) != 0 {
 		t.Fatalf("closed %v, %d jobs; want the waiting file let go", waiting.closed, len(h.jobs))
+	}
+	late := abcExe
+	late.File.Ino = 8
+	if got := h.of(43, late); got != "" || len(h.jobs) != 0 || !o.files[len(o.files)-1].closed {
+		t.Fatalf("after the workers stopped: %q, %d jobs, last file closed %v; want it let go at once",
+			got, len(h.jobs), o.files[len(o.files)-1].closed)
 	}
 }

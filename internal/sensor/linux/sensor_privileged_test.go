@@ -143,6 +143,8 @@ func helper(mode string) error {
 		return udpConnectThenExec()
 	case "udpsend":
 		return udpSendAfterExec()
+	case "sendflood":
+		return sendFloodThenFork()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }
@@ -341,6 +343,47 @@ func udpSendAfterExec() error {
 	}
 	waitForTheTest(bufio.NewReader(os.Stdin))
 	return nil
+}
+
+// sendFloodThenFork sends floodConnects datagrams with an address from one
+// UDP socket that is not connected, then runs a child that connects (mode
+// connect), and says its own PID, the child's and how many it sent.
+func sendFloodThenFork() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	to, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	sa := &unix.SockaddrInet4{Port: to.LocalAddr().(*net.UDPAddr).Port, Addr: [4]byte{127, 0, 0, 1}}
+	for range floodConnects {
+		// A full receive buffer drops the datagram, not the send.
+		if err := unix.Sendto(fd, []byte("x"), 0, sa); err != nil {
+			return fmt.Errorf("send over udp4: %w", err)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env, cmd.Stderr = withMode("connect"), os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the child: %w", err)
+	}
+	var child clientResult
+	if err := json.Unmarshal(b, &child); err != nil {
+		return fmt.Errorf("the child said %q: %w", b, err)
+	}
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Child: child.PID, Connects: floodConnects})
 }
 
 // floodConnects is how many connects the flood helper makes: half again as
@@ -1670,5 +1713,56 @@ func TestAProvenProgramCarriesItsHash(t *testing.T) {
 			t.Fatalf("no hash after %d clients", try+1)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// gatedSink holds every event until gate is closed, then hands them to out:
+// a reader that is stuck for a while.
+type gatedSink struct {
+	gate chan struct{}
+	out  chanSink
+}
+
+func (g gatedSink) Observe(ev sensor.Event) {
+	<-g.gate
+	g.out.Observe(ev)
+}
+
+// A flood of UDP sends, while zoyyad reads nothing, fills only half the
+// ring: the sends past it are skipped and counted, and the fork and exec
+// records of a child started after the flood still find room. So no
+// process record is lost, and the child's connect, read later, has its
+// parent proven, not forgotten.
+func TestASendFloodLosesNoProcessRecord(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := gatedSink{gate: make(chan struct{}), out: make(chanSink, floodConnects)}
+	s := runSensor(t, path, sink)
+	opened := false
+	t.Cleanup(func() { // runs before the sensor is stopped
+		if !opened {
+			close(sink.gate)
+		}
+	})
+	res := runClient(t, cg, clientSpec{mode: "sendflood"})
+	if c := checkNamed(t, s, "skipped send records"); c.Status != sensor.Fail {
+		t.Fatalf("after %d sends into a ring nobody read: %+v; want sends skipped", res.Connects, c)
+	}
+	for _, name := range []string{"lost process records", "lost records"} {
+		if c := checkNamed(t, s, name); c.Status != sensor.OK {
+			t.Fatalf("%+v; want none lost", c)
+		}
+	}
+	close(sink.gate)
+	opened = true
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := eventsOf(t, sink.out, res.Child, 1)[0]
+	if ev.Program.Why != sensor.WhyProven || len(ev.Parents) == 0 {
+		t.Fatalf("the child's event %+v; want it proven, with its parent", ev)
+	}
+	if p := ev.Parents[0]; p.Process.PID != uint32(res.PID) || p.Program.Why != sensor.WhyProven || p.Program.Path != self {
+		t.Fatalf("the child's parent %+v; want the proven flood process %d", p, res.PID)
 	}
 }

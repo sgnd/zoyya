@@ -23,6 +23,10 @@ const (
 	// hashQueue is how many files may wait for a worker. When it is full, a
 	// file gets no hash now and is asked for again at its next event.
 	hashQueue = 256
+	// hashRetry is how long a file whose read passed the time bound keeps
+	// "no hash": a cold disk or a burst of I/O should not pin it for the
+	// whole uptime. A file over the size bound keeps it.
+	hashRetry = 10 * time.Minute
 )
 
 // The file systems whose files are hashed: local ones, where the bytes a
@@ -73,11 +77,13 @@ type hashes struct {
 	maxTime time.Duration
 	max     int // entries in the cache
 	jobs    chan hashJob
+	now     func() time.Time
 
 	mu      sync.Mutex
 	cache   map[hashKey]*list.Element // of *hashEntry
 	order   list.List                 // the most recently used at the front
 	pending map[hashKey]bool          // in jobs or with a worker
+	stopped bool                      // run has returned: no job is taken any more
 }
 
 type hashJob struct {
@@ -86,14 +92,16 @@ type hashJob struct {
 }
 
 // hashEntry is a file's hash, or "" when the file gets none: it was read
-// past a bound. It is kept, so the file is not read again on each event.
+// past a bound. It is kept, so the file is not read again on each event;
+// a miss of the time bound only until retry.
 type hashEntry struct {
-	key hashKey
-	sum string
+	key   hashKey
+	sum   string
+	retry time.Time // zero: kept until the cache drops it
 }
 
 func newHashes(open hashOpener) *hashes {
-	return &hashes{open: open, maxSize: hashMaxSize, maxTime: hashMaxTime, max: hashCacheSize,
+	return &hashes{open: open, maxSize: hashMaxSize, maxTime: hashMaxTime, max: hashCacheSize, now: time.Now,
 		jobs: make(chan hashJob, hashQueue), cache: map[hashKey]*list.Element{}, pending: map[hashKey]bool{}}
 }
 
@@ -120,23 +128,29 @@ func (h *hashes) of(pid uint32, exe sensor.Exe) string {
 }
 
 // cached is the hash of k from the cache, and whether k needs no worker:
-// it is in the cache, or a worker has it already.
+// it is in the cache, or a worker has it already. A miss of the time bound
+// past its retry is dropped, so k is read again.
 func (h *hashes) cached(k hashKey) (string, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if el, ok := h.cache[k]; ok {
-		h.order.MoveToFront(el)
-		return el.Value.(*hashEntry).sum, true
+		e := el.Value.(*hashEntry)
+		if e.retry.IsZero() || h.now().Before(e.retry) {
+			h.order.MoveToFront(el)
+			return e.sum, true
+		}
+		delete(h.cache, k)
+		h.order.Remove(el)
 	}
 	return "", h.pending[k]
 }
 
-// hand gives j to a worker, unless a worker has its file already or the
-// queue is full.
+// hand gives j to a worker, unless a worker has its file already, the
+// queue is full, or the workers have stopped.
 func (h *hashes) hand(j hashJob) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.pending[j.key] {
+	if h.pending[j.key] || h.stopped {
 		return false
 	}
 	select {
@@ -166,6 +180,9 @@ func (h *hashes) run(ctx context.Context, workers int) {
 		})
 	}
 	wg.Wait()
+	h.mu.Lock()
+	h.stopped = true // after this, hand takes no file, so the drain below is the last
+	h.mu.Unlock()
 	for {
 		select {
 		case j := <-h.jobs:
@@ -182,15 +199,21 @@ func (h *hashes) do(ctx context.Context, j hashJob) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.pending, j.key)
-	if err == nil || errors.Is(err, errPastBound) {
-		h.put(j.key, sum)
+	switch {
+	case err == nil, errors.Is(err, errTooLarge):
+		h.put(j.key, sum, time.Time{})
+	case errors.Is(err, errTooSlow):
+		h.put(j.key, "", h.now().Add(hashRetry))
 	}
 }
 
 var (
-	// errPastBound: the file was read past the size or time bound. It gets
-	// no hash, and the cache keeps that.
-	errPastBound = errors.New("the file is past a bound of hashing")
+	// errTooLarge: the file was read past the size bound. It gets no hash,
+	// and the cache keeps that.
+	errTooLarge = errors.New("the file is past the size bound of hashing")
+	// errTooSlow: the read passed the time bound. The cache keeps "no hash"
+	// until hashRetry has passed.
+	errTooSlow = errors.New("the read of the file passed the time bound of hashing")
 	// errNotThatFile: the process runs another file now, or the file changed
 	// while it was read. Nothing is kept; the next event asks again.
 	errNotThatFile = errors.New("not the file asked for")
@@ -215,12 +238,12 @@ func (h *hashes) sum(ctx context.Context, j hashJob) (string, error) {
 			if ctx.Err() != nil {
 				return "", ctx.Err() // zoyyad stops: not the file's fault
 			}
-			return "", errPastBound
+			return "", errTooSlow
 		}
 		m, rerr := f.Read(buf)
 		d.Write(buf[:m])
 		if n += int64(m); n > h.maxSize {
-			return "", errPastBound
+			return "", errTooLarge
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
@@ -247,15 +270,17 @@ func (h *hashes) isFile(f hashFile, key hashKey) error {
 	return nil
 }
 
-// put keeps sum for key, and drops the file used least recently when the
-// cache is full. The caller holds mu.
-func (h *hashes) put(key hashKey, sum string) {
+// put keeps sum for key until retry (zero: until the cache drops it), and
+// drops the file used least recently when the cache is full. The caller
+// holds mu.
+func (h *hashes) put(key hashKey, sum string, retry time.Time) {
 	if el, ok := h.cache[key]; ok {
-		el.Value.(*hashEntry).sum = sum
+		e := el.Value.(*hashEntry)
+		e.sum, e.retry = sum, retry
 		h.order.MoveToFront(el)
 		return
 	}
-	h.cache[key] = h.order.PushFront(&hashEntry{key: key, sum: sum})
+	h.cache[key] = h.order.PushFront(&hashEntry{key: key, sum: sum, retry: retry})
 	for len(h.cache) > h.max {
 		last := h.order.Back()
 		delete(h.cache, last.Value.(*hashEntry).key)

@@ -41,7 +41,7 @@ var programTypes = []struct {
 	{ebpf.CGroupSockAddr, "cgroup_sock_addr", []asm.BuiltinFunc{
 		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
 		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnGetCurrentCgroupId, asm.FnKtimeGetBootNs,
-		asm.FnProbeReadKernel, asm.FnRingbufOutput, asm.FnMapLookupElem, asm.FnMapUpdateElem,
+		asm.FnProbeReadKernel, asm.FnRingbufOutput, asm.FnRingbufQuery, asm.FnMapLookupElem, asm.FnMapUpdateElem,
 	}},
 	{ebpf.CGroupSock, "cgroup_sock", []asm.BuiltinFunc{
 		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnKtimeGetBootNs, asm.FnMapUpdateElem, asm.FnMapDeleteElem,
@@ -77,6 +77,7 @@ var helperNames = map[asm.BuiltinFunc]string{
 	asm.FnGetCurrentCgroupId:     "bpf_get_current_cgroup_id",
 	asm.FnProbeReadKernel:        "bpf_probe_read_kernel",
 	asm.FnRingbufOutput:          "bpf_ringbuf_output",
+	asm.FnRingbufQuery:           "bpf_ringbuf_query",
 	asm.FnMapLookupElem:          "bpf_map_lookup_elem",
 	asm.FnMapUpdateElem:          "bpf_map_update_elem",
 	asm.FnMapDeleteElem:          "bpf_map_delete_elem",

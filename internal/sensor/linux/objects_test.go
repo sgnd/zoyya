@@ -294,6 +294,7 @@ var maps = map[string]mapShape{
 	"events":         {ebpf.RingBuf, 0, 0, 4 << 20},
 	connLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
 	procLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
+	sendSkippedMap:   {ebpf.PerCPUArray, 4, 8, 1},
 	execMapName:      {ebpf.Hash, 16, 32, execMapSize},
 	execAccountsName: {ebpf.Hash, 4, 8, 65_536},
 	execMissesName:   {ebpf.PerCPUArray, 4, 8, 2},

@@ -121,6 +121,7 @@ static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (
 static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
 static __u64 (*bpf_ktime_get_boot_ns)(void) = (void *)125;
 static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 flags) = (void *)130;
+static __u64 (*bpf_ringbuf_query)(void *ringbuf, __u64 flags) = (void *)134;
 
 // read copies a kernel field, found by CO-RE, and returns 0 when it could.
 // On a fault (a NULL pointer on the way, for a task without memory) the
@@ -138,6 +139,10 @@ static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 f
 #define BPF_ANY 0
 #define BPF_NOEXIST 1
 
+// BPF_RB_AVAIL_DATA asks bpf_ringbuf_query for the bytes on the ring that
+// the daemon has not read yet.
+#define BPF_RB_AVAIL_DATA 0
+
 // TICK_NS turns a start time in ns since boot into the clock ticks of
 // /proc/<pid>/stat (USER_HZ is 100), the unit of the exec map's key: the
 // daemon writes entries for the processes that ran before the programs
@@ -152,12 +157,21 @@ static long (*bpf_ringbuf_output)(void *ringbuf, void *data, __u64 size, __u64 f
 // map, so that one account cannot fill it for every other.
 #define EXEC_SHARE (EXEC_MAP_SIZE / 4)
 
-// events is the ring the daemon reads: connect records and process
-// records, in the order they were made. A full ring loses the record; the
-// count of its kind grows, and the connect or the process goes on.
+// RING_SIZE is the size of the ring events, in bytes.
+#define RING_SIZE (4 << 20)
+
+// SEND_ROOM is how full the ring may be for a send record to go on it: half.
+// A server that answers each datagram with an address could otherwise fill
+// the ring, and the exec and fork records lost then would make every parent
+// unknown. Connect and process records keep the other half.
+#define SEND_ROOM (RING_SIZE / 2)
+
+// events is the ring the daemon reads: connect, send and process records,
+// in the order they were made. A full ring loses the record; the count of
+// its kind grows, and the connect, the send or the process goes on.
 struct {
 	int (*type)[BPF_MAP_TYPE_RINGBUF];
-	int (*max_entries)[4 << 20];
+	int (*max_entries)[RING_SIZE];
 } events SEC(".maps");
 
 // conn_lost counts, per CPU, the connect records events had no room for.
@@ -168,6 +182,15 @@ struct {
 	__u32 *key;
 	__u64 *value;
 } conn_lost SEC(".maps");
+
+// send_skipped counts, per CPU, the send records left off a ring that was
+// fuller than SEND_ROOM.
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u64 *value;
+} send_skipped SEC(".maps");
 
 // proc_lost counts, per CPU, the process records events had no room for.
 struct {
@@ -622,8 +645,10 @@ static __always_inline void record_v6(struct conn_event *ev, struct bpf_sock_add
 // keep_connect makes s->last the last connect of its socket, in place of
 // the one before, with no time limit: a connected UDP socket sends with no
 // hook, so its next packet may come hours after its connect. The entry is
-// written whole by one update, so a reader never sees half of two
-// connects. A socket without an entry (made before the programs were
+// written whole by one update. A read from user space that races an
+// update may still copy a mix of the two, since the LRU reuses the old
+// element at once; the daemon checks the record's own cookie. A socket
+// without an entry (made before the programs were
 // loaded, or dropped by the LRU) gets one, with the network namespace the
 // connect saw. Only TCP and UDP sockets are kept, as at sock_create.
 static __always_inline void keep_connect(struct sock_entry *s)
@@ -663,6 +688,16 @@ int zoyya_connect6(struct bpf_sock_addr *ctx)
 	return 1;
 }
 
+// output_send puts the send record ev on the ring while the ring is no
+// fuller than SEND_ROOM; else it counts the record as skipped.
+static __always_inline void output_send(struct conn_event *ev)
+{
+	if (bpf_ringbuf_query(&events, BPF_RB_AVAIL_DATA) <= SEND_ROOM)
+		output(ev, sizeof(*ev), &conn_lost);
+	else
+		count(&send_skipped, 0);
+}
+
 // A send on a connected UDP socket, with no address, runs no send hook:
 // the kernel calls it only for a socket that is not connected.
 SEC("cgroup/sendmsg4")
@@ -671,7 +706,7 @@ int zoyya_sendmsg4(struct bpf_sock_addr *ctx)
 	struct conn_event ev = {};
 
 	record_v4(&ev, ctx, CONN_SEND);
-	output(&ev, sizeof(ev), &conn_lost);
+	output_send(&ev);
 	return 1;
 }
 
@@ -681,7 +716,7 @@ int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
 	struct conn_event ev = {};
 
 	record_v6(&ev, ctx, CONN_SEND);
-	output(&ev, sizeof(ev), &conn_lost);
+	output_send(&ev);
 	return 1;
 }
 

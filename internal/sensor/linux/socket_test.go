@@ -1,6 +1,7 @@
 package linux
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -76,5 +77,18 @@ func TestSocketOfWithoutAConnectOrACreation(t *testing.T) {
 	bad.Last.Kind = 9
 	if s, err := socketOf(fakeProcs{}, 99, bad, nil); err == nil {
 		t.Fatalf("a last connect of an unknown kind gave %+v", s)
+	}
+}
+
+// An entry whose last connect names another socket was read while an
+// update reused it: it gives an error, never that connect's owner.
+func TestSocketOfATornEntry(t *testing.T) {
+	host := fakeProcs{
+		procs: map[uint32]fakeProc{42: {exe: exeAt("/usr/bin/curl", curlID, 12_340_000_000/sensor.TickNS)}},
+		files: map[string]sensor.FileID{"/usr/bin/curl": curlID},
+	}
+	e := sockEntry{Netns: 4026531840, Created: 19_000_000_000, Last: lastConnect()} // the connect of socket 99
+	if s, err := socketOf(host, 100, e, &execEntry{}); !errors.Is(err, errTornEntry) {
+		t.Fatalf("socket 100 with socket 99's connect: %+v, %v", s, err)
 	}
 }

@@ -48,6 +48,7 @@ type Sensor struct {
 // liveMaps are the maps of the object that Checks and Socket read.
 type liveMaps struct {
 	connLost, procLost *ebpf.Map
+	sendSkipped        *ebpf.Map
 	execMisses         *ebpf.Map
 	execShareUID       *ebpf.Map
 	sockMap, execMap   *ebpf.Map
@@ -73,7 +74,8 @@ func New(o Options) *Sensor {
 }
 
 // Checks returns what the sensor found so far: the probes, whether the
-// programs are attached, how many records were lost and how many processes
+// programs are attached, how many records were lost or, for sends, left
+// off a ring over half full, how many processes
 // have no exec record while they are, and whether programs are on btrfs.
 func (s *Sensor) Checks() []sensor.Check {
 	s.mu.Lock()
@@ -82,7 +84,8 @@ func (s *Sensor) Checks() []sensor.Check {
 	if m := s.live; m != nil {
 		// Under the lock: Run closes the maps only after it took them away
 		// from here.
-		checks = append(checks, lostCheck(perCPUSum(m.connLost, 0)), lostProcCheck(perCPUSum(m.procLost, 0)), m.execCheck())
+		checks = append(checks, lostCheck(perCPUSum(m.connLost, 0)), lostProcCheck(perCPUSum(m.procLost, 0)),
+			sendSkippedCheck(perCPUSum(m.sendSkipped, 0)), m.execCheck())
 	}
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load()))
@@ -107,6 +110,7 @@ func (s *Sensor) failed(err error) error {
 type objectMaps struct {
 	events, cgroup           *ebpf.Map
 	connLost, procLost       *ebpf.Map
+	sendSkipped              *ebpf.Map
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
 	sockMap                  *ebpf.Map
@@ -117,7 +121,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 	for name, dst := range map[string]**ebpf.Map{
 		"events": &m.events, "sensor_cgroup": &m.cgroup, connLostMap: &m.connLost, procLostMap: &m.procLost,
 		execMapName: &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
-		sockMapName: &m.sockMap,
+		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -210,7 +214,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}
 	defer closeLinks(links)
 	s.mu.Lock()
-	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, execMisses: m.execMisses,
+	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, sendSkipped: m.sendSkipped, execMisses: m.execMisses,
 		execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps

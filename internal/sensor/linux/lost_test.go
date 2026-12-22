@@ -51,3 +51,21 @@ func TestLostProcCheck(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+// A send left off the ring is a send with no log row: a fault, as a lost
+// connect is, with the reason in the message.
+func TestSendSkippedCheck(t *testing.T) {
+	if c := sendSkippedCheck(0, nil); c.Name != "skipped send records" || c.Status != sensor.OK || c.Fix != "" ||
+		c.Message != "no UDP send was left out of the log since zoyyad started" {
+		t.Fatalf("%+v", c)
+	}
+	c := sendSkippedCheck(7, nil)
+	if c.Status != sensor.Fail || c.Fix == "" || c.Message != "7 UDP send(s) since zoyyad started are not in the log: "+
+		"the ring was over half full, and its other half is kept for connects, execs and forks" {
+		t.Fatalf("%+v", c)
+	}
+	if c := sendSkippedCheck(0, errors.New("bad file descriptor")); c.Status != sensor.Fail ||
+		c.Message != "the count of skipped send records cannot be read: bad file descriptor" {
+		t.Fatalf("%+v", c)
+	}
+}

@@ -61,6 +61,7 @@ var allPresent = []sensor.Check{
 	{Name: "helper bpf_ktime_get_boot_ns in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ktime_get_boot_ns"},
 	{Name: "helper bpf_probe_read_kernel in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_probe_read_kernel"},
 	{Name: "helper bpf_ringbuf_output in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_output"},
+	{Name: "helper bpf_ringbuf_query in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_query"},
 	{Name: "helper bpf_map_lookup_elem in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_lookup_elem"},
 	{Name: "helper bpf_map_update_elem in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_update_elem"},
 	{Name: "helper bpf_get_socket_cookie in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_get_socket_cookie"},

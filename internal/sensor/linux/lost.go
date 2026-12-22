@@ -15,6 +15,9 @@ const (
 	// procLostMap counts exec and fork records: after a loss, every parent
 	// held then shows as not known until its next exec.
 	procLostMap = "proc_lost"
+	// sendSkippedMap counts send records the programs left off a ring that
+	// was over half full, to keep room for connect and process records.
+	sendSkippedMap = "send_skipped"
 )
 
 // lostCheck is the doctor line of the connect records lost since the
@@ -31,6 +34,15 @@ func lostProcCheck(n uint64, err error) sensor.Check {
 	return lostLine("lost process records", n, err,
 		fmt.Sprintf("%d exec or fork record(s) since zoyyad started were lost: the ring was full, and each parent held then shows as not known until its next exec", n),
 		"no exec or fork record was lost since zoyyad started")
+}
+
+// sendSkippedCheck is the doctor line of the send records left off the
+// ring since the programs were attached.
+func sendSkippedCheck(n uint64, err error) sensor.Check {
+	return lostLine("skipped send records", n, err,
+		fmt.Sprintf("%d UDP send(s) since zoyyad started are not in the log: the ring was over half full, "+
+			"and its other half is kept for connects, execs and forks", n),
+		"no UDP send was left out of the log since zoyyad started")
 }
 
 func lostLine(name string, n uint64, err error, lost, none string) sensor.Check {

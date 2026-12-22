@@ -1,6 +1,10 @@
 package linux
 
-import "github.com/sgnd/zoyya/internal/sensor"
+import (
+	"errors"
+
+	"github.com/sgnd/zoyya/internal/sensor"
+)
 
 // The sock map of bpf/sensor.c: for each TCP and UDP socket of the cgroup
 // tree, from sock_create to sock_release, its network namespace and its
@@ -18,6 +22,11 @@ type sockEntry struct {
 	Last    connEvent // the last connect; its time is 0 before the first
 }
 
+// errTornEntry: the entry read for a socket holds another socket's connect.
+// The LRU reuses a replaced element at once, so a read from user space that
+// races an update can copy a mix of two entries.
+var errTornEntry = errors.New("the socket's entry changed while it was read")
+
 // socketOf turns the sock map's entry for cookie into the socket. exec is
 // the exec entry of the process of the last connect as it stands now, nil
 // when the process has none. The program of the last connect is:
@@ -32,6 +41,9 @@ func socketOf(host sensor.Host, cookie uint64, e sockEntry, exec *execEntry) (se
 	sock := sensor.Socket{Cookie: cookie, Netns: e.Netns, Created: e.Created != 0}
 	if e.Last.Time == 0 {
 		return sock, nil
+	}
+	if e.Last.Cookie != cookie {
+		return sensor.Socket{}, errTornEntry
 	}
 	r, err := decodeConn(e.Last)
 	if err != nil {
