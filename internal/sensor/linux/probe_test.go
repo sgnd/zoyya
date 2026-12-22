@@ -34,17 +34,32 @@ var allPresent = []sensor.Check{
 	{Name: "openat2", Status: sensor.OK, Message: "the kernel has openat2 with RESOLVE_IN_ROOT"},
 	{Name: "cgroup links", Status: sensor.OK, Message: "the kernel has bpf_link for cgroups"},
 	{Name: "program type cgroup_sock_addr", Status: sensor.OK, Message: "the kernel has program type cgroup_sock_addr"},
+	{Name: "program type raw_tracepoint", Status: sensor.OK, Message: "the kernel has program type raw_tracepoint"},
 	{Name: "map type ringbuf", Status: sensor.OK, Message: "the kernel has map type ringbuf"},
 	{Name: "map type percpu_array", Status: sensor.OK, Message: "the kernel has map type percpu_array"},
-	{Name: "helper bpf_get_current_pid_tgid", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_pid_tgid"},
-	{Name: "helper bpf_get_current_uid_gid", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_uid_gid"},
-	{Name: "helper bpf_get_current_comm", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_comm"},
-	{Name: "helper bpf_get_current_task", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_task"},
-	{Name: "helper bpf_get_socket_cookie", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_socket_cookie"},
-	{Name: "helper bpf_get_current_cgroup_id", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_cgroup_id"},
-	{Name: "helper bpf_probe_read_kernel", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_probe_read_kernel"},
-	{Name: "helper bpf_ringbuf_output", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_output"},
-	{Name: "helper bpf_map_lookup_elem", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_lookup_elem"},
+	{Name: "map type hash", Status: sensor.OK, Message: "the kernel has map type hash"},
+	{Name: "map type array", Status: sensor.OK, Message: "the kernel has map type array"},
+	{Name: "map type cgroup_array", Status: sensor.OK, Message: "the kernel has map type cgroup_array"},
+	{Name: "helper bpf_get_current_pid_tgid in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_pid_tgid"},
+	{Name: "helper bpf_get_current_uid_gid in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_uid_gid"},
+	{Name: "helper bpf_get_current_comm in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_comm"},
+	{Name: "helper bpf_get_current_task in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_task"},
+	{Name: "helper bpf_get_socket_cookie in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_socket_cookie"},
+	{Name: "helper bpf_get_current_cgroup_id in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_cgroup_id"},
+	{Name: "helper bpf_probe_read_kernel in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_probe_read_kernel"},
+	{Name: "helper bpf_ringbuf_output in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_output"},
+	{Name: "helper bpf_map_lookup_elem in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_lookup_elem"},
+	{Name: "helper bpf_get_current_pid_tgid in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_pid_tgid"},
+	{Name: "helper bpf_get_current_uid_gid in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_uid_gid"},
+	{Name: "helper bpf_get_current_comm in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_comm"},
+	{Name: "helper bpf_get_current_task in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_task"},
+	{Name: "helper bpf_current_task_under_cgroup in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_current_task_under_cgroup"},
+	{Name: "helper bpf_ktime_get_boot_ns in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_ktime_get_boot_ns"},
+	{Name: "helper bpf_probe_read_kernel in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_probe_read_kernel"},
+	{Name: "helper bpf_ringbuf_output in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_ringbuf_output"},
+	{Name: "helper bpf_map_lookup_elem in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_map_lookup_elem"},
+	{Name: "helper bpf_map_update_elem in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_map_update_elem"},
+	{Name: "helper bpf_map_delete_elem in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_map_delete_elem"},
 }
 
 func TestProbeListsEveryFeatureInOrder(t *testing.T) {
@@ -66,11 +81,13 @@ func TestProbeListsEveryFeatureInOrder(t *testing.T) {
 // counts as missing too, with what the probe said.
 func TestProbeNamesWhatIsMissing(t *testing.T) {
 	k := fakeKernel{missing: map[string]error{
-		"CGroupSockAddr FnGetCurrentTask": ebpf.ErrNotSupported,
-		"RingBuf":                         errors.New("operation not permitted"),
+		"CGroupSockAddr FnGetCurrentTask":        ebpf.ErrNotSupported,
+		"RawTracepoint FnCurrentTaskUnderCgroup": ebpf.ErrNotSupported,
+		"RingBuf":                                errors.New("operation not permitted"),
 	}}
 	got, missing := probe(k, "/sys/fs/cgroup")
-	want := []string{"map type ringbuf", "helper bpf_get_current_task"}
+	want := []string{"map type ringbuf", "helper bpf_get_current_task in cgroup_sock_addr",
+		"helper bpf_current_task_under_cgroup in raw_tracepoint"}
 	if fmt.Sprint(missing) != fmt.Sprint(want) {
 		t.Fatalf("missing %v, want %v", missing, want)
 	}
@@ -78,9 +95,12 @@ func TestProbeNamesWhatIsMissing(t *testing.T) {
 	for _, c := range got {
 		byName[c.Name] = c
 	}
-	if c := byName["helper bpf_get_current_task"]; c.Status != sensor.Fail || c.Message != "program type cgroup_sock_addr lacks helper bpf_get_current_task" ||
-		c.Fix != kernelFix {
+	if c := byName["helper bpf_get_current_task in cgroup_sock_addr"]; c.Status != sensor.Fail ||
+		c.Message != "program type cgroup_sock_addr lacks helper bpf_get_current_task" || c.Fix != kernelFix {
 		t.Errorf("%+v", c)
+	}
+	if c := byName["helper bpf_get_current_task in raw_tracepoint"]; c.Status != sensor.OK {
+		t.Errorf("a helper missing for one program type counts for the other: %+v", c)
 	}
 	if c := byName["map type ringbuf"]; c.Status != sensor.Fail || c.Message != "the probe for map type ringbuf failed: operation not permitted" ||
 		c.Fix != kernelFix {

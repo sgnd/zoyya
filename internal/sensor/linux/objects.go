@@ -1,9 +1,12 @@
 // Package linux is the sensor of zoyyad on Linux: eBPF programs on the
-// cgroup tree see each outgoing connect, and the daemon turns what the
-// kernel recorded into an event with a proven program or an unknown one.
+// cgroup tree see each outgoing connect, programs on the scheduler's
+// tracepoints record each exec and fork, and the daemon turns what the
+// kernel recorded into an event with a proven program or an unknown one,
+// and its parents.
 //
-// This step only observes. Every program returns 1 (allow) on its one exit,
-// so neither a fault here nor the end of zoyyad changes the network.
+// This step only observes. Every connect program returns 1 (allow) on its
+// one exit, so neither a fault here nor the end of zoyyad changes the
+// network.
 package linux
 
 import (
@@ -21,26 +24,45 @@ import (
 //go:embed objects
 var objects embed.FS
 
-// connectObject is the object of the connect programs, little-endian, for
+// sensorObject is the object of the sensor's programs, little-endian, for
 // amd64 and arm64.
-const connectObject = "objects/connect.bpf.o"
+const sensorObject = "objects/sensor.bpf.o"
+
+// attachments are the connect programs of the object and their hooks.
+var attachments = []struct {
+	name   string
+	attach ebpf.AttachType
+}{
+	{"zoyya_connect4", ebpf.AttachCGroupInet4Connect},
+	{"zoyya_connect6", ebpf.AttachCGroupInet6Connect},
+}
+
+// tracepoints are the process programs of the object and the scheduler's
+// tracepoints they attach to.
+var tracepoints = []struct {
+	name, tracepoint string
+}{
+	{"zoyya_exec", "sched_process_exec"},
+	{"zoyya_fork", "sched_process_fork"},
+	{"zoyya_exit", "sched_process_exit"},
+}
 
 // loadSpec reads the embedded object. A missing object matches
 // fs.ErrNotExist.
 func loadSpec() (*ebpf.CollectionSpec, error) {
-	b, err := objects.ReadFile(connectObject)
+	b, err := objects.ReadFile(sensorObject)
 	if err != nil {
 		return nil, err
 	}
 	spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(b))
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", connectObject, err)
+		return nil, fmt.Errorf("reading %s: %w", sensorObject, err)
 	}
 	return spec, nil
 }
 
-// typeOnlySection is the data section of the one global the object has,
-// which only puts struct conn_event into its BTF for the layout test.
+// typeOnlySection is the data section of the two globals the object has,
+// which only put the record types into its BTF for the layout tests.
 const typeOnlySection = ".bss"
 
 // collectionSpec is the object as zoyyad loads it: without the section

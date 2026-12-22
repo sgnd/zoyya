@@ -21,6 +21,10 @@ const (
 	observedMode    = "silent-allow"
 )
 
+// unknownParents ends the list of parents of a row whose chain is not
+// whole: processes the sensor does not know may stand above the last one.
+const unknownParents = "unknown"
+
 // Observe writes one connection. Its host stays unknown until the sensor
 // reads DNS answers.
 func (o Observer) Observe(ev sensor.Event) {
@@ -31,6 +35,7 @@ func (o Observer) Observe(ev sensor.Event) {
 		SeenAt:     ev.Seen,
 		Account:    strconv.FormatUint(uint64(ev.UID), 10),
 		Program:    store.Program{Path: ev.Program.Display(ev.Comm)},
+		Parents:    parents(ev),
 		Direction:  "out",
 		HostSource: "unknown",
 		IP:         ev.IP.Unmap().String(),
@@ -51,4 +56,18 @@ func protocolName(p uint8) string {
 		return "udp"
 	}
 	return strconv.Itoa(int(p))
+}
+
+// parents are the texts of the parents of ev for its row, the nearest
+// first, each shown as its program is: proven or marked unknown. A chain
+// that is not whole ends in "unknown".
+func parents(ev sensor.Event) []string {
+	out := make([]string, 0, len(ev.Parents)+1)
+	for _, p := range ev.Parents {
+		out = append(out, p.Program.Display(p.Comm))
+	}
+	if !ev.ParentsKnown {
+		out = append(out, unknownParents)
+	}
+	return out
 }

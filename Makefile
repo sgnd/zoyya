@@ -40,4 +40,4 @@ ebpf:
 		{ echo "make ebpf needs clang $(CLANG_VERSION) (CLANG=$(CLANG))"; exit 1; }
 	$(CLANG) -target bpfel -mcpu=v3 -O2 -g -Wall -Werror \
 		-fdebug-compilation-dir=. -fdebug-prefix-map=$(CURDIR)=. \
-		-c bpf/connect.c -o $(EBPF_OBJECTS)/connect.bpf.o
+		-c bpf/sensor.c -o $(EBPF_OBJECTS)/sensor.bpf.o

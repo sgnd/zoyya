@@ -3,8 +3,8 @@
 // proof of a program's identity that every platform shares. It has no
 // platform code; internal/sensor/linux fills it on Linux, and Fake in tests.
 //
-// This step only observes outgoing connects: a sensor reports them and holds
-// or denies nothing.
+// This step only observes outgoing connects: a sensor reports them, with
+// the program and the parents it could prove, and holds or denies nothing.
 package sensor
 
 import (
@@ -15,10 +15,17 @@ import (
 
 // Event is one outgoing connect the sensor saw.
 type Event struct {
-	Seen     time.Time
-	Process  ProcessKey
-	Program  Program
-	UID, GID uint32
+	Seen    time.Time
+	Process ProcessKey
+	Program Program
+	// Parents are the processes that started this one, the nearest first,
+	// each with its program as far as it was proven.
+	Parents []Parent
+	// ParentsKnown tells that Parents is the whole chain, up to the first
+	// process of the system. When it is false, processes the sensor does not
+	// know may stand above the last parent.
+	ParentsKnown bool
+	UID, GID     uint32
 	// Comm is the name the process gave itself: shown, never matched.
 	Comm     string
 	CgroupID uint64
