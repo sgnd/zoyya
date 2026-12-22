@@ -21,6 +21,7 @@ import (
 type procHost struct {
 	root      *os.File
 	btrfsSeen atomic.Bool // an executable it opened was on btrfs
+	hashes    *hashes
 }
 
 func openProcHost() (*procHost, error) {
@@ -28,7 +29,66 @@ func openProcHost() (*procHost, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening /proc/1/root: %w", err)
 	}
-	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root")}, nil
+	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root"), hashes: newHashes(openExe)}, nil
+}
+
+// Hash is the hash of exe from the cache, or "" while a worker hashes it.
+func (h *procHost) Hash(pid uint32, exe sensor.Exe) string { return h.hashes.of(pid, exe) }
+
+// exeFile is the executable of a process, held by an O_PATH descriptor: no
+// open of the file itself happens until the first Read, which opens that
+// same file again (through /proc/self/fd) for reading. So a file on a file
+// system not on the list, such as FUSE, whose open can wait on its server,
+// is never opened: hashes checks stat first.
+type exeFile struct {
+	path *os.File
+	rd   *os.File
+}
+
+// openExe holds the executable of pid for hashing, by an O_PATH
+// descriptor: it keeps the file even when the process ends.
+func openExe(pid uint32) (hashFile, error) {
+	fd, err := unix.Open("/proc/"+strconv.FormatUint(uint64(pid), 10)+"/exe", unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return &exeFile{path: os.NewFile(uintptr(fd), "exe")}, nil
+}
+
+func (f *exeFile) stat() (hashKey, int64, error) {
+	fd := int(f.path.Fd())
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return hashKey{}, 0, err
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &fs); err != nil {
+		return hashKey{}, 0, err
+	}
+	return hashKey{file: sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, stamp: stampOf(&st)}, int64(fs.Type), nil
+}
+
+func (f *exeFile) Read(b []byte) (int, error) {
+	if f.rd == nil {
+		rd, err := os.Open("/proc/self/fd/" + strconv.Itoa(int(f.path.Fd())))
+		if err != nil {
+			return 0, err
+		}
+		f.rd = rd
+	}
+	return f.rd.Read(b)
+}
+
+func (f *exeFile) Close() error {
+	var err error
+	if f.rd != nil {
+		err = f.rd.Close()
+	}
+	return errors.Join(err, f.path.Close())
+}
+
+func stampOf(st *unix.Stat_t) sensor.Stamp {
+	return sensor.Stamp{Size: st.Size, Mtime: st.Mtim.Nano(), Ctime: st.Ctim.Nano()}
 }
 
 func (h *procHost) Close() error { return h.root.Close() }
@@ -45,7 +105,8 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	file, err := fileID(fd)
+	var st unix.Stat_t
+	err = unix.Fstat(fd, &st)
 	var fs unix.Statfs_t
 	if serr := unix.Fstatfs(fd, &fs); serr != nil {
 		err = errors.Join(err, serr)
@@ -57,11 +118,12 @@ func (h *procHost) Exe(pid uint32) (sensor.Exe, error) {
 	if fs.Type == unix.BTRFS_SUPER_MAGIC {
 		h.btrfsSeen.Store(true)
 	}
-	st, err := h.Stat(pid)
+	stat, err := h.Stat(pid)
 	if err != nil {
 		return sensor.Exe{}, err
 	}
-	return sensor.Exe{Link: link, File: file, StartTicks: st.StartTicks, FSMagic: int64(fs.Type)}, nil
+	return sensor.Exe{Link: link, File: sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, Stamp: stampOf(&st),
+		StartTicks: stat.StartTicks, FSMagic: int64(fs.Type)}, nil
 }
 
 // Stat reads /proc/<pid>/stat.
@@ -251,6 +313,21 @@ func (runningKernel) CgroupLink() error {
 
 func (runningKernel) ProgramType(t ebpf.ProgramType) error { return features.HaveProgramType(t) }
 func (runningKernel) MapType(t ebpf.MapType) error         { return features.HaveMapType(t) }
+
+// AttachType loads a program of type t that only returns 1, for hook a. A
+// kernel without the hook refuses the load with EINVAL, before the
+// verifier runs.
+func (runningKernel) AttachType(t ebpf.ProgramType, a ebpf.AttachType) error {
+	p, err := ebpf.NewProgram(&ebpf.ProgramSpec{Type: t, AttachType: a, License: "GPL",
+		Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 1), asm.Return()}})
+	if errors.Is(err, unix.EINVAL) {
+		return ebpf.ErrNotSupported
+	}
+	if err != nil {
+		return err
+	}
+	return p.Close()
+}
 func (runningKernel) Helper(t ebpf.ProgramType, fn asm.BuiltinFunc) error {
 	return features.HaveProgramHelper(t, fn)
 }

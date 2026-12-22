@@ -3,8 +3,9 @@
 // proof of a program's identity that every platform shares. It has no
 // platform code; internal/sensor/linux fills it on Linux, and Fake in tests.
 //
-// This step only observes outgoing connects: a sensor reports them, with
-// the program and the parents it could prove, and holds or denies nothing.
+// This step only observes outgoing connects and sends: a sensor reports
+// them, with the program and the parents it could prove, and holds or
+// denies nothing.
 package sensor
 
 import (
@@ -13,7 +14,8 @@ import (
 	"time"
 )
 
-// Event is one outgoing connect the sensor saw.
+// Event is one outgoing connect, or one send with an address on a UDP
+// socket that is not connected, that the sensor saw.
 type Event struct {
 	Seen    time.Time
 	Process ProcessKey
@@ -30,9 +32,35 @@ type Event struct {
 	Comm     string
 	CgroupID uint64
 	Cookie   uint64 // the socket's, for its whole life
+	// Netns is the cookie of the socket's network namespace, the one it
+	// lives in whatever the process did after.
+	Netns    uint64
 	IP       netip.Addr
 	Port     uint16
 	Protocol uint8 // 6: TCP, 17: UDP
+	// Send: a send with an address on a UDP socket that is not connected.
+	// Otherwise a connect. A send on a connected socket is not seen: the
+	// kernel runs no hook for it, and the socket's last connect names who
+	// connected it (Socket).
+	Send bool
+}
+
+// Socket is what the kernel holds of one TCP or UDP socket, from its
+// creation to its release.
+type Socket struct {
+	Cookie uint64
+	Netns  uint64 // the cookie of its network namespace
+	// Created: the sensor saw the socket made. A socket made before the
+	// programs were loaded is known from its first connect only.
+	Created bool
+	// Connected: the socket has a last connect, and Last is it, with the
+	// program of the process that made it. That program is unknown when
+	// the process ran exec since (WhyExecSince): it may now send on a
+	// socket the old program connected. There is no time limit: a connected
+	// UDP socket sends with no hook, so its next packet may come hours after
+	// its connect.
+	Connected bool
+	Last      Event
 }
 
 // Sink takes what a sensor sees.

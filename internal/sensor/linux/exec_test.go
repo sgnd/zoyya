@@ -24,7 +24,11 @@ type fakeProcs struct {
 	files map[string]sensor.FileID
 	// statErr answers Stat for these PIDs with an error that is not "gone".
 	statErr map[uint32]bool
+	// hashes are the hashes Hash knows, by file.
+	hashes map[sensor.FileID]string
 }
+
+func (p fakeProcs) Hash(_ uint32, exe sensor.Exe) string { return p.hashes[exe.File] }
 
 func (p fakeProcs) PIDs() ([]uint32, error) {
 	var pids []uint32

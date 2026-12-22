@@ -21,6 +21,10 @@ type kernelFeatures interface {
 	// restarts, so the sensor does not attach at all.
 	CgroupLink() error
 	ProgramType(ebpf.ProgramType) error
+	// AttachType is whether a program of the type may be loaded for that
+	// hook: a kernel can have a program type and not each of its hooks
+	// (sock_release came in a later release than sock_create).
+	AttachType(ebpf.ProgramType, ebpf.AttachType) error
 	MapType(ebpf.MapType) error
 	Helper(ebpf.ProgramType, asm.BuiltinFunc) error
 }
@@ -36,8 +40,11 @@ var programTypes = []struct {
 }{
 	{ebpf.CGroupSockAddr, "cgroup_sock_addr", []asm.BuiltinFunc{
 		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
-		asm.FnGetSocketCookie, asm.FnGetCurrentCgroupId, asm.FnProbeReadKernel, asm.FnRingbufOutput,
-		asm.FnMapLookupElem,
+		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnGetCurrentCgroupId, asm.FnKtimeGetBootNs,
+		asm.FnProbeReadKernel, asm.FnRingbufOutput, asm.FnRingbufQuery, asm.FnMapLookupElem, asm.FnMapUpdateElem,
+	}},
+	{ebpf.CGroupSock, "cgroup_sock", []asm.BuiltinFunc{
+		asm.FnGetSocketCookie, asm.FnGetNetnsCookie, asm.FnKtimeGetBootNs, asm.FnMapUpdateElem, asm.FnMapDeleteElem,
 	}},
 	{ebpf.RawTracepoint, "raw_tracepoint", []asm.BuiltinFunc{
 		asm.FnGetCurrentPidTgid, asm.FnGetCurrentUidGid, asm.FnGetCurrentComm, asm.FnGetCurrentTask,
@@ -54,6 +61,7 @@ var mapTypes = []struct {
 	{ebpf.RingBuf, "ringbuf"},
 	{ebpf.PerCPUArray, "percpu_array"},
 	{ebpf.Hash, "hash"},
+	{ebpf.LRUHash, "lru_hash"},
 	{ebpf.Array, "array"},
 	{ebpf.CGroupArray, "cgroup_array"},
 }
@@ -65,9 +73,11 @@ var helperNames = map[asm.BuiltinFunc]string{
 	asm.FnGetCurrentComm:         "bpf_get_current_comm",
 	asm.FnGetCurrentTask:         "bpf_get_current_task",
 	asm.FnGetSocketCookie:        "bpf_get_socket_cookie",
+	asm.FnGetNetnsCookie:         "bpf_get_netns_cookie",
 	asm.FnGetCurrentCgroupId:     "bpf_get_current_cgroup_id",
 	asm.FnProbeReadKernel:        "bpf_probe_read_kernel",
 	asm.FnRingbufOutput:          "bpf_ringbuf_output",
+	asm.FnRingbufQuery:           "bpf_ringbuf_query",
 	asm.FnMapLookupElem:          "bpf_map_lookup_elem",
 	asm.FnMapUpdateElem:          "bpf_map_update_elem",
 	asm.FnMapDeleteElem:          "bpf_map_delete_elem",
@@ -77,7 +87,7 @@ var helperNames = map[asm.BuiltinFunc]string{
 
 // kernelFix is the fix of a missing kernel feature. It names the feature
 // floor of the sensor; the message names the feature.
-const kernelFix = "zoyya's sensor needs Linux 5.8 or later with kernel BTF, cgroup v2 and this feature; " +
+const kernelFix = "zoyya's sensor needs Linux 5.9 or later with kernel BTF, cgroup v2 and this feature; " +
 	"until it has them, zoyya sees no connection on this system"
 
 // probe checks every feature, in a fixed order, and returns one check per
@@ -106,6 +116,9 @@ func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []st
 	for _, pt := range programTypes {
 		add("program type "+pt.name, "the kernel has program type "+pt.name, "the kernel lacks program type "+pt.name,
 			k.ProgramType(pt.typ))
+	}
+	for _, a := range attachments {
+		add("hook "+a.hook, "the kernel has hook "+a.hook, "the kernel lacks hook "+a.hook, k.AttachType(a.typ, a.attach))
 	}
 	for _, mt := range mapTypes {
 		add("map type "+mt.name, "the kernel has map type "+mt.name, "the kernel lacks map type "+mt.name, k.MapType(mt.typ))

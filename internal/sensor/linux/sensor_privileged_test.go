@@ -11,7 +11,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +63,12 @@ type clientResult struct {
 	Child, Grandchild   int
 	Shown               string
 	NoCheckpointRestore bool
+	// Modes send, socket, udpconnect, udpsend: the port of the UDP send over
+	// IPv6, the cookies of the sockets and the cookie of the client's
+	// network namespace.
+	UDP6              int
+	Cookie, TCPCookie uint64
+	Netns             uint64
 }
 
 // asClient is the environment of this process with the helper mode set to
@@ -125,6 +133,18 @@ func helper(mode string) error {
 		return cmd.Run()
 	case "sensor":
 		return runSensorUntilKilled(os.Getenv("ZOYYA_SENSOR_TEST_CGROUP"))
+	case "send":
+		return sendClient()
+	case "socket":
+		return socketClient()
+	case "udpconnect":
+		return udpConnectClient()
+	case "udpexec":
+		return udpConnectThenExec()
+	case "udpsend":
+		return udpSendAfterExec()
+	case "sendflood":
+		return sendFloodThenFork()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }
@@ -168,6 +188,202 @@ func connectClient() error {
 	_ = conn.Close()
 	res.UDP4 = pc.LocalAddr().(*net.UDPAddr).Port
 	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// sendClient sends one datagram with an address from a UDP socket that is
+// not connected, over IPv4 and over IPv6.
+func sendClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	for _, c := range []struct {
+		network, addr string
+		port          *int
+	}{{"udp4", "127.0.0.1:0", &res.UDP4}, {"udp6", "[::1]:0", &res.UDP6}} {
+		to, err := net.ListenPacket(c.network, c.addr)
+		if err != nil {
+			return err
+		}
+		from, err := net.ListenPacket(c.network, c.addr)
+		if err != nil {
+			return err
+		}
+		if _, err := from.WriteTo([]byte("x"), to.LocalAddr()); err != nil {
+			return fmt.Errorf("send over %s: %w", c.network, err)
+		}
+		_ = from.Close()
+		_ = to.Close()
+		*c.port = to.LocalAddr().(*net.UDPAddr).Port
+	}
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+// cookieOf is the cookie of the socket fd, and of its network namespace.
+func cookieOf(fd int) (sock, netns uint64, err error) {
+	if sock, err = unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_COOKIE); err != nil {
+		return 0, 0, fmt.Errorf("SO_COOKIE: %w", err)
+	}
+	if netns, err = unix.GetsockoptUint64(fd, unix.SOL_SOCKET, unix.SO_NETNS_COOKIE); err != nil {
+		return 0, 0, fmt.Errorf("SO_NETNS_COOKIE: %w", err)
+	}
+	return sock, netns, nil
+}
+
+// waitForTheTest reads stdin up to the next line, or to its end: the test
+// says so when it has looked at the client's sockets.
+func waitForTheTest(in *bufio.Reader) {
+	_, _ = in.ReadString('\n')
+}
+
+// socketClient makes a UDP socket over IPv4 and a TCP socket over IPv6,
+// says their cookies, waits for the test, closes both, says "closed", and
+// waits for the end of stdin.
+func socketClient() error {
+	udp, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	tcp, err := unix.Socket(unix.AF_INET6, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	if res.Cookie, res.Netns, err = cookieOf(udp); err != nil {
+		return err
+	}
+	if res.TCPCookie, _, err = cookieOf(tcp); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	waitForTheTest(in)
+	if err := errors.Join(unix.Close(udp), unix.Close(tcp)); err != nil {
+		return err
+	}
+	fmt.Println("closed")
+	waitForTheTest(in)
+	return nil
+}
+
+// udpConnectClient connects one UDP socket over IPv4 twice, to port 9 and
+// then to port 10, says its cookie, and waits for the end of stdin.
+func udpConnectClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	for _, port := range []int{9, 10} {
+		if err := unix.Connect(fd, &unix.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+			return fmt.Errorf("connect over udp4 to port %d: %w", port, err)
+		}
+	}
+	res := clientResult{PID: os.Getpid(), UDP4: 10}
+	if res.Cookie, res.Netns, err = cookieOf(fd); err != nil {
+		return err
+	}
+	if res.LeaderTicks, err = ticksOf("/proc/self/stat"); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(bufio.NewReader(os.Stdin))
+	return nil
+}
+
+// udpFDEnv names, for the helper udpsend, the socket it inherited.
+const udpFDEnv = "ZOYYA_SENSOR_TEST_FD"
+
+// udpConnectThenExec connects a UDP socket over IPv4, then runs exec in the
+// same process, as `bash -c 'x 3<>/dev/udp/h/p'` does: the socket stays
+// open across the exec (no close-on-exec), and the program after the exec
+// sends on it. The exec runs the same file again, so only the time of the
+// exec tells the two programs apart.
+func udpConnectThenExec() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	if err := unix.Connect(fd, &unix.SockaddrInet4{Port: 9, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		return fmt.Errorf("connect over udp4: %w", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(self, []string{self, "-test.run=^$"}, append(withMode("udpsend"), udpFDEnv+"="+strconv.Itoa(fd)))
+}
+
+// udpSendAfterExec sends on the socket it inherited, says its cookie, and
+// waits for the end of stdin, so its exec entry stays.
+func udpSendAfterExec() error {
+	fd, err := strconv.Atoi(os.Getenv(udpFDEnv))
+	if err != nil {
+		return err
+	}
+	if _, err := unix.Write(fd, []byte("x")); err != nil {
+		return fmt.Errorf("send on the inherited socket: %w", err)
+	}
+	res := clientResult{PID: os.Getpid()}
+	if res.Cookie, res.Netns, err = cookieOf(fd); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(bufio.NewReader(os.Stdin))
+	return nil
+}
+
+// sendFloodThenFork sends floodConnects datagrams with an address from one
+// UDP socket that is not connected, then runs a child that connects (mode
+// connect), and says its own PID, the child's and how many it sent.
+func sendFloodThenFork() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	to, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	sa := &unix.SockaddrInet4{Port: to.LocalAddr().(*net.UDPAddr).Port, Addr: [4]byte{127, 0, 0, 1}}
+	for range floodConnects {
+		// A full receive buffer drops the datagram, not the send.
+		if err := unix.Sendto(fd, []byte("x"), 0, sa); err != nil {
+			return fmt.Errorf("send over udp4: %w", err)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env, cmd.Stderr = withMode("connect"), os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the child: %w", err)
+	}
+	var child clientResult
+	if err := json.Unmarshal(b, &child); err != nil {
+		return fmt.Errorf("the child said %q: %w", b, err)
+	}
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Child: child.PID, Connects: floodConnects})
 }
 
 // floodConnects is how many connects the flood helper makes: half again as
@@ -1314,5 +1530,243 @@ func TestAnExecutableSwapIsCaught(t *testing.T) {
 		if got := ev.Program.Display(ev.Comm); !strings.HasPrefix(got, "unknown, executable changed") {
 			t.Fatalf("pid %d: the row says %q", pid, got)
 		}
+	}
+}
+
+// liveClient is a client that runs until the test ends its stdin.
+type liveClient struct {
+	res   clientResult
+	out   *bufio.Reader
+	stdin io.WriteCloser
+}
+
+// startClient runs a client in the cgroup, as runClient does, and returns
+// what it said first; it keeps running until the test ends.
+func startClient(t *testing.T, cg *os.File, c clientSpec) *liveClient {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = append(withMode(c.mode), c.env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd()), Cloneflags: unix.CLONE_NEWNET | c.ns}
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("the client in mode %s: %v", c.mode, err)
+		}
+	})
+	lc := &liveClient{out: bufio.NewReader(stdout), stdin: stdin}
+	line, err := lc.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client in mode %s said %q: %v", c.mode, line, err)
+	}
+	if err := json.Unmarshal(line, &lc.res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	return lc
+}
+
+// socketNamed is what the sensor holds of the socket with cookie.
+func socketNamed(t *testing.T, s *Sensor, cookie uint64) (sensor.Socket, bool) {
+	t.Helper()
+	sock, ok, err := s.Socket(cookie)
+	if err != nil {
+		t.Fatalf("the socket %d: %v", cookie, err)
+	}
+	return sock, ok
+}
+
+// A send with an address on a UDP socket that is not connected is seen,
+// over IPv4 and IPv6, with its sender proven, its socket and the socket's
+// network namespace.
+func TestASendCarriesItsSender(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	res := client(t, cg, "send", 0)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{fmt.Sprintf("127.0.0.1:%d", res.UDP4): true, fmt.Sprintf("::1:%d", res.UDP6): true}
+	for _, ev := range eventsOf(t, sink, res.PID, len(want)) {
+		key := fmt.Sprintf("%s:%d", ev.IP, ev.Port)
+		if !want[key] || !ev.Send || ev.Protocol != 17 {
+			t.Errorf("event %+v; want a UDP send to one of %v", ev, want)
+		}
+		delete(want, key)
+		if ev.Program.Why != sensor.WhyProven || ev.Program.Path != self || ev.Cookie == 0 || ev.Netns == 0 {
+			t.Errorf("event %+v, want the proven sender %s with its socket and namespace", ev, self)
+		}
+	}
+}
+
+// The kernel holds a TCP and a UDP socket from its creation, with the
+// cookie of its network namespace, to its release, and nothing after.
+func TestASocketIsKnownFromItsCreationToItsRelease(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, s := watch(t, path)
+	c := startClient(t, cg, clientSpec{mode: "socket"})
+	for _, cookie := range []uint64{c.res.Cookie, c.res.TCPCookie} {
+		sock, ok := socketNamed(t, s, cookie)
+		if !ok || !sock.Created || sock.Connected || sock.Netns != c.res.Netns || sock.Cookie != cookie {
+			t.Fatalf("socket %d: %+v, %v; want made in namespace %d, not connected", cookie, sock, ok, c.res.Netns)
+		}
+	}
+	if _, err := io.WriteString(c.stdin, "close\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := c.out.ReadString('\n'); err != nil || line != "closed\n" {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	// sock_release runs in close(), before close returns.
+	for _, cookie := range []uint64{c.res.Cookie, c.res.TCPCookie} {
+		if sock, ok := socketNamed(t, s, cookie); ok {
+			t.Fatalf("socket %d after its release: %+v", cookie, sock)
+		}
+	}
+}
+
+// A connected UDP socket keeps the last connect made on it, and the owner
+// of that connect while the process runs the program it connected with.
+func TestAConnectedUDPSocketKeepsItsLastConnect(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, s := watch(t, path)
+	c := startClient(t, cg, clientSpec{mode: "udpconnect"})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, ok := socketNamed(t, s, c.res.Cookie)
+	if !ok || !sock.Created || !sock.Connected || sock.Netns != c.res.Netns {
+		t.Fatalf("socket %+v, %v", sock, ok)
+	}
+	last := sock.Last
+	if last.Port != 10 || last.IP.String() != "127.0.0.1" || last.Protocol != 17 || last.Process.PID != uint32(c.res.PID) ||
+		last.Process.Start/sensor.TickNS != c.res.LeaderTicks || last.Netns != c.res.Netns {
+		t.Fatalf("last connect %+v; want the second, to port 10, of pid %d", last, c.res.PID)
+	}
+	if last.Program.Why != sensor.WhyProven || last.Program.Path != self {
+		t.Fatalf("program %+v, want the proven %s", last.Program, self)
+	}
+}
+
+// End-to-end check 8's fifth way: a process connects a UDP socket, runs
+// exec, and the program after the exec sends on it. The socket's last
+// connect is the old program's, so the owner is unknown, never that
+// program: the exec is newer than the connect. The exec runs the same file
+// again, so only the time tells; the proof of the file alone would pass.
+func TestAnExecAfterTheConnectMakesTheSocketsOwnerUnknown(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, s := watch(t, path)
+	c := startClient(t, cg, clientSpec{mode: "udpexec"})
+	sock, ok := socketNamed(t, s, c.res.Cookie)
+	if !ok || !sock.Connected {
+		t.Fatalf("socket %+v, %v", sock, ok)
+	}
+	if sock.Last.Process.PID != uint32(c.res.PID) || sock.Last.Port != 9 {
+		t.Fatalf("last connect %+v; want pid %d to port 9", sock.Last, c.res.PID)
+	}
+	if p := sock.Last.Program; p.Why != sensor.WhyExecSince || p.Path != "" {
+		t.Fatalf("program %+v; want unknown: exec since the connect", p)
+	}
+}
+
+// A proven program carries the SHA-256 of its file, once a worker has
+// hashed it, and never another file's. The program runs from a tmpfs, a
+// file system on the list.
+func TestAProvenProgramCarriesItsHash(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := startSensor(t, path)
+	_, bin := publicCopy(t)
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	want := hex.EncodeToString(sum[:])
+	for try := 0; ; try++ {
+		res := runClient(t, cg, clientSpec{bin: bin, mode: "send"})
+		evs := eventsOf(t, sink, res.PID, 2)
+		for _, ev := range evs {
+			if ev.Program.Path != bin || ev.Program.Hash != "" && ev.Program.Hash != want {
+				t.Fatalf("program %+v; want %s with no hash or %s", ev.Program, bin, want)
+			}
+		}
+		if evs[1].Program.Hash == want {
+			return
+		}
+		if try == 50 {
+			t.Fatalf("no hash after %d clients", try+1)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// gatedSink holds every event until gate is closed, then hands them to out:
+// a reader that is stuck for a while.
+type gatedSink struct {
+	gate chan struct{}
+	out  chanSink
+}
+
+func (g gatedSink) Observe(ev sensor.Event) {
+	<-g.gate
+	g.out.Observe(ev)
+}
+
+// A flood of UDP sends, while zoyyad reads nothing, fills only half the
+// ring: the sends past it are skipped and counted, and the fork and exec
+// records of a child started after the flood still find room. So no
+// process record is lost: the child's connect, read later, has its parent
+// from its fork record, proven from the parent's exec, not forgotten (a
+// lost exec or fork record makes every parent "record lost"). The child's
+// own program is not asked for: it ended before the reader got its
+// records, so /proc has nothing left to prove it from.
+func TestASendFloodLosesNoProcessRecord(t *testing.T) {
+	path, cg := testCgroup(t)
+	sink := gatedSink{gate: make(chan struct{}), out: make(chanSink, floodConnects)}
+	s := runSensor(t, path, sink)
+	opened := false
+	t.Cleanup(func() { // runs before the sensor is stopped
+		if !opened {
+			close(sink.gate)
+		}
+	})
+	res := runClient(t, cg, clientSpec{mode: "sendflood"})
+	if c := checkNamed(t, s, "skipped send records"); c.Status != sensor.OK || c.Fix != "" ||
+		!strings.Contains(c.Message, "UDP send(s) since zoyyad started are not in the log") {
+		t.Fatalf("after %d sends into a ring nobody read: %+v; want sends skipped, shown, not a fault", res.Connects, c)
+	}
+	for _, name := range []string{"lost process records", "lost records"} {
+		if c := checkNamed(t, s, name); c.Status != sensor.OK {
+			t.Fatalf("%+v; want none lost", c)
+		}
+	}
+	close(sink.gate)
+	opened = true
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := eventsOf(t, sink.out, res.Child, 1)[0]
+	if len(ev.Parents) == 0 {
+		t.Fatalf("the child's event %+v; want its parent from its fork record", ev)
+	}
+	if p := ev.Parents[0]; p.Process.PID != uint32(res.PID) || p.Program.Why != sensor.WhyProven || p.Program.Path != self {
+		t.Fatalf("the child's parent %+v; want the proven flood process %d", p, res.PID)
 	}
 }

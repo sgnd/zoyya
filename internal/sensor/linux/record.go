@@ -16,6 +16,8 @@ type connEvent struct {
 	StartBoottime uint64
 	CgroupID      uint64
 	Cookie        uint64
+	Netns         uint64 // the cookie of the socket's network namespace
+	Time          uint64 // of the connect or send, ns since boot
 	ExeIno        uint64
 	ExeDev        uint32
 	Tgid          uint32
@@ -28,6 +30,8 @@ type connEvent struct {
 	Protocol      uint16
 	Comm          [16]byte
 	Flags         uint32
+	Kind          uint32
+	Pad           uint32
 }
 
 // procEvent mirrors struct proc_event of bpf/sensor.c.
@@ -45,7 +49,7 @@ type procEvent struct {
 
 // The sizes of the two records on the ring, by which they are told apart.
 const (
-	recordSize     = 96
+	recordSize     = 120
 	procRecordSize = 64
 )
 
@@ -53,6 +57,12 @@ const (
 const (
 	connNoExecRecord = 1 << 0
 	connExeChanged   = 1 << 1
+)
+
+// The kinds of a connect record.
+const (
+	connConnect = 1 // a connect()
+	connSend    = 2 // a send with an address on a UDP socket that is not connected
 )
 
 // The kinds of a process record.
@@ -67,11 +77,12 @@ const (
 	afInet6 = 10
 )
 
-// record is one decoded connect: the facts for the proof of the program,
-// and the event without its program yet.
+// record is one decoded connect or send: the facts for the proof of the
+// program, the event without its program yet, and when it was made.
 type record struct {
 	kernel sensor.Kernel
 	event  sensor.Event
+	time   uint64 // ns since boot
 }
 
 // procRecord is one decoded exec or fork.
@@ -95,6 +106,11 @@ func decodeRecord(raw []byte) (record, error) {
 	if err := binary.Read(bytes.NewReader(raw), binary.LittleEndian, &e); err != nil {
 		return record{}, err
 	}
+	return decodeConn(e)
+}
+
+// decodeConn turns a connect record into the facts and the event.
+func decodeConn(e connEvent) (record, error) {
 	var ip netip.Addr
 	switch e.Family {
 	case afInet:
@@ -107,13 +123,17 @@ func decodeRecord(raw []byte) (record, error) {
 	if e.Flags&^(connNoExecRecord|connExeChanged) != 0 {
 		return record{}, fmt.Errorf("a record with flags %#x", e.Flags)
 	}
+	if e.Kind != connConnect && e.Kind != connSend {
+		return record{}, fmt.Errorf("a connect record of kind %d", e.Kind)
+	}
 	process := sensor.ProcessKey{PID: e.Tgid, Start: e.StartBoottime}
 	return record{
 		kernel: sensor.Kernel{Process: process, ExeDev: e.ExeDev, ExeIno: e.ExeIno,
 			NoExecRecord: e.Flags&connNoExecRecord != 0, ExeChanged: e.Flags&connExeChanged != 0},
 		event: sensor.Event{Process: process, UID: e.UID, GID: e.GID, Comm: cString(e.Comm[:]),
-			CgroupID: e.CgroupID, Cookie: e.Cookie, IP: ip, Port: binary.BigEndian.Uint16(e.Port[:2]),
-			Protocol: uint8(e.Protocol)},
+			CgroupID: e.CgroupID, Cookie: e.Cookie, Netns: e.Netns, IP: ip, Port: binary.BigEndian.Uint16(e.Port[:2]),
+			Protocol: uint8(e.Protocol), Send: e.Kind == connSend},
+		time: e.Time,
 	}, nil
 }
 

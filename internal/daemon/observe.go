@@ -25,8 +25,9 @@ const (
 // whole: processes the sensor does not know may stand above the last one.
 const unknownParents = "unknown"
 
-// Observe writes one connection. Its host stays unknown until the sensor
-// reads DNS answers.
+// Observe writes one connection: a connect, or a UDP send with an address.
+// Its host stays unknown until the sensor reads DNS answers. The program's
+// hash is empty until the sensor has hashed its file.
 func (o Observer) Observe(ev sensor.Event) {
 	if o.Log == nil {
 		return
@@ -34,7 +35,7 @@ func (o Observer) Observe(ev sensor.Event) {
 	o.Log.Observe(store.Connection{
 		SeenAt:     ev.Seen,
 		Account:    strconv.FormatUint(uint64(ev.UID), 10),
-		Program:    store.Program{Path: ev.Program.Display(ev.Comm)},
+		Program:    store.Program{Path: ev.Program.Display(ev.Comm), SHA256: ev.Program.Hash},
 		Parents:    parents(ev),
 		Direction:  "out",
 		HostSource: "unknown",

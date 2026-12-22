@@ -19,9 +19,9 @@ import (
 const bpfDir = "../../../bpf"
 
 // program is what the object says of one program: its type, its hook, and
-// the one value its exit returns. A connect program returns 1, which
-// allows the connect; a process program returns 0, which the kernel
-// ignores on a raw tracepoint.
+// the one value its exit returns. A program on the cgroup tree returns 1,
+// which allows the connect, the send or the socket; a process program
+// returns 0, which the kernel ignores on a raw tracepoint.
 type program struct {
 	typ    ebpf.ProgramType
 	attach ebpf.AttachType
@@ -31,19 +31,23 @@ type program struct {
 
 // programs are the eBPF programs of this step, by name.
 var programs = map[string]program{
-	"zoyya_connect4": {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet4Connect, exit: 1},
-	"zoyya_connect6": {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet6Connect, exit: 1},
-	"zoyya_exec":     {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
-	"zoyya_fork":     {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
-	"zoyya_exit":     {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
+	"zoyya_connect4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet4Connect, exit: 1},
+	"zoyya_connect6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet6Connect, exit: 1},
+	"zoyya_sendmsg4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP4Sendmsg, exit: 1},
+	"zoyya_sendmsg6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP6Sendmsg, exit: 1},
+	"zoyya_sock_create":  {typ: ebpf.CGroupSock, attach: ebpf.AttachCGroupInetSockCreate, exit: 1},
+	"zoyya_sock_release": {typ: ebpf.CGroupSock, attach: ebpf.AttachCgroupInetSockRelease, exit: 1},
+	"zoyya_exec":         {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
+	"zoyya_fork":         {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
+	"zoyya_exit":         {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
 }
 
 // The programs the sensor attaches are the programs of the object.
 func TestTheSensorAttachesEveryProgram(t *testing.T) {
 	attached := map[string]bool{}
 	for _, a := range attachments {
-		if p, ok := programs[a.name]; !ok || p.attach != a.attach {
-			t.Errorf("connect program %s on %v", a.name, a.attach)
+		if p, ok := programs[a.name]; !ok || p.attach != a.attach || p.typ != a.typ {
+			t.Errorf("program %s of type %v on %v", a.name, a.typ, a.attach)
 		}
 		attached[a.name] = true
 	}
@@ -97,7 +101,7 @@ var (
 )
 
 // The source of every program has one return, and it returns the program's
-// value: 1 (allow) for a connect program. The functions a program calls
+// value: 1 (allow) for a program on the cgroup tree. The functions a program calls
 // are inlined, so their returns are no exits; the object test below checks
 // the built code.
 func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
@@ -157,8 +161,8 @@ func loadTestSpec(t *testing.T) *ebpf.CollectionSpec {
 }
 
 // In the built code every program ends in "r0 = <its value>; exit", has no
-// other exit, and no jump lands on the exit past that move: a connect
-// program can only allow.
+// other exit, and no jump lands on the exit past that move: a program on
+// the cgroup tree can only allow.
 func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 	spec := loadTestSpec(t)
 	if len(spec.Programs) != len(programs) {
@@ -290,10 +294,12 @@ var maps = map[string]mapShape{
 	"events":         {ebpf.RingBuf, 0, 0, 4 << 20},
 	connLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
 	procLostMap:      {ebpf.PerCPUArray, 4, 8, 1},
+	sendSkippedMap:   {ebpf.PerCPUArray, 4, 8, 1},
 	execMapName:      {ebpf.Hash, 16, 32, execMapSize},
 	execAccountsName: {ebpf.Hash, 4, 8, 65_536},
 	execMissesName:   {ebpf.PerCPUArray, 4, 8, 2},
 	execShareUIDName: {ebpf.Array, 4, 4, 1},
+	sockMapName:      {ebpf.LRUHash, 8, 136, sockMapSize},
 	"sensor_cgroup":  {ebpf.CGroupArray, 4, 4, 1},
 }
 

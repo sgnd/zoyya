@@ -23,6 +23,9 @@ func (k fakeKernel) Openat2() error                       { return k.answer("ope
 func (k fakeKernel) CgroupLink() error                    { return k.answer("cgroup link") }
 func (k fakeKernel) ProgramType(t ebpf.ProgramType) error { return k.answer(t.String()) }
 func (k fakeKernel) MapType(t ebpf.MapType) error         { return k.answer(t.String()) }
+func (k fakeKernel) AttachType(t ebpf.ProgramType, a ebpf.AttachType) error {
+	return k.answer(fmt.Sprintf("%v %v", t, a))
+}
 func (k fakeKernel) Helper(t ebpf.ProgramType, fn asm.BuiltinFunc) error {
 	return k.answer(fmt.Sprintf("%v %v", t, fn))
 }
@@ -34,10 +37,18 @@ var allPresent = []sensor.Check{
 	{Name: "openat2", Status: sensor.OK, Message: "the kernel has openat2 with RESOLVE_IN_ROOT"},
 	{Name: "cgroup links", Status: sensor.OK, Message: "the kernel has bpf_link for cgroups"},
 	{Name: "program type cgroup_sock_addr", Status: sensor.OK, Message: "the kernel has program type cgroup_sock_addr"},
+	{Name: "program type cgroup_sock", Status: sensor.OK, Message: "the kernel has program type cgroup_sock"},
 	{Name: "program type raw_tracepoint", Status: sensor.OK, Message: "the kernel has program type raw_tracepoint"},
+	{Name: "hook cgroup/connect4", Status: sensor.OK, Message: "the kernel has hook cgroup/connect4"},
+	{Name: "hook cgroup/connect6", Status: sensor.OK, Message: "the kernel has hook cgroup/connect6"},
+	{Name: "hook cgroup/sendmsg4", Status: sensor.OK, Message: "the kernel has hook cgroup/sendmsg4"},
+	{Name: "hook cgroup/sendmsg6", Status: sensor.OK, Message: "the kernel has hook cgroup/sendmsg6"},
+	{Name: "hook cgroup/sock_create", Status: sensor.OK, Message: "the kernel has hook cgroup/sock_create"},
+	{Name: "hook cgroup/sock_release", Status: sensor.OK, Message: "the kernel has hook cgroup/sock_release"},
 	{Name: "map type ringbuf", Status: sensor.OK, Message: "the kernel has map type ringbuf"},
 	{Name: "map type percpu_array", Status: sensor.OK, Message: "the kernel has map type percpu_array"},
 	{Name: "map type hash", Status: sensor.OK, Message: "the kernel has map type hash"},
+	{Name: "map type lru_hash", Status: sensor.OK, Message: "the kernel has map type lru_hash"},
 	{Name: "map type array", Status: sensor.OK, Message: "the kernel has map type array"},
 	{Name: "map type cgroup_array", Status: sensor.OK, Message: "the kernel has map type cgroup_array"},
 	{Name: "helper bpf_get_current_pid_tgid in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_pid_tgid"},
@@ -45,10 +56,19 @@ var allPresent = []sensor.Check{
 	{Name: "helper bpf_get_current_comm in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_comm"},
 	{Name: "helper bpf_get_current_task in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_task"},
 	{Name: "helper bpf_get_socket_cookie in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_socket_cookie"},
+	{Name: "helper bpf_get_netns_cookie in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_netns_cookie"},
 	{Name: "helper bpf_get_current_cgroup_id in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_get_current_cgroup_id"},
+	{Name: "helper bpf_ktime_get_boot_ns in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ktime_get_boot_ns"},
 	{Name: "helper bpf_probe_read_kernel in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_probe_read_kernel"},
 	{Name: "helper bpf_ringbuf_output in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_output"},
+	{Name: "helper bpf_ringbuf_query in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_ringbuf_query"},
 	{Name: "helper bpf_map_lookup_elem in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_lookup_elem"},
+	{Name: "helper bpf_map_update_elem in cgroup_sock_addr", Status: sensor.OK, Message: "program type cgroup_sock_addr has helper bpf_map_update_elem"},
+	{Name: "helper bpf_get_socket_cookie in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_get_socket_cookie"},
+	{Name: "helper bpf_get_netns_cookie in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_get_netns_cookie"},
+	{Name: "helper bpf_ktime_get_boot_ns in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_ktime_get_boot_ns"},
+	{Name: "helper bpf_map_update_elem in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_map_update_elem"},
+	{Name: "helper bpf_map_delete_elem in cgroup_sock", Status: sensor.OK, Message: "program type cgroup_sock has helper bpf_map_delete_elem"},
 	{Name: "helper bpf_get_current_pid_tgid in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_pid_tgid"},
 	{Name: "helper bpf_get_current_uid_gid in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_uid_gid"},
 	{Name: "helper bpf_get_current_comm in raw_tracepoint", Status: sensor.OK, Message: "program type raw_tracepoint has helper bpf_get_current_comm"},
@@ -106,6 +126,26 @@ func TestProbeNamesWhatIsMissing(t *testing.T) {
 		c.Fix != kernelFix {
 		t.Errorf("%+v", c)
 	}
+}
+
+// A kernel with the program type cgroup_sock but without its hook
+// sock_release (Linux 5.8) lacks the hook, and the sensor attaches
+// nothing.
+func TestProbeOnAKernelWithoutSockRelease(t *testing.T) {
+	k := fakeKernel{missing: map[string]error{"CGroupSock CgroupInetSockRelease": ebpf.ErrNotSupported}}
+	got, missing := probe(k, "/sys/fs/cgroup")
+	if fmt.Sprint(missing) != "[hook cgroup/sock_release]" {
+		t.Fatalf("missing %v", missing)
+	}
+	for _, c := range got {
+		if c.Name == "hook cgroup/sock_release" {
+			if c.Status != sensor.Fail || c.Message != "the kernel lacks hook cgroup/sock_release" || c.Fix != kernelFix {
+				t.Errorf("%+v", c)
+			}
+			return
+		}
+	}
+	t.Fatal("no check of the hook sock_release")
 }
 
 // On a kernel without cgroup links, cilium/ebpf would attach the old way,
