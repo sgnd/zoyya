@@ -23,6 +23,7 @@ type fixture struct {
 	sock  socket
 	files string
 	cfg   *config.Store
+	log   *store.Store
 }
 
 // serve starts a real zoyyad (config store, log and socket in temporary
@@ -75,7 +76,7 @@ func serve(t *testing.T) fixture {
 			t.Error("zoyyad did not stop")
 		}
 	})
-	return fixture{sock: socket{path: path, serverUID: me}, files: paths.Dir, cfg: cfg}
+	return fixture{sock: socket{path: path, serverUID: me}, files: paths.Dir, cfg: cfg, log: log}
 }
 
 func runCmd(t *testing.T, sock socket, args ...string) (code int, stdout, stderr string) {

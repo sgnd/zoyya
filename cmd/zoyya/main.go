@@ -4,9 +4,12 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/cli"
@@ -35,6 +38,9 @@ func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 		Daemon:           sock.do,
 		Service:          serviceManager(),
 		Admin:            func() bool { return os.Geteuid() == 0 },
+		Interrupt: func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		},
 	})
 }
 
