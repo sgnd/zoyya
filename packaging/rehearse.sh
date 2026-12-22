@@ -55,6 +55,68 @@ expect() {
 has() {
 	if grep -qF -- "$1" <<<"$got"; then ok "the output says: $1"; else fail "the output does not say: $1"; fi
 }
+# lacks TEXT: the output of the last expect does not hold TEXT.
+lacks() {
+	if grep -qF -- "$1" <<<"$got"; then fail "the output says: $1"; else ok "the output does not say: $1"; fi
+}
+# in_pty KEYS THEN CMD...: run CMD in a new pseudo-terminal, as a person at a
+# terminal runs it, 80 columns wide (PTY_COLS changes that). Once the picker
+# shows its choice line it types KEYS; once a choice prints "Running:", it
+# waits two seconds and types THEN, if any. KEYS and THEN take \r, \x1b and
+# the like. It prints what the terminal showed (a redraw in place as <CR>, at
+# most 3000 bytes, as the job log hides what follows a huge line), then a line
+# with the widest line, the bytes outside ASCII and the redraws, and exits
+# with CMD's exit code; after 30 seconds it stops CMD and exits 124.
+in_pty() {
+	python3 - "$@" <<'PY'
+import codecs, fcntl, os, pty, select, signal, struct, sys, termios, time
+keys, then, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+dec = lambda s: codecs.decode(s, "unicode_escape").encode("latin-1")
+cols = int(os.environ.get("PTY_COLS", "80"))
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+    os.execvp(cmd[0], cmd)
+out, sent_keys, sent_then, ran_at = b"", False, False, None
+deadline = time.time() + 30
+while True:
+    if time.time() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        print(out[:3000].decode("latin-1"))
+        sys.exit(124)
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            data = b""
+        if not data:
+            break
+        out += data
+    if not sent_keys and b"\n> " in out:
+        time.sleep(0.2)
+        os.write(fd, dec(keys))
+        sent_keys = True
+    if then and not sent_then and b"Running:" in out:
+        ran_at = ran_at or time.time()
+        if time.time() - ran_at > 2:
+            os.write(fd, dec(then))
+            sent_then = True
+_, status = os.waitpid(pid, 0)
+text = out.replace(b"\r\n", b"\n")
+print(text[:3000].decode("latin-1").replace("\r", "<CR>"))
+lines = text.replace(b"\r", b"\n").split(b"\n")
+print("pty: widest line %d, bytes outside ASCII %d, redraws %d" % (
+    max(len(l) for l in lines), sum(b > 127 for b in out), text.count(b"\r")))
+sys.exit(os.waitstatus_to_exitcode(status) % 256)
+PY
+}
+# widest_at_most N: the widest line in_pty saw is N columns or fewer.
+widest_at_most() {
+	local w
+	w=$(sed -n 's/^pty: widest line \([0-9]*\),.*/\1/p' <<<"$got")
+	if [ -n "$w" ] && [ "$w" -le "$1" ]; then ok "every line fits $1 columns (widest $w)"; else fail "a line is wider than $1 columns (widest ${w:-unknown})"; fi
+}
 # until SECONDS CMD...: wait until CMD succeeds, or fail after SECONDS.
 until_ok() {
 	local secs=$1
@@ -195,6 +257,21 @@ archive) expect 3 "$z" service start ;;
 esac
 expect 4 "$z" doctor -o text
 has "zoyyad does not answer"
+
+say "zoyya alone, before the service is installed"
+expect 4 in_pty '\r' '' "$z" # a person: the picker, Enter runs the first choice
+has "What do you want to do?"
+has "Running: zoyya status"
+has SERVICE_UNREACHABLE
+expect 6 in_pty '2\r' '' runuser -u nobody -- "$z" # the install, without admin rights
+has "Install the service (needs admin rights)"
+has "Running: zoyya service install"
+has ADMIN_REQUIRED
+expect 4 "$z" # from a pipe: status, as JSON
+check "zoyya from a pipe runs status" [ "$(json "e['command']")" = status ]
+expect 4 in_pty '' '' env ZOYYA_AGENT=1 "$z" # an AI agent at a terminal: status
+has SERVICE_UNREACHABLE
+lacks "What do you want to do?"
 expect 0 "$z" service install --dry-run -o text
 has "would"
 if active; then fail "a dry run started zoyyad"; else ok "the dry run started nothing"; fi
@@ -286,6 +363,46 @@ if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy on a 
 for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain"; do
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is ok"; else fail "doctor: $check is not ok"; fi
 done
+
+say "The first-time person, after the service is installed"
+expect 0 zoyya config get mode -o text
+has silent-allow
+expect 0 zoyya --help -o text
+check "zoyya --help starts with Start here" [ "$(sed -n 5p <<<"$got")" = "Start here:" ]
+for c in "zoyya service install" "zoyya status" "zoyya connection list --follow" "zoyya config set mode" "zoyya doctor"; do has "  $c"; done
+expect 0 in_pty '\r' '' zoyya # root: Enter runs the state of zoyya
+has "Running: zoyya status"
+has "mode     silent-allow"
+expect 0 in_pty '1\r' '' runuser -u nobody -- zoyya # another account
+has "Running: zoyya status"
+expect 0 in_pty '2\r' '' zoyya # the install again, as root: it changes nothing
+has "Running: zoyya service install"
+expect 0 in_pty '3\r' '\x03' zoyya # following connections, ended with Ctrl-C
+has "Running: zoyya connection list --follow"
+expect 0 in_pty '4\r' '' zoyya
+has "Running: zoyya connection list --group program"
+expect 0 in_pty '5\r' '' zoyya
+has "after install: silent-allow"
+expect 0 in_pty '6\r' '' zoyya
+has "Running: zoyya doctor"
+expect 0 in_pty '7\r' '' zoyya
+has "Start here:"
+expect 0 in_pty '\x1b[A\r' '' zoyya # Up from the first choice goes round to the last
+has "<CR>> 7  Show every command"
+has "Running: zoyya --help"
+for k in '\x1b' q '\x03' '\x04'; do
+	expect 0 in_pty "$k" '' zoyya # Escape, q, Ctrl-C, Ctrl-D leave
+	has "Nothing was run."
+	lacks "Running:"
+done
+PTY_COLS=40 LANG=C LC_ALL=C expect 0 in_pty '\x1b[B\x1b[B\x1b' '' zoyya # 40 columns, no UTF-8
+widest_at_most 40
+has "bytes outside ASCII 0"
+expect 0 zoyya # from a pipe: status, as JSON
+check "zoyya from a pipe runs status" [ "$(json "e['command']")" = status ]
+expect 0 in_pty '' '' env ZOYYA_AGENT=1 zoyya # an AI agent at a terminal: status
+has "silent-allow"
+lacks "What do you want to do?"
 
 say "Connections: the list before the walk makes any of its own"
 expect 0 zoyya connection list --find zoyya-walk.invalid -o text
