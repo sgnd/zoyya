@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -47,7 +48,11 @@ type pendingRow struct {
 	ev       sensor.Event
 	deadline time.Time
 	waits    []string // the names whose lookup it waits for
-	done     bool     // written
+	// confirmed are the names whose lookup confirmed the row's address: the
+	// row shows them confirmed whatever the cache keeps by the time it is
+	// written.
+	confirmed []string
+	done      bool // written
 }
 
 // The sensor of this step holds and denies nothing, so every connection it
@@ -77,7 +82,7 @@ func (o *Observer) Observe(ev sensor.Event) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	out, waits := o.decide(ev, now, true)
+	out, waits := o.decide(ev, now, true, nil)
 	if len(waits) == 0 || len(o.pending) >= maxPending || o.perProc[ev.Process] >= maxPendingPerProcess {
 		o.write(ev, out)
 		return
@@ -93,17 +98,18 @@ func (o *Observer) Observe(ev sensor.Event) {
 	}
 }
 
-// decide decides ev with its names as they stand at now, and when start
-// is set, starts the lookups the decision asks for and returns the names
-// whose lookups it waits for.
-func (o *Observer) decide(ev sensor.Event, now time.Time, start bool) (names.Outcome, []string) {
+// decide decides ev with its names as they stand at now, the names in
+// confirmed counted as confirmed, and when start is set, starts the
+// lookups the decision asks for and returns the names whose lookups it
+// waits for.
+func (o *Observer) decide(ev sensor.Event, now time.Time, start bool, confirmed []string) (names.Outcome, []string) {
 	if len(ev.Names) == 0 {
 		return names.Outcome{}, nil
 	}
 	cands := make([]names.Candidate, len(ev.Names))
 	for i, n := range ev.Names {
-		cands[i] = names.Candidate{Name: n,
-			Confirmed: o.Lookups != nil && o.Lookups.State(n.Host, ev.IP, now) == names.Confirmed}
+		cands[i] = names.Candidate{Name: n, Confirmed: slices.Contains(confirmed, n.Host) ||
+			o.Lookups != nil && o.Lookups.State(n.Host, ev.IP, now) == names.Confirmed}
 	}
 	var (
 		m *rules.Matcher
@@ -193,11 +199,12 @@ func (o *Observer) Run(ctx context.Context) {
 }
 
 // settle takes the result of a lookup, and writes each row that waited
-// for it and for nothing else.
+// for it and for nothing else. A row whose address the lookup confirmed
+// shows that name confirmed.
 func (o *Observer) settle(res names.Result, now time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.Lookups.Apply(res, now)
+	confirmed := o.Lookups.Apply(res, now)
 	for _, p := range o.pending {
 		if p.done {
 			continue
@@ -205,6 +212,9 @@ func (o *Observer) settle(res names.Result, now time.Time) {
 		for i, h := range p.waits {
 			if h == res.Name {
 				p.waits = append(p.waits[:i:i], p.waits[i+1:]...)
+				if slices.Contains(confirmed, p.ev.IP.Unmap()) {
+					p.confirmed = append(p.confirmed, h)
+				}
 				break
 			}
 		}
@@ -255,7 +265,7 @@ func (o *Observer) stop() {
 
 // finish writes the row of p with its names as they stand at now.
 func (o *Observer) finish(p *pendingRow, now time.Time) {
-	out, _ := o.decide(p.ev, now, false)
+	out, _ := o.decide(p.ev, now, false, p.confirmed)
 	o.write(p.ev, out)
 	p.done = true
 	if o.perProc[p.ev.Process]--; o.perProc[p.ev.Process] <= 0 {

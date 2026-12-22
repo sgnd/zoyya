@@ -11,8 +11,9 @@ import (
 )
 
 // MaxMessage is the most bytes of one DNS message that are read: the size
-// the sensor copies from a packet. A longer answer is cut there and does
-// not parse, so it gives no name.
+// the sensor copies from a packet. A longer answer over UDP is cut there,
+// and still gives its names when its answer records end before the cut:
+// the parser stops after them. Over TCP a message must be whole.
 const MaxMessage = 1232
 
 // maxRecords bounds the answer records one message may hold; a message

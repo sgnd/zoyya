@@ -525,7 +525,7 @@ struct kernel_udp {
 
 // DNS_DATA is the most bytes of one DNS message a record holds: the size
 // of an answer that fits a common path without fragments. A longer message
-// is cut, and the daemon reads no name from it.
+// is cut; it gives names only when its answer records end before the cut.
 #define DNS_DATA 1232
 
 #define DNS_PORT 53

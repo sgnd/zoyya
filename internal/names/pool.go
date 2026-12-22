@@ -29,7 +29,11 @@ const (
 	// ErrorLife when the lookup timed out or the resolver gave an error.
 	FailedLife = 60 * time.Second
 	ErrorLife  = 5 * time.Second
-	// MaxConfirmedLife is the longest a confirmation is kept.
+	// MinConfirmedLife and MaxConfirmedLife bound how long a confirmation
+	// is kept: the claim's TTL, at least a minute (a caching resolver hands
+	// out a TTL near 0 before the record ends, and some zones serve 0), at
+	// most an hour.
+	MinConfirmedLife = time.Minute
 	MaxConfirmedLife = time.Hour
 	// maxCached bounds each cache of name and address pairs, and
 	// maxProcesses the processes whose rate is kept.
@@ -110,8 +114,8 @@ type rate struct {
 // Pool runs the lookups that confirm names, beside the loop that decides,
 // which never waits on them: a request starts a lookup or is turned away
 // at once, and each lookup sends its one result to Results. A confirmed
-// pair is kept for its claim's TTL, at most MaxConfirmedLife; a failed one
-// for FailedLife or ErrorLife. The methods other than Counts and Wait are
+// pair is kept for its claim's TTL, within MinConfirmedLife and
+// MaxConfirmedLife; a failed one for FailedLife or ErrorLife. The methods other than Counts and Wait are
 // for one goroutine, the loop that owns the pool.
 type Pool struct {
 	r       Resolver
@@ -218,7 +222,8 @@ func (p *Pool) keepRate(proc sensor.ProcessKey, r rate, now time.Time) {
 }
 
 // Apply takes the result of a lookup into the caches, at now, and frees
-// its place. It returns the addresses the result settled for its name.
+// its place. It returns the addresses asked for that the lookup gave: the
+// pairs it confirmed.
 func (p *Pool) Apply(res Result, now time.Time) []netip.Addr {
 	f, ok := p.inflight[res.Name]
 	if !ok {
@@ -234,12 +239,14 @@ func (p *Pool) Apply(res Result, now time.Time) []netip.Addr {
 	if errors.As(res.Err, &de) && de.IsNotFound {
 		answered = true
 	}
-	keep := min(time.Duration(f.ttl)*time.Second, MaxConfirmedLife)
+	keep := min(max(time.Duration(f.ttl)*time.Second, MinConfirmedLife), MaxConfirmedLife)
+	var confirmed []netip.Addr
 	for _, ip := range f.ips {
 		k := pair{res.Name, ip}
 		switch {
 		case slices.Contains(got, ip):
 			p.confirmedN.Add(1)
+			confirmed = append(confirmed, ip)
 			put(p.confirmed, k, now.Add(keep), now)
 		case answered:
 			p.failedN.Add(1)
@@ -249,7 +256,7 @@ func (p *Pool) Apply(res Result, now time.Time) []netip.Addr {
 			put(p.failed, k, now.Add(ErrorLife), now)
 		}
 	}
-	return f.ips
+	return confirmed
 }
 
 // put keeps k until until in m, within maxCached. A full cache drops what

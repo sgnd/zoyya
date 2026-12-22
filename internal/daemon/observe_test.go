@@ -431,3 +431,41 @@ func TestLookupsCheck(t *testing.T) {
 		}
 	}
 }
+
+// countingResolver answers from its table at once and counts the lookups.
+type countingResolver struct {
+	table map[string][]netip.Addr
+	asked atomic.Int64
+}
+
+func (r *countingResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	r.asked.Add(1)
+	return r.table[host], nil
+}
+
+// A claim with TTL 0 that the lookup confirms gives a dns row, and the
+// next connect within names.MinConfirmedLife finds the name confirmed with
+// no second lookup.
+func TestObserverConfirmsAClaimWithATTLOfZero(t *testing.T) {
+	st, dir := openLog(t)
+	r := &countingResolver{table: map[string][]netip.Addr{"allowed.example.": {netip.MustParseAddr("192.0.2.10")}}}
+	o := &Observer{Log: st, Rules: rulesFrom(t, allowAllowed), Lookups: names.NewPool(r)}
+	stop := runObserver(t, o)
+	waitRun(t, o)
+	name := sensor.Name{Host: "allowed.example", Own: true, TTL: 0}
+	o.Observe(named(1, name))
+	waitWritten(t, st, 1, 5*time.Second)
+	o.Observe(named(1, name))
+	waitWritten(t, st, 2, 5*time.Second)
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	if len(got) != 2 || got[0].hostSource != "dns" || got[1].hostSource != "dns" {
+		t.Fatalf("rows %+v", got)
+	}
+	if n := r.asked.Load(); n != 1 {
+		t.Fatalf("%d lookups, want 1", n)
+	}
+}

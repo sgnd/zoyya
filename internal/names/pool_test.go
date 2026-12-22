@@ -202,3 +202,23 @@ func TestPoolApplyUnasked(t *testing.T) {
 		t.Fatal("a result nobody asked for confirmed a pair")
 	}
 }
+
+// A claim with TTL 0 that the lookup confirms is still confirmed, for
+// MinConfirmedLife: a caching resolver hands out a TTL near 0 before the
+// record ends, and some zones serve 0.
+func TestPoolConfirmationOfATTLOfZero(t *testing.T) {
+	p := NewPool(fixed{"allowed.example.": {ip10}})
+	if s := p.Lookup(t.Context(), "allowed.example", ip10, curl, 0, t0, t0); s != Started {
+		t.Fatalf("start %v", s)
+	}
+	if got := p.Apply(result(t, p), t0); !slices.Equal(got, []netip.Addr{ip10}) {
+		t.Fatalf("confirmed %v", got)
+	}
+	if s := p.State("allowed.example", ip10, t0.Add(MinConfirmedLife-time.Second)); s != Confirmed {
+		t.Fatalf("state %v before the floor", s)
+	}
+	if s := p.State("allowed.example", ip10, t0.Add(MinConfirmedLife)); s != Unconfirmed {
+		t.Fatalf("state %v at the floor", s)
+	}
+	p.Wait()
+}
