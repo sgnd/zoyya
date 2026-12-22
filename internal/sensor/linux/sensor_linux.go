@@ -42,6 +42,9 @@ type Options struct {
 	// the resolvers the machine is configured to use, read again every
 	// 30 seconds.
 	Resolvers []netip.Addr
+	// Found are findings made before the sensor runs, such as the pin
+	// folder's, which Checks lists first.
+	Found []sensor.Check
 }
 
 // Sensor sees each outgoing connect, each UDP send with an address, and the
@@ -96,7 +99,7 @@ func New(o Options) *Sensor {
 	if cg == "" {
 		cg = rootCgroup
 	}
-	return &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers}
+	return &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found)}
 }
 
 // Checks returns what the sensor found so far: the probes, whether the

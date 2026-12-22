@@ -118,3 +118,125 @@ jobs:
           ZOYYA_REQUIRE_BPF_OBJECTS: "1"
           ZOYYA_SENSOR_TEST_ROOT_CGROUP: "1"
         run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -v -race -count=1 -tags privileged ./internal/sensor/linux/
+
+  # The packages of packaging/build.sh: this commit as the candidate
+  # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
+  # so the rehearsal has an upgrade to make. There is no earlier release
+  # yet; the upgrade proves the package scripts, not a move of old data.
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Install rpmbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Build the previous build and the candidate
+        run: |
+          packaging/build.sh 0.0.0~ci1 dist
+          packaging/build.sh 0.0.0~ci2 dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+
+  # The release rehearsal (packaging/rehearse.sh) on a fresh runner: install,
+  # first run, service install, each line of the unit checked on the running
+  # zoyyad, stop and restart, a kill and a stuck watchdog, the upgrade, the
+  # removal, and a machine left clean. The runner is thrown away after the
+  # job, so zoyyad attaches its programs to the runner's root cgroup, as it
+  # does on a person's machine. The log of this step is the walk's record.
+  rehearse:
+    name: rehearse ${{ matrix.kind }}
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [deb, archive]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Rehearse
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+        run: sudo packaging/rehearse.sh "$KIND" dist 0.0.0~ci1 0.0.0~ci2 2>&1 | tee "walk-$KIND.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-${{ matrix.kind }}
+          path: walk-${{ matrix.kind }}.log
+
+  # The same rehearsal for the rpm, in a Fedora VM that QEMU boots on the
+  # runner's KVM from Fedora's cloud image, checked against its SHA-256. The
+  # VM is thrown away after the job. When Fedora moves this release to its
+  # archive, the URL and the sum move to a newer release.
+  rehearse-rpm:
+    name: rehearse rpm
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE_URL: https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2
+      IMAGE_SHA256: 28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Install QEMU and the cloud-init seed tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 0666 /dev/kvm
+      - name: Fetch the Fedora cloud image
+        run: |
+          curl -fsSL --retry 3 -o fedora.qcow2 "$IMAGE_URL"
+          echo "$IMAGE_SHA256  fedora.qcow2" | sha256sum -c -
+      - name: Boot the VM
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -f vmkey
+          printf '#cloud-config\nusers:\n  - name: rehearsal\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    ssh_authorized_keys:\n      - %s\n' \
+            "$(cat vmkey.pub)" >user-data
+          cloud-localds seed.img user-data
+          qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 2048 -smp 2 \
+            -drive file=fedora.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 \
+            -display none -serial file:vm-console.log -daemonize
+          for _ in $(seq 60); do
+            ssh -i vmkey -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+              rehearsal@127.0.0.1 true 2>/dev/null && break
+            sleep 5
+          done
+          ssh -i vmkey -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null rehearsal@127.0.0.1 \
+            'cloud-init status --wait >/dev/null; uname -r'
+      - name: Rehearse in the VM
+        shell: bash
+        run: |
+          opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+          scp "${opts[@]}" -P 2222 dist/*.rpm packaging/rehearse.sh rehearsal@127.0.0.1:
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo bash rehearse.sh rpm . 0.0.0~ci1 0.0.0~ci2' 2>&1 | tee walk-rpm.log
+      - name: The VM's console
+        if: failure()
+        run: tail -n 200 vm-console.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-rpm
+          path: walk-rpm.log

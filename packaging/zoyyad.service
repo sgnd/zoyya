@@ -1,0 +1,29 @@
+[Unit]
+Description=zoyya daemon: per-program firewall and network monitor
+Documentation=https://github.com/sgnd/zoyya
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target sys-fs-bpf.mount
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+ExecStart=/usr/libexec/zoyya/zoyyad
+Restart=on-failure
+WatchdogSec=10s
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+LimitMEMLOCK=infinity
+ProtectSystem=strict
+ProtectHome=read-only
+ConfigurationDirectory=zoyya
+ConfigurationDirectoryMode=0755
+StateDirectory=zoyya
+StateDirectoryMode=0700
+RuntimeDirectory=zoyya
+RuntimeDirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target

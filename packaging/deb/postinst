@@ -1,0 +1,18 @@
+#!/bin/sh
+# After the files are in place. A first install leaves zoyyad off: the
+# person starts it with `sudo zoyya service install`. An upgrade restarts a
+# zoyyad that runs, so it runs the new files.
+set -e
+if [ "$1" = configure ]; then
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload
+		if [ -n "$2" ] && systemctl is-active --quiet zoyyad.service; then
+			systemctl restart zoyyad.service ||
+				echo "zoyya: zoyyad did not start again; read why with: zoyya service read" >&2
+		fi
+	fi
+	if [ -z "$2" ]; then
+		echo "zoyya is installed. Start it with: sudo zoyya service install"
+	fi
+fi
+exit 0

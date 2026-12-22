@@ -1,9 +1,12 @@
 // Command zoyyad is the zoyya daemon: the one process that decides, enforces
 // and records. This slice opens the log, loads the config store, serves the
 // local socket and answers `status`, `doctor`, `config show`, `config get`,
-// `config set`, `audit list` and `audit check`; on Linux it runs the sensor,
-// which records each outgoing connect and blocks nothing. It runs as root,
-// under the system's service manager.
+// `config set`, `audit list`, `audit check`, `service stop` and `service
+// uninstall`; on Linux it runs the sensor, which records each outgoing
+// connect and blocks nothing. It runs as root, under systemd on Linux: it
+// says when it is ready, pings the watchdog, and exits with status 0 on
+// SIGTERM and after a confirmed `service stop`, which systemd does not
+// restart.
 package main
 
 import (
@@ -26,6 +29,7 @@ import (
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
+	"github.com/sgnd/zoyya/internal/service"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -36,8 +40,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	paths, err := config.DefaultPaths()
+	var sen sensor.Sensor
 	if err == nil {
-		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, platformSensor())
+		sen, err = platformSensor()
+	}
+	if err == nil {
+		notify := service.NotifierFromEnv(os.LookupEnv, os.Getpid())
+		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, sen, notify)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
@@ -66,7 +75,10 @@ func exitCode(err error) int {
 // sensor sen (nil: none on this platform) runs beside the server, and each
 // connect it sees goes into the log, with the host name DNS answers gave
 // and whether zoyyad confirmed it.
-func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor) error {
+//
+// notify tells systemd when zoyyad is ready and when it stops, and pings the
+// watchdog while it serves.
+func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor, notify service.Notifier) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -75,27 +87,38 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
-		return serve(ctx, path, opts, hup, nil, logErr, nil, sen)
+		return serve(ctx, path, opts, hup, nil, logErr, nil, sen, notify)
 	}
-	return serve(ctx, path, opts, hup, log, nil, log, sen)
+	return serve(ctx, path, opts, hup, log, nil, log, sen, notify)
 }
 
 // serve serves with the log, or with logErr, why it did not open, until ctx
 // ends, then closes the log through closer (nil: no log to close). The
 // sensor sen runs until the server stops; it starts after the socket is
-// bound, because listen changes the umask.
-func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer, sen sensor.Sensor) (err error) {
+// bound, because listen changes the umask. A confirmed `service stop` ends
+// the serving as ctx does.
+func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer, sen sensor.Sensor, notify service.Notifier) (err error) {
 	if closer != nil {
 		defer func() { err = errors.Join(err, closeLog(closer)) }()
 	}
+	ctx, stopSelf := context.WithCancel(ctx)
+	defer stopSelf()
 	// The lookups that confirm host names use Go's own resolver, which
 	// reads /etc/resolv.conf: the machine's configured resolvers.
 	lookups := names.NewPool(&net.Resolver{PreferGo: true})
-	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen, lookups)
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen, lookups, stopSelf)
 	if err != nil {
 		return err
 	}
+	// A failed message to systemd is no reason to stop: under Type=notify
+	// systemd says the start failed, and outside systemd there is none.
+	_ = notify.Ready()
 	sctx, cancel := context.WithCancel(ctx)
+	pinged := make(chan struct{})
+	go func() {
+		defer close(pinged)
+		notify.PingUntil(sctx)
+	}()
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -109,7 +132,11 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	}()
 	sensed := runSensor(sctx, sen, obs)
 	err = srv.Serve(ctx, ln)
+	// Said before the teardown, so a slow one is not taken for a missed
+	// watchdog ping, which systemd would restart.
+	_ = notify.Stopping()
 	cancel()
+	<-pinged
 	<-watched
 	<-sensed
 	<-observed
@@ -179,7 +206,9 @@ func recordIn(log *store.Store, logErr error) config.Recorder {
 // the process umask around the bind, so no goroutine of zoyyad may make a
 // file meanwhile: the log's only goroutine writes rows into files that are
 // there already.
-func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor, lookups *names.Pool) (*transport.Listener, *daemon.Server, *config.Store, error) {
+//
+// stop ends the serving once a person confirmed `service stop`.
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor, lookups *names.Pool, stop func()) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
@@ -199,7 +228,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	// No look at the callers' process tree is wired yet, so every caller is
 	// unknown, which is never a person (Config.Ancestors).
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups})
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

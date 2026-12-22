@@ -33,6 +33,8 @@ func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 		StdoutIsTerminal: isTerminal(stdout),
 		Caller:           detectCaller,
 		Daemon:           sock.do,
+		Service:          serviceManager(),
+		Admin:            func() bool { return os.Geteuid() == 0 },
 	})
 }
 

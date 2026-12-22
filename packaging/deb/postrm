@@ -1,0 +1,15 @@
+#!/bin/sh
+# After the files went. A removal keeps the rules, settings and log; a purge
+# deletes them, as `zoyya service uninstall` without --keep-data does.
+set -e
+case "$1" in
+remove | purge)
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload
+	fi
+	;;
+esac
+if [ "$1" = purge ]; then
+	rm -rf /etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya
+fi
+exit 0

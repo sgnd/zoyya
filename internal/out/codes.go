@@ -31,6 +31,7 @@ const (
 	HostlistNotFound   Code = "HOSTLIST_NOT_FOUND"
 	GroupNotFound      Code = "GROUP_NOT_FOUND"
 	SensorMissing      Code = "SENSOR_MISSING"
+	ServiceMissing     Code = "SERVICE_MISSING" // the service is not installed on this system
 
 	// Exit 4: auth, unreachable, tls.
 	ServiceUnreachable Code = "SERVICE_UNREACHABLE" // the daemon does not answer
@@ -75,7 +76,7 @@ var catalog = []CodeInfo{
 
 	{RuleNotFound, ExitNotFound}, {ProfileNotFound, ExitNotFound}, {RequestNotFound, ExitNotFound},
 	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},
-	{SensorMissing, ExitNotFound},
+	{SensorMissing, ExitNotFound}, {ServiceMissing, ExitNotFound},
 
 	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable},
 
