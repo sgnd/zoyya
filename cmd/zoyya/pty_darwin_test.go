@@ -11,7 +11,16 @@ import (
 // openPTY opens a new pty pair and returns its terminal side.
 func openPTY(t *testing.T) *os.File {
 	t.Helper()
-	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	_, tty := openPTYPair(t)
+	return tty
+}
+
+// openPTYPair opens a new pty pair: the side a terminal program writes the
+// keys to, and the terminal side zoyya reads. Both close with the test.
+func openPTYPair(t *testing.T) (ptmx, tty *os.File) {
+	t.Helper()
+	var err error
+	ptmx, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Skipf("no pty here: %v", err)
 	}
@@ -29,10 +38,10 @@ func openPTY(t *testing.T) *os.File {
 	if end < 0 {
 		t.Fatal("the pty name has no end")
 	}
-	tty, err := os.OpenFile(string(name[:end]), os.O_RDWR|syscall.O_NOCTTY, 0)
+	tty, err = os.OpenFile(string(name[:end]), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatalf("opening the terminal side: %v", err)
 	}
 	t.Cleanup(func() { tty.Close() })
-	return tty
+	return ptmx, tty
 }

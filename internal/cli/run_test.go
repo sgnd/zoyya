@@ -407,9 +407,10 @@ func TestTypedWordsThatAreNotInTheTableAreNeverEchoed(t *testing.T) {
 	}
 }
 
-// zoyya with no words (spec 2.5): at a terminal it shows the help, where the
-// picker will be; for an agent or a pipe it runs status. An agent has a
-// terminal too, so a detected agent gets status at a terminal.
+// zoyya with no words (spec 2.5): at a terminal with no picker to open it
+// shows the help; for an agent or a pipe it runs status. An agent has a
+// terminal too, so a detected agent gets status at a terminal. The picker
+// itself is in picker_test.go.
 func TestNoArgumentsAtATerminalShowHelpAndPipedShowStatus(t *testing.T) {
 	r := run(t, true)
 	if r.code != 0 || !strings.Contains(r.stdout, "Start here") {

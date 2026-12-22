@@ -41,6 +41,8 @@ func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 		Interrupt: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		},
+		OpenKeys: func() (cli.Keys, error) { return openKeys(os.Stdin) },
+		Width:    func() int { return terminalWidth(os.Stdout) },
 	})
 }
 

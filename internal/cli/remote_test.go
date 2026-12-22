@@ -220,7 +220,7 @@ func TestDoctorWithTheDaemonDownStillSaysWhatItChecked(t *testing.T) {
 	}
 	// At a terminal: the table on stdout, the error and its hint on stderr.
 	r = runWith(t, down(errors.New("connection refused")), true, caller.Person, "doctor")
-	if r.code != 4 || !strings.Contains(r.stdout, "FAIL           daemon") || !strings.Contains(r.stdout, "fix: start the service") ||
+	if r.code != 4 || !strings.Contains(r.stdout, "FAIL           daemon") || !strings.Contains(r.stdout, "fix: install the service with `sudo zoyya service install`, or start it") ||
 		!strings.Contains(r.stderr, "SERVICE_UNREACHABLE") || !strings.Contains(r.stderr, "hint:") {
 		t.Fatalf("exit %d\nstdout %q\nstderr %q", r.code, r.stdout, r.stderr)
 	}

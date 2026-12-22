@@ -4,4 +4,7 @@ package main
 
 import "syscall"
 
-const ioctlReadTermios = syscall.TIOCGETA
+const (
+	ioctlReadTermios  = syscall.TIOCGETA
+	ioctlWriteTermios = syscall.TIOCSETA
+)
