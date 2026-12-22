@@ -52,15 +52,16 @@ func TestLostProcCheck(t *testing.T) {
 	}
 }
 
-// A send left off the ring is a send with no log row: a fault, as a lost
-// connect is, with the reason in the message.
+// A send left off the ring is a send with no log row, but skipping is the
+// guard that keeps process records safe: the count is shown, not a fault.
+// A count that cannot be read is a fault.
 func TestSendSkippedCheck(t *testing.T) {
 	if c := sendSkippedCheck(0, nil); c.Name != "skipped send records" || c.Status != sensor.OK || c.Fix != "" ||
 		c.Message != "no UDP send was left out of the log since zoyyad started" {
 		t.Fatalf("%+v", c)
 	}
 	c := sendSkippedCheck(7, nil)
-	if c.Status != sensor.Fail || c.Fix == "" || c.Message != "7 UDP send(s) since zoyyad started are not in the log: "+
+	if c.Status != sensor.OK || c.Fix != "" || c.Message != "7 UDP send(s) since zoyyad started are not in the log: "+
 		"the ring was over half full, and its other half is kept for connects, execs and forks" {
 		t.Fatalf("%+v", c)
 	}

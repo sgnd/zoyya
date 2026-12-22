@@ -37,12 +37,18 @@ func lostProcCheck(n uint64, err error) sensor.Check {
 }
 
 // sendSkippedCheck is the doctor line of the send records left off the
-// ring since the programs were attached.
+// ring since the programs were attached. Skipping is the guard that keeps
+// room for connect and process records, so a count above zero is shown but
+// is not a fault: a busy UDP server would otherwise never look healthy. A
+// count that cannot be read is a fault.
 func sendSkippedCheck(n uint64, err error) sensor.Check {
-	return lostLine("skipped send records", n, err,
-		fmt.Sprintf("%d UDP send(s) since zoyyad started are not in the log: the ring was over half full, "+
-			"and its other half is kept for connects, execs and forks", n),
-		"no UDP send was left out of the log since zoyyad started")
+	const name = "skipped send records"
+	if err != nil || n == 0 {
+		return lostLine(name, n, err, "", "no UDP send was left out of the log since zoyyad started")
+	}
+	return sensor.Check{Name: name, Status: sensor.OK, Message: fmt.Sprintf(
+		"%d UDP send(s) since zoyyad started are not in the log: the ring was over half full, "+
+			"and its other half is kept for connects, execs and forks", n)}
 }
 
 func lostLine(name string, n uint64, err error, lost, none string) sensor.Check {

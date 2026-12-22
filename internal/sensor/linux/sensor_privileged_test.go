@@ -1744,8 +1744,9 @@ func TestASendFloodLosesNoProcessRecord(t *testing.T) {
 		}
 	})
 	res := runClient(t, cg, clientSpec{mode: "sendflood"})
-	if c := checkNamed(t, s, "skipped send records"); c.Status != sensor.Fail {
-		t.Fatalf("after %d sends into a ring nobody read: %+v; want sends skipped", res.Connects, c)
+	if c := checkNamed(t, s, "skipped send records"); c.Status != sensor.OK || c.Fix != "" ||
+		!strings.Contains(c.Message, "UDP send(s) since zoyyad started are not in the log") {
+		t.Fatalf("after %d sends into a ring nobody read: %+v; want sends skipped, shown, not a fault", res.Connects, c)
 	}
 	for _, name := range []string{"lost process records", "lost records"} {
 		if c := checkNamed(t, s, name); c.Status != sensor.OK {
