@@ -26,7 +26,12 @@ const (
 	MaxRetention = 366 * 24 * time.Hour
 	// AuditKeep is how long audit rows are kept at least, whatever the
 	// retention of the rest.
-	AuditKeep        = 365 * 24 * time.Hour
+	AuditKeep = 365 * 24 * time.Hour
+	// AuditKeepRows is how many of the newest audit rows a prune always
+	// keeps, whatever their time: a row stamped by a clock set far ahead
+	// cannot then empty the audit. Audit rows are operator actions, a few a
+	// day, so 1000 rows is months of history in well under a megabyte.
+	AuditKeepRows    = 1000
 	DefaultMaxBytes  = 1 << 30
 	DefaultQueueSize = 4096
 	MaxQueueSize     = 1 << 20
@@ -80,6 +85,7 @@ type Options struct {
 	beforeFlush func()
 	closeWait   time.Duration
 	folderMade  func()
+	keepRows    int64 // 0 means AuditKeepRows
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -98,6 +104,9 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.AuditKeep == 0 {
 		o.AuditKeep = AuditKeep
+	}
+	if o.keepRows == 0 {
+		o.keepRows = AuditKeepRows
 	}
 	if o.MaxBytes == 0 {
 		o.MaxBytes = DefaultMaxBytes

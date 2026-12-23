@@ -114,3 +114,57 @@ func TestSetRetentionBounds(t *testing.T) {
 		t.Errorf("SetRetention(max): %v, %v", err, s.Retention())
 	}
 }
+
+// One row stamped by a clock set far ahead does not make every row before
+// it old: the newest AuditKeepRows rows stay, and the chain still checks.
+func TestAFarFutureRowDoesNotEmptyTheAudit(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	o.keepRows = 0 // the default
+	s := open(t, o)
+	write(t, s, 5)
+	clk.Set(t0.Add(10 * 365 * 24 * time.Hour))
+	write(t, s, 1)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 0 || count(t, raw(t, o.Dir), "audit") != 6 {
+		t.Fatalf("Prune removed %d audit rows; want 0 of 6", res.Audit)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+// Past AuditKeepRows the old rows go, the newest AuditKeepRows stay, and
+// the chain checks after the prune.
+func TestPruneKeepsTheNewestAuditRows(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	o.keepRows = 0 // the default
+	s := open(t, o)
+	write(t, s, AuditKeepRows+5)
+	clk.Set(t0.Add(10 * 365 * 24 * time.Hour))
+	write(t, s, 1)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 6 {
+		t.Fatalf("Prune removed %d audit rows; want 6", res.Audit)
+	}
+	// The newest AuditKeepRows rows and the prune row.
+	if n := count(t, raw(t, o.Dir), "audit"); n != AuditKeepRows+1 {
+		t.Fatalf("audit has %d rows; want %d", n, AuditKeepRows+1)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}

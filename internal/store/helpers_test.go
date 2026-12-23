@@ -34,10 +34,12 @@ func (c *clock) Set(t time.Time) {
 	c.t = t
 }
 
-// options are the options of a fresh store in its own folder.
+// options are the options of a fresh store in its own folder. A prune
+// keeps only the newest audit row whatever its time, so tests of the audit
+// keep need few rows; the tests of AuditKeepRows set it back.
 func options(t *testing.T) Options {
 	t.Helper()
-	return Options{Dir: filepath.Join(t.TempDir(), "state"), Owner: me()}
+	return Options{Dir: filepath.Join(t.TempDir(), "state"), Owner: me(), keepRows: 1}
 }
 
 // open opens a store and closes it at the end of the test.

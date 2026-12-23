@@ -78,8 +78,9 @@
 // one year whatever the retention, is pruned from the oldest end only, and
 // never for size. The year is measured back from the time of the newest row
 // that is not a prune row, so a prune made while the clock is ahead does not
-// make the next prune remove the last year. A change recorded while the
-// clock is ahead does move the year: one clock cannot tell that apart. With
+// make the next prune remove the last year, and never later than the clock.
+// A change recorded while the clock is ahead does move the year, so a prune
+// always keeps the newest AuditKeepRows rows whatever their time. With
 // the clock behind that row, or with a row stamped later than the rows after
 // it, the audit is not pruned and Prune says why. A prune first appends a
 // row of the daemon, command "audit prune", that names the rows it removes

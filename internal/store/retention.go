@@ -219,13 +219,15 @@ const notPrune = `NOT (who = 'daemon' AND command = 'audit prune')`
 
 // pruneAudit removes, from the oldest end, the audit rows older than the
 // audit keep, measured back from the time of the newest row that is not a
-// prune row: a clock set ahead, alone or over many prunes, does not make the
-// last year's rows old. A clock behind that row is refused, and so is a row
-// stamped later than the rows after it, which would hold the prune at that
-// row without a word. In one transaction it first appends a row of the
-// daemon that names the rows it removes and the hash of the last one, so the
-// start of the chain is explained inside the chain, then removes them and
-// records the last one in meta as the start of the chain.
+// prune row and never later than now, and always keeps the newest
+// AuditKeepRows rows that are not prune rows: a clock set ahead, alone or
+// over many prunes, does not make the last year's rows old. A clock behind
+// that row is refused, and so is a row stamped later than the rows after it,
+// which would hold the prune at that row without a word. In one transaction
+// it first appends a row of the daemon that names the rows it removes and
+// the hash of the last one, so the start of the chain is explained inside
+// the chain, then removes them and records the last one in meta as the start
+// of the chain.
 func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
@@ -253,9 +255,13 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	if now.Before(newest) {
 		return 0, fmt.Errorf("%w: the clock says %s, the newest row %s", ErrClockBehind, now.UTC().Format(timeFormat), at)
 	}
-	// The clock is at or after the newest row, so the newest row's time is
-	// the stricter of the two to measure the keep from.
-	cut := newest.Add(-s.opts.AuditKeep).Format(timeFormat)
+	// The keep is measured from the earlier of the clock and the newest
+	// row, so the cut-off is never later than now.
+	base := newest
+	if now.Before(base) {
+		base = now
+	}
+	cut := base.Add(-s.opts.AuditKeep).UTC().Format(timeFormat)
 	var keep int64
 	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM audit WHERE at >= ? AND "+notPrune, cut).Scan(&keep); err != nil {
 		return 0, err
@@ -272,6 +278,16 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 			return 0, err
 		}
 		return 0, &OrderError{Seq: keep, At: kat}
+	}
+	// The newest keepRows rows stay whatever their time, so a row stamped
+	// far ahead cannot make the rest old.
+	var floor sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM (SELECT seq FROM audit WHERE "+notPrune+
+		" ORDER BY seq DESC LIMIT ?)", s.opts.keepRows).Scan(&floor); err != nil {
+		return 0, err
+	}
+	if floor.Valid && floor.Int64 < keep {
+		keep = floor.Int64
 	}
 	end := keep - 1 // the newest row is never old: keep is a row
 	from, err := getMeta(ctx, tx, metaPrunedTo)
