@@ -11,6 +11,10 @@ set -euo pipefail
 [ $# = 4 ] || { echo "usage: reduce.sh PROGRAMS.json DOMAINS.json ROWS.json HOSTS.txt" >&2; exit 2; }
 for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2; }; done
 
+# A program under a temporary build folder (/tmp/go-build2306337655/b001/
+# exe/govulncheck) becomes /tmp/go-build*/…/govulncheck: the random digits
+# look like a key to the secret scan and say nothing.
+#
 # A name is kept only when it looks like a path or a host name: anything
 # else (spaces, "user:pass@", query text) becomes "other". So does a host
 # with a label that looks like a key: longer than 24 characters, 12 or more
@@ -18,7 +22,8 @@ for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2;
 jq -n \
 	--slurpfile p "$1" --slurpfile d "$2" --slurpfile r "$3" \
 	--rawfile allow "$4" '
-	def path: if type == "string" and test("^/[A-Za-z0-9._+/-]{0,255}$") then . else "other" end;
+	def path: if type == "string" and test("^/[A-Za-z0-9._+/-]{0,255}$")
+		then sub("^/tmp/(?<w>[A-Za-z._-]*[A-Za-z._-])[0-9]+/(.*/)?"; "/tmp/\(.w)*/…/") else "other" end;
 	def keylike: length > 24 or test("^[0-9a-fA-F]{12,}$")
 		or (length >= 16 and ([scan("[0-9]")] | length) >= 4 and test("[A-Za-z]"));
 	def host: if type == "string" and test("^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
