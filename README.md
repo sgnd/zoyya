@@ -31,7 +31,12 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 
 ## Install on Linux
 
-Each release has a deb and an rpm package for amd64 and arm64, an archive of the two programs, and the SHA-256 sums of all of them. Nothing is signed yet: check the sum of the file you downloaded against `SHA256SUMS`.
+Each release has a deb and an rpm package for amd64 and arm64, an archive of the two programs, and the SHA-256 sums of all of them. The packages are attested, not yet signed with a package key. Check a download in two ways: its sum against `SHA256SUMS`, and its build provenance, which shows it was built by this repository's release workflow:
+
+```
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+```
 
 ```
 sudo apt install ./zoyya_0.1.0_amd64.deb          # Debian, Ubuntu
