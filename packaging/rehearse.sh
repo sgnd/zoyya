@@ -616,8 +616,10 @@ has PROGRAM
 
 say "Edge: --follow into a reader that goes away (a closed pipe)"
 (
-	for _ in $(seq 30); do
-		tcp_to 127.0.0.1 9
+	# Each connect to its own port, so none folds into a row already
+	# written: the follower writes again and finds its reader gone.
+	for i in $(seq 30); do
+		tcp_to 127.0.0.1 $((20000 + i))
 		sleep 0.3
 	done
 ) &
