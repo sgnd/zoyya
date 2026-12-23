@@ -51,6 +51,9 @@ var handlers = map[tier.Key]handler{
 
 	{Scope: "connection", Verb: "list"}: runConnectionList,
 	{Scope: "connection", Verb: "show"}: runConnectionShow,
+
+	{Scope: "audit", Verb: "list"}:  runAuditList,
+	{Scope: "audit", Verb: "check"}: runAuditCheck,
 }
 
 // daemonChecks are the commands above read tier whose handler only asks

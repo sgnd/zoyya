@@ -725,21 +725,11 @@ until_ok 30 active
 pid=$(mainpid)
 
 say "The audit holds every answer of the person tier"
-# zoyyad serves audit list and audit check; the command line has no
-# command for them yet (NOT_BUILT), so the walk reads the audit rows from
-# the log, read-only, and doctor checks the chain.
-audit_rows() {
-	python3 - <<'PY'
-import json, sqlite3
-db = sqlite3.connect("file:/var/lib/zoyya/zoyya.db?mode=ro", uri=True)
-rows = [dict(zip(("who", "agent_name", "command", "args", "outcome"), r)) for r in
-        db.execute("SELECT who, agent_name, command, args, outcome FROM audit WHERE command = 'service stop' ORDER BY seq")]
-for r in rows:
-    r["args"] = json.loads(r["args"])
-print(json.dumps({"data": {"entries": rows}}))
-PY
-}
-expect 0 audit_rows
+# The rows of service stop, from zoyya audit list: every row, the oldest
+# first, kept to those of service stop for the counts below.
+expect 0 zoyya audit list --limit 0 -o json
+all_rows=$got
+got=$(python3 -c "import json,sys; e=json.load(sys.stdin); e['data']['entries']=[r for r in e['data']['entries'] if r['command']=='service stop']; print(json.dumps(e))" <<<"$all_rows")
 # Five refusals of three kinds: no check could run (no terminal, a code on
 # standard input, a piped code at a terminal), the agent above sudo, the
 # wrong answer. Repeats of a kind within a minute fold into one row, so
@@ -752,7 +742,7 @@ said_no=$(json "[r['args'].get('person-check') for r in e['data']['entries'] if 
 if [ "$kinds" = "agent check-not-run said-no" ]; then ok "the refusals are written by kind: $kinds"; else fail "refusal kinds $kinds, want agent check-not-run said-no"; fi
 if [ "$said_no" = "['$want_kind']" ]; then ok "the wrong answer is written as the $want_kind check"; else fail "the wrong answer is written as $said_no, want $want_kind"; fi
 confirmed=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='ok' and r['who']=='person' and r['args'].get('person-check')=='$want_kind')")
-agents=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r['agent_name']=='An AI agent')")
+agents=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r.get('agent_name')=='An AI agent')")
 if [ "$refused" -ge 3 ] && [ "$refused" -le 5 ]; then ok "$refused rows hold the 5 refusals of service stop"; else fail "$refused rows of refusals of service stop, want 3 to 5"; fi
 if [ "$confirmed" = 1 ]; then ok "the yes is written, by a person, with the $want_kind check"; else fail "$confirmed yeses with the $want_kind check are written, want 1"; fi
 if [ "$agents" -ge 1 ]; then ok "the refusal of the agent names it"; else fail "no refusal names the agent"; fi
@@ -762,6 +752,101 @@ if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='audit cha
 else
 	fail "doctor: the audit chain does not check"
 fi
+
+say "audit list and audit check, as root, as another account and for an AI agent"
+got=$all_rows
+last_seq=$(json "e['data']['entries'][-1]['seq']")
+check "audit list is every account's to root, the oldest first" \
+	[ "$(json "e['data']['accounts']=='all' and [r['seq'] for r in e['data']['entries']]==sorted(r['seq'] for r in e['data']['entries'])")" = True ]
+check "audit list holds the retention set earlier in the walk, and outcome rows" \
+	[ "$(json "any(r['command']=='config set' and r['args'].get('key')=='retention' for r in e['data']['entries']) and any(r.get('ref') for r in e['data']['entries'])")" = True ]
+expect 0 zoyya audit list -o text
+has "ROW"
+has "service stop"
+has "outcome of row"
+expect 0 zoyya audit list --who person -o json
+check "--who person keeps the person's rows only" [ "$(json "len(e['data']['entries'])>=1 and all(r['who']=='person' for r in e['data']['entries'])")" = True ]
+expect 0 zoyya audit list --since 1h --limit 2 -o json
+check "--limit 2 shows the newest two and says more" [ "$(json "len(e['data']['entries'])==2 and e['data']['more'] and e['data']['entries'][-1]['seq']>=$last_seq")" = True ]
+expect 2 zoyya audit list --who root
+has USAGE
+expect 0 zoyya audit check -o json
+check "audit check walks every row up to the last" [ "$(json "e['data']['rows']>=$last_seq and e['data']['head']['seq']>=$last_seq and e['data']['from']['seq']==0")" = True ]
+expect 0 zoyya audit check -o text
+has "The record of changes checks"
+expect 0 as_user zoyya audit list -o json
+check "another account reads its own rows only" \
+	[ "$(json "e['data']['accounts']=='own' and all(r['account']=='65534' for r in e['data']['entries'])")" = True ]
+expect 0 as_user zoyya audit list -o text
+has "Only your account's rows are shown"
+expect 0 as_user zoyya audit check -o text
+has "The record of changes checks"
+# An AI agent above the caller reads while agent-read is on (the default):
+# as root, every account's rows.
+expect 0 env ZOYYA_AGENT=1 zoyya audit list -o json
+check "an agent running as root reads every account's rows" [ "$(json "e['data']['accounts']")" = all ]
+# agent-read off tightens: root sets it without the person check. Then an
+# agent reads no row, and a person turns it on again.
+expect 0 zoyya config set agent-read off -o text
+expect 5 env ZOYYA_AGENT=1 zoyya audit list
+has SERVICE_DENIED
+has "agent-read is off"
+expect 5 env ZOYYA_AGENT=1 runuser -u nobody -- zoyya audit list
+has "agent-read is off"
+expect 0 env ZOYYA_AGENT=1 zoyya audit check -o text
+has "The record of changes checks"
+expect 0 zoyya audit list -n 1 -o json
+check "a caller that is not an agent still reads with agent-read off" [ "$(json "len(e['data']['entries'])")" = 1 ]
+if [ "$want_kind" = polkit ]; then
+	expect 0 confirm_in_pty @code @walk "$zbin" config set agent-read on -o text
+else
+	expect 0 confirm_in_pty @code "" "$zbin" config set agent-read on -o text
+fi
+expect 0 zoyya config get agent-read
+has on
+
+say "Edge: audit check finds a row edited in a copy of the log"
+# zoyyad stops; the log is kept as it is, a copy has its first refusal
+# turned into a yes, and the copy takes the log's place. zoyyad starts on
+# it, and audit check names that row; then the kept log goes back.
+expect 0 systemctl stop "$unit"
+walkdb=$(mktemp -d)
+mkdir -p "$walkdb/keep" "$walkdb/edit"
+cp -a /var/lib/zoyya/zoyya.db* "$walkdb/keep/"
+cp -a /var/lib/zoyya/zoyya.db* "$walkdb/edit/"
+edit_row='
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+seq = db.execute("SELECT min(seq) FROM audit WHERE outcome = ?", ("NEEDS_PERSON",)).fetchone()[0]
+db.execute("DROP TRIGGER audit_rows_stay")
+db.execute("UPDATE audit SET outcome = ? WHERE seq = ?", ("ok", seq))
+db.commit()
+db.close()
+print(seq)
+'
+edited=$(python3 -c "$edit_row" "$walkdb/edit/zoyya.db")
+ok "row $edited of the copy says ok instead of NEEDS_PERSON"
+rm -f /var/lib/zoyya/zoyya.db*
+cp -a "$walkdb/edit/zoyya.db" /var/lib/zoyya/zoyya.db
+chmod 0600 /var/lib/zoyya/zoyya.db
+expect 0 systemctl start "$unit"
+until_ok 30 active
+expect 2 zoyya audit check
+has AUDIT_INVALID
+has "does not check from row $edited"
+expect 2 zoyya audit list
+has AUDIT_INVALID
+expect 0 zoyya status -o json
+check "status says the log does not check" [ "$(json "e['data']['log']['state']")" = invalid ]
+expect 0 systemctl stop "$unit"
+rm -f /var/lib/zoyya/zoyya.db*
+cp -a "$walkdb/keep/." /var/lib/zoyya/
+rm -rf "$walkdb"
+expect 0 systemctl start "$unit"
+until_ok 30 active
+expect 0 zoyya audit check -o text
+has "The record of changes checks"
+pid=$(mainpid)
 
 say "A killed zoyyad comes back (Restart=on-failure)"
 n=$(restarts)
@@ -793,6 +878,9 @@ expect 4 zoyya status
 expect 4 zoyya connection list
 has SERVICE_UNREACHABLE
 expect 4 zoyya connection show 1
+expect 4 zoyya audit list
+has SERVICE_UNREACHABLE
+expect 4 zoyya audit check
 expect 0 zoyya service stop -o text
 has "nothing to stop"
 

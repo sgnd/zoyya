@@ -30,6 +30,11 @@ const (
 	WhoFile       Who = "file"   // a hand edit of a file the daemon did not make
 )
 
+// Authors are the kinds of author, in a fixed order.
+func Authors() []Who {
+	return []Who{WhoPerson, WhoAgent, WhoManagement, WhoBreakGlass, WhoDaemon, WhoFile}
+}
+
 func (w Who) valid() bool {
 	switch w {
 	case WhoPerson, WhoAgent, WhoManagement, WhoBreakGlass, WhoDaemon, WhoFile:
@@ -676,25 +681,40 @@ type ListOptions struct {
 	Account string    // "": every account
 	Since   time.Time // zero: from the start
 	Until   time.Time // zero: to the end
-	Limit   int       // 0: 100; at most 10 000
+	// Before keeps the rows below this row number, for the next page of a
+	// reader that goes from the newest down; 0: from the newest.
+	Before int64
+	Limit  int // 0: 100; at most 10 000
 }
 
 // MaxList is the most rows one List returns.
 const MaxList = 10000
 
-// List returns audit rows, the newest first.
-func (s *Store) List(ctx context.Context, o ListOptions) ([]Row, error) {
+// AuditPage is one page of audit rows, the newest first.
+type AuditPage struct {
+	Rows []Row
+	// More says older rows match too: below the last row of Rows, or past
+	// MaxPageBytes of text.
+	More bool
+}
+
+// List returns one page of audit rows, the newest first: at most o.Limit
+// of them and MaxPageBytes of text, read in one statement, so a page is
+// whole while rows are written.
+func (s *Store) List(ctx context.Context, o ListOptions) (AuditPage, error) {
 	if s.isClosed() {
-		return nil, ErrClosed
+		return AuditPage{}, ErrClosed
 	}
 	switch {
 	case o.Limit < 0 || o.Limit > MaxList:
-		return nil, fmt.Errorf("limit %d is outside 0 to %d", o.Limit, MaxList)
+		return AuditPage{}, fmt.Errorf("limit %d is outside 0 to %d", o.Limit, MaxList)
+	case o.Before < 0:
+		return AuditPage{}, fmt.Errorf("row %d is not a row number", o.Before)
 	case o.Limit == 0:
 		o.Limit = 100
 	}
 	if o.Who != "" && !o.Who.valid() {
-		return nil, fmt.Errorf("unknown author %q", clean(string(o.Who), MaxShort))
+		return AuditPage{}, fmt.Errorf("unknown author %q", clean(string(o.Who), MaxShort))
 	}
 	q := `SELECT seq, at, coalesce(ref, 0), who, account, pid, program, agent_name, command, args,
 		dry_run, outcome, state_before, state_after, prev, hash FROM audit WHERE 1 = 1`
@@ -715,25 +735,46 @@ func (s *Store) List(ctx context.Context, o ListOptions) ([]Row, error) {
 		q += " AND at < ?"
 		args = append(args, o.Until.UTC().Format(timeFormat))
 	}
+	if o.Before > 0 {
+		q += " AND seq < ?"
+		args = append(args, o.Before)
+	}
 	q += " ORDER BY seq DESC LIMIT ?"
-	args = append(args, o.Limit)
+	args = append(args, o.Limit+1)
 	rows, err := s.r.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return AuditPage{}, err
 	}
 	defer rows.Close()
-	var list []Row
+	var page AuditPage
+	size := 0
 	for rows.Next() {
+		if len(page.Rows) == o.Limit || size >= MaxPageBytes {
+			page.More = true
+			break
+		}
 		var r Row
 		var a string
 		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
 			&r.Command, &a, &r.DryRun, &r.Outcome, &r.StateBefore, &r.StateAfter, &r.Prev, &r.Hash); err != nil {
 			// As in Check: the row was edited. The seq, the first column,
 			// is read.
-			return nil, wrongKind(r.Seq)
+			return AuditPage{}, wrongKind(r.Seq)
+		}
+		if !json.Valid([]byte(a)) {
+			// The store writes a JSON object: other text was put there by
+			// hand, and as a raw value it would break the answer.
+			return AuditPage{}, wrongKind(r.Seq)
 		}
 		r.Args = json.RawMessage(a)
-		list = append(list, r)
+		page.Rows = append(page.Rows, r)
+		size += r.textBytes()
 	}
-	return list, rows.Err()
+	return page, rows.Err()
+}
+
+// textBytes is about the size of r as JSON, for the bound of a page.
+func (r Row) textBytes() int {
+	return 256 + len(r.At) + len(r.Who) + len(r.Account) + len(r.Program) + len(r.AgentName) + len(r.Command) +
+		len(r.Args) + len(r.Outcome) + len(r.StateBefore) + len(r.StateAfter) + len(r.Prev) + len(r.Hash)
 }

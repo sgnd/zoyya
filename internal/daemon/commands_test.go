@@ -115,10 +115,11 @@ func (f *fx) config(extra func(*Config)) Config {
 
 func (f *fx) rows() []store.Row {
 	f.t.Helper()
-	rows, err := f.log.List(context.Background(), store.ListOptions{})
+	page, err := f.log.List(context.Background(), store.ListOptions{})
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	rows := page.Rows
 	slices.Reverse(rows) // oldest first
 	return rows
 }
