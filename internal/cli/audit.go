@@ -14,7 +14,9 @@ import (
 	"github.com/sgnd/zoyya/internal/out"
 )
 
-// authors are the kinds of author --who takes, as zoyyad writes them.
+// authors are the kinds of author --who takes, as zoyyad writes them: the
+// names of store.Authors, which the command line does not link (a test
+// keeps them equal).
 var authors = []string{"person", "agent", "management", "break-glass", "daemon", "file"}
 
 // auditListData is the answer of `audit list`: the rows the oldest first.
@@ -142,7 +144,7 @@ func auditDetails(r api.AuditRow) string {
 		parts = append(parts, "dry run")
 	}
 	if r.Program != "" {
-		parts = append(parts, "program "+r.Program)
+		parts = append(parts, "program "+strconv.Quote(r.Program))
 	}
 	parts = append(parts, argsText(r.Args)...)
 	return plain(strings.Join(parts, ", "))

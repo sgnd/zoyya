@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
 )
 
 func arow(seq int64, who, account, command, outcome, args string) api.AuditRow {
@@ -155,7 +157,7 @@ func TestAuditListText(t *testing.T) {
 	want := "" +
 		"ROW     TIME                 WHO          ACCOUNT  COMMAND             OUTCOME         DETAILS\n" +
 		"10      " + at + "  file                  hand edit           ok              dry run, file=rules.toml\n" +
-		"11      " + at + "  agent        1000     config set          NEEDS_PERSON    agent \"An \\x1b[31mAI\\nagent\", program /tmp/?]0;x?evil, key=mode, value=\"silent allow\"\n" +
+		"11      " + at + "  agent        1000     config set          NEEDS_PERSON    agent \"An \\x1b[31mAI\\nagent\", program \"/tmp/\\x1b]0;x\\aevil\", key=mode, value=\"silent allow\"\n" +
 		"12      " + at + "  person       0        service stop        ok              outcome of row 9, person-check=polkit, reason=confirmed, request=0123456789abcdef\n" +
 		"Only your account's rows are shown; with sudo, every account's.\n"
 	if r.code != 0 || r.stdout != want || r.stderr != "" {
@@ -243,5 +245,16 @@ func TestAuditCommandsPassOnRefusals(t *testing.T) {
 		if r.code != out.ExitUnreachable || !strings.Contains(r.stderr, "SERVICE_UNREACHABLE") {
 			t.Errorf("%v with zoyyad down: exit %d %q", command, r.code, r.stderr)
 		}
+	}
+}
+
+// The authors --who takes are the authors the store writes, in its order.
+func TestAuditAuthorsAreTheStores(t *testing.T) {
+	var want []string
+	for _, w := range store.Authors() {
+		want = append(want, string(w))
+	}
+	if !slices.Equal(authors, want) {
+		t.Fatalf("--who takes %v; the store writes %v", authors, want)
 	}
 }

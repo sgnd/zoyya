@@ -319,3 +319,39 @@ func TestAuditIsNotServedWithoutALog(t *testing.T) {
 	wantCode(t, h.mustCall(request("audit list", false)), out.NotBuilt)
 	wantCode(t, h.mustCall(request("audit check", false)), out.NotBuilt)
 }
+
+// zoyyad cuts a page at pageBytes of JSON, which can be past the store's
+// bound by text: a backslash the store keeps as one byte is two in JSON.
+// The cut page says more, and the next page goes on below it.
+func TestAuditListCutsAPageAtItsJSONSize(t *testing.T) {
+	st, dir := openLog(t)
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// 600 rows with a program of 4,000 backslashes each, written past the
+	// store: List reads them without walking the chain. The store's
+	// bound by text keeps every row on one page; their JSON is over 4 MiB.
+	const n = 600
+	if _, err := db.Exec(`WITH RECURSIVE i(k) AS (SELECT 3 UNION ALL SELECT k + 1 FROM i WHERE k < ?)
+		INSERT INTO audit (seq, at, who, account, pid, program, agent_name, command, args, dry_run, outcome,
+			state_before, state_after, prev, hash)
+		SELECT k, '2026-12-01T09:00:00Z', 'agent', '0', 1, replace(printf('%4000s', ''), ' ', '\'), '',
+			'rule create', '{}', 0, 'NEEDS_PERSON', '', '', '', '' FROM i`, n+2); err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, Config{Ancestors: noAgent, PeerOf: asUID(0), Audit: st}, nil)
+	resp := h.mustCall(auditReq(api.AuditListArgs{Limit: store.MaxList}, false))
+	d := decodeData[api.AuditListData](t, resp)
+	b, _ := json.Marshal(d.Entries)
+	if !d.More || len(d.Entries) >= n+2 || len(b) > pageBytes+16<<10 || d.Entries[0].Seq != n+2 {
+		t.Fatalf("%d rows, %d bytes, more %v; want a page cut near %d bytes that says more", len(d.Entries), len(b), d.More, pageBytes)
+	}
+	next := decodeData[api.AuditListData](t, h.mustCall(auditReq(api.AuditListArgs{Limit: store.MaxList,
+		Before: d.Entries[len(d.Entries)-1].Seq}, false)))
+	if len(d.Entries)+len(next.Entries) != n+2 || next.Entries[0].Seq != d.Entries[len(d.Entries)-1].Seq-1 {
+		t.Fatalf("pages of %d and %d rows; want %d in all, the second below the first", len(d.Entries), len(next.Entries), n+2)
+	}
+}
