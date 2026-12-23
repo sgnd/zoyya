@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -161,7 +162,7 @@ func TestRetentionKeepsAudit(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	s := open(t, o)
 	db := raw(t, o.Dir)
 
@@ -213,7 +214,7 @@ func TestPruneKeepsTheLastYearWhenTheClockJumpsAhead(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	s := open(t, o)
 	write(t, s, 1) // row 1 at t0
 	clk.Set(t0.Add(400 * 24 * time.Hour))
@@ -254,7 +255,7 @@ func TestPruneReportsARowStampedLaterThanTheRowsAfterIt(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	s := open(t, o)
 	write(t, s, 1) // row 1 at t0
 	clk.Set(t0.Add(3000 * 24 * time.Hour))
@@ -288,7 +289,7 @@ func TestPruneWritesWhatItRemovesIntoTheChain(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	a := &anchors{}
 	o.Anchor = a
 	s := open(t, o)
@@ -322,21 +323,22 @@ func TestPruneWritesWhatItRemovesIntoTheChain(t *testing.T) {
 	}
 }
 
-// A clock behind the newest row is wrong: the audit is not pruned, and the
-// rest of the prune still runs.
+// A clock behind the newest row, by less than ClockSlack, is wrong for the
+// audit: the audit is not pruned, and the rest of the prune still runs.
+// Further behind, the whole prune by time is skipped (see prune_test.go).
 func TestPruneRefusesTheAuditWhenTheClockIsBehind(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	s := open(t, o)
 	write(t, s, 1)
 	s.Observe(conn(t0, "old.example"))
 	waitWritten(t, s, 1)
 	clk.Set(t0.Add(800 * 24 * time.Hour))
-	write(t, s, 1) // row 2 at t0 + 800 days
-	clk.Set(t0.Add(500 * 24 * time.Hour))
+	write(t, s, 1)                                // row 2 at t0 + 800 days
+	clk.Set(t0.Add(800*24*time.Hour - time.Hour)) // behind, within ClockSlack
 	res, err := s.Prune(ctx)
 	if !errors.Is(err, ErrClockBehind) {
 		t.Fatalf("Prune = %+v, %v; want ErrClockBehind", res, err)
@@ -356,8 +358,8 @@ func TestSizeCapRemovesConnectionsNeverAudit(t *testing.T) {
 	o.MaxBytes = 1
 	s := open(t, o)
 	write(t, s, 20)
-	for range 50 {
-		s.Observe(conn(time.Now(), "example.com"))
+	for i := range 50 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "h"+strconv.Itoa(i)+".example"))
 	}
 	waitWritten(t, s, 50)
 	res, err := s.Prune(context.Background())
@@ -508,9 +510,9 @@ func TestQueueFullDropsConnectionRowsNeverAuditRows(t *testing.T) {
 	}
 	s := open(t, o)
 	s.Observe(conn(time.Now(), "first.example"))
-	<-entered // the writer holds one row and waits
-	for range 10 {
-		s.Observe(conn(time.Now(), "flood.example"))
+	<-entered           // the writer holds one row and waits
+	for i := range 10 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "flood"+strconv.Itoa(i)+".example"))
 	}
 	if st := s.Stats(); st.Dropped != 6 {
 		t.Fatalf("stats %+v; want 6 dropped (4 queued)", st)
@@ -546,8 +548,8 @@ func TestCloseWritesQueuedRowsAndLeavesNoGoroutines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
-		s.Observe(conn(time.Now(), "example.com"))
+	for i := range 3 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "h"+strconv.Itoa(i)+".example"))
 	}
 	write(t, s, 1)
 	if err := s.Close(); err != nil {

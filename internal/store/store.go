@@ -22,10 +22,16 @@ const FileName = "zoyya.db"
 // The defaults and bounds of Options.
 const (
 	DefaultRetention = 30 * 24 * time.Hour
-	MaxRetention     = 365 * 24 * time.Hour
+	// MaxRetention is the longest span the retention setting takes.
+	MaxRetention = 366 * 24 * time.Hour
 	// AuditKeep is how long audit rows are kept at least, whatever the
 	// retention of the rest.
-	AuditKeep        = 365 * 24 * time.Hour
+	AuditKeep = 365 * 24 * time.Hour
+	// AuditKeepRows is how many of the newest audit rows a prune always
+	// keeps, whatever their time: a row stamped by a clock set far ahead
+	// cannot then empty the audit. Audit rows are operator actions, a few a
+	// day, so 1000 rows is months of history in well under a megabyte.
+	AuditKeepRows    = 1000
 	DefaultMaxBytes  = 1 << 30
 	DefaultQueueSize = 4096
 	MaxQueueSize     = 1 << 20
@@ -51,8 +57,9 @@ type Options struct {
 	// Owner is the account that may own the files and folders besides root.
 	// zoyyad runs as root and leaves it 0.
 	Owner uint32
-	// Retention is how long connections and questions are kept: 0 means
-	// DefaultRetention; more than MaxRetention or less than 0 is refused.
+	// Retention is how long connections and questions are kept at first:
+	// 0 means DefaultRetention; more than MaxRetention or less than 0 is
+	// refused. SetRetention changes it while the store is open.
 	Retention time.Duration
 	// AuditKeep is how long audit rows are kept: 0 means AuditKeep; less is
 	// refused.
@@ -69,6 +76,8 @@ type Options struct {
 	Anchor Anchor
 	// Now is the clock. nil means time.Now.
 	Now func() time.Time
+	// Warn writes one line to the daemon's log. nil writes nothing.
+	Warn func(string)
 
 	// For tests: the schema steps, a fault before a step of an audit write,
 	// a call before each batch of connection rows is written, the deadline of
@@ -78,6 +87,10 @@ type Options struct {
 	beforeFlush func()
 	closeWait   time.Duration
 	folderMade  func()
+	keepRows    int64 // 0 means AuditKeepRows
+	// elapsed is the time since Open on a monotonic clock; nil means a
+	// reading of time.Since from Open.
+	elapsed func() time.Duration
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -96,6 +109,13 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.AuditKeep == 0 {
 		o.AuditKeep = AuditKeep
+	}
+	if o.elapsed == nil {
+		start := time.Now()
+		o.elapsed = func() time.Duration { return time.Since(start) }
+	}
+	if o.keepRows == 0 {
+		o.keepRows = AuditKeepRows
 	}
 	if o.MaxBytes == 0 {
 		o.MaxBytes = DefaultMaxBytes
@@ -133,6 +153,16 @@ type Store struct {
 	quit    chan struct{}
 	flushed chan struct{}
 	stats   stats
+	// retention is how long Prune keeps connections and questions.
+	retention atomic.Int64
+	// opened is the wall clock at Open: with opts.elapsed it says where the
+	// wall clock should be now.
+	opened time.Time
+	folds  map[foldKey]foldRow // owned by flushLoop
+	pmu    sync.Mutex          // guards last and skipping
+	last   PruneState
+	// skipping says the last prune skipped for the clock.
+	skipping bool
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context
@@ -143,7 +173,7 @@ type Store struct {
 }
 
 type stats struct {
-	dropped, invalid, failed, written atomic.Uint64
+	dropped, invalid, failed, written, folded, pruned atomic.Uint64
 }
 
 // Open opens the log in o.Dir, made when it is missing, and brings its
@@ -168,7 +198,8 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err := createDatabase(root); err != nil {
 		return nil, err
 	}
-	s := &Store{opts: o, dir: dir, path: path}
+	s := &Store{opts: o, dir: dir, path: path, opened: o.Now()}
+	s.retention.Store(int64(o.Retention))
 	if s.w, err = sql.Open("sqlite", dsn(path, false)); err != nil {
 		return nil, err
 	}

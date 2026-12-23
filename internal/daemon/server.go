@@ -170,8 +170,9 @@ type Server struct {
 	handlers map[tier.Key]Handler
 	changes  map[tier.Key]change
 	conns    int
-	perUID   map[uint32]int
-	buckets  map[uint32]*bucket
+	accounts *accounts // whom the limits count each uid against
+	perAcct  map[account]int
+	buckets  map[account]*bucket
 }
 
 // New makes a server with the built-in handlers registered.
@@ -187,7 +188,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Log = slog.Default()
 	}
 	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{}, changes: map[tier.Key]change{},
-		perUID: map[uint32]int{}, buckets: map[uint32]*bucket{},
+		accounts: systemAccounts(), perAcct: map[account]int{}, buckets: map[account]*bucket{},
 		started: fmt.Sprintf("zoyyad pid %d started %s", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))}
 	if err := s.Handle("status", s.status); err != nil {
 		return nil, err
@@ -271,14 +272,15 @@ func (s *Server) Serve(ctx context.Context, ln Listener) error {
 			_ = conn.Close()
 			continue
 		}
-		if !s.admit(peer.UID) {
+		acct := s.accounts.of(peer.UID, time.Now())
+		if !s.admit(acct) {
 			s.refuseBusy(conn)
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer s.release(peer.UID)
+			defer s.release(acct)
 			defer s.recoverConn(conn)
 			s.serveConn(hctx, conn, peer)
 		}()
@@ -361,7 +363,7 @@ func (s *Server) prompt(conn net.Conn, req api.Request, p presence.Prompt) error
 // dispatch checks a request and runs its handler. command is the command the
 // answer names: empty when the request names no command of zoyyad.
 func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Request, ex exchange) (command string, data any, oe *out.Error) {
-	if !s.allow(peer.UID, time.Now()) {
+	if now := time.Now(); !s.allow(s.accounts.of(peer.UID, now), now) {
 		return "", nil, out.Errf(out.ServiceDenied, "wait a few seconds, then run it again",
 			"too many requests from this account")
 	}
@@ -559,23 +561,31 @@ func (s *Server) refuseBusy(conn net.Conn) {
 	}})
 }
 
-func (s *Server) admit(uid uint32) bool {
+// rootPlaces is how many of all open connections only root may take, so
+// root can still reach zoyyad when other accounts fill the rest.
+func (l Limits) rootPlaces() int { return min(l.MaxConnsPerAccount, l.MaxConns/8) }
+
+func (s *Server) admit(a account) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.conns >= s.lim.MaxConns || s.perUID[uid] >= s.lim.MaxConnsPerAccount {
+	limit := s.lim.MaxConns
+	if a != 0 {
+		limit -= s.lim.rootPlaces()
+	}
+	if s.conns >= limit || s.perAcct[a] >= s.lim.MaxConnsPerAccount {
 		return false
 	}
 	s.conns++
-	s.perUID[uid]++
+	s.perAcct[a]++
 	return true
 }
 
-func (s *Server) release(uid uint32) {
+func (s *Server) release(a account) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conns--
-	if s.perUID[uid]--; s.perUID[uid] <= 0 {
-		delete(s.perUID, uid)
+	if s.perAcct[a]--; s.perAcct[a] <= 0 {
+		delete(s.perAcct, a)
 	}
 }
 
@@ -585,14 +595,14 @@ type bucket struct {
 	last   time.Time
 }
 
-// allow takes one request from uid's bucket, or says it is empty.
-func (s *Server) allow(uid uint32, now time.Time) bool {
+// allow takes one request from the account's bucket, or says it is empty.
+func (s *Server) allow(a account, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b := s.buckets[uid]
+	b := s.buckets[a]
 	if b == nil {
 		b = &bucket{tokens: float64(s.lim.RateBurst), last: now}
-		s.buckets[uid] = b
+		s.buckets[a] = b
 	}
 	b.tokens = min(float64(s.lim.RateBurst), b.tokens+now.Sub(b.last).Seconds()*s.lim.RatePerSecond)
 	b.last = now

@@ -677,3 +677,61 @@ func noGoroutinesLeft(t *testing.T, base int) {
 		runtime.Gosched()
 	}
 }
+
+// One person's subordinate uids reach zoyyad as many uids; they count as
+// the one account that owns the range.
+func TestUIDsOfOneSubordinateRangeShareTheAccountLimit(t *testing.T) {
+	dir := t.TempDir()
+	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
+	if err := os.WriteFile(passwd, []byte("someone:x:1000:1000::/home/someone:/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subuid, []byte("someone:200000:65536\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var next atomic.Uint32
+	eachASubordinateUID := func(c net.Conn) (transport.Peer, error) {
+		p, err := transport.PeerOf(c)
+		p.UID = 200000 + next.Add(1)
+		return p, err
+	}
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	h := start(t, Config{Ancestors: noAgent, PeerOf: eachASubordinateUID, Limits: Limits{MaxConnsPerAccount: 2}},
+		func(s *Server) {
+			blocking(entered, release)(s)
+			s.accounts = &accounts{passwd: passwd, subuid: subuid}
+		})
+	first, second := h.inFlight(entered), h.inFlight(entered)
+	wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
+	close(release)
+	wantCode(t, <-first, "")
+	wantCode(t, <-second, "")
+}
+
+// Accounts that fill every place open to them leave root its own places.
+func TestRootIsAdmittedWhenOtherAccountsFillTheRest(t *testing.T) {
+	var next atomic.Uint32
+	var asRoot atomic.Bool
+	peers := func(c net.Conn) (transport.Peer, error) {
+		p, err := transport.PeerOf(c)
+		p.UID = me() + 1000 + next.Add(1)
+		if asRoot.Load() {
+			p.UID = 0
+		}
+		return p, err
+	}
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	h := start(t, Config{Ancestors: noAgent, PeerOf: peers, Limits: Limits{MaxConns: 16, MaxConnsPerAccount: 2}},
+		blocking(entered, release))
+	var held []<-chan api.Response
+	for range 14 { // 16 places, 2 of them root's
+		held = append(held, h.inFlight(entered))
+	}
+	wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
+	asRoot.Store(true)
+	wantCode(t, h.mustCall(request("status", false)), "")
+	close(release)
+	for _, got := range held {
+		wantCode(t, <-got, "")
+	}
+}

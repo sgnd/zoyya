@@ -633,7 +633,7 @@ func TestCheckWantsThePruneRowThatNamesTheStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clk := &clock{t: t0}
 			o := options(t)
-			o.Now = clk.Now
+			clk.use(&o)
 			s := open(t, o)
 			write(t, s, 1)
 			clk.Set(t0.Add(400 * 24 * time.Hour))

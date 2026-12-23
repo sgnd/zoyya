@@ -17,6 +17,14 @@ const pruneBatch = 1000
 // behind its newest row: the clock is wrong, so nothing is measured by it.
 var ErrClockBehind = errors.New("the clock is behind the newest audit row")
 
+// ErrClockWrong is a prune skipped because the clock looks wrong: a row is
+// stamped more than ClockSlack after it, or it moved ClockSlack further than
+// the time zoyyad ran. Nothing is pruned by time then.
+var ErrClockWrong = errors.New("skipped, clock looks wrong")
+
+// ClockSlack is how far the clock may be off before a prune is skipped.
+const ClockSlack = 24 * time.Hour
+
 // ErrTimeOrder matches every OrderError.
 var ErrTimeOrder = errors.New("an audit row is stamped later than the rows after it")
 
@@ -52,31 +60,26 @@ type PruneResult struct {
 // the newest audit row the audit is left whole and the error matches
 // ErrClockBehind; with a row stamped later than the rows after it, it is
 // left whole and the error is an *OrderError. The rest of the prune runs.
+// With the clock looking wrong (see clockCheck) nothing is removed by time,
+// only for size, and the error matches ErrClockWrong.
 func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	var res PruneResult
 	if s.isClosed() {
 		return res, ErrClosed
 	}
 	now := s.opts.Now()
-	cut := now.Add(-s.opts.Retention).UTC().Format(timeFormat)
+	// With the clock wrong nothing goes by time; the size cap still holds.
+	timeErr := s.clockCheck(ctx, now)
+	if timeErr != nil && !errors.Is(timeErr, ErrClockWrong) {
+		return res, timeErr
+	}
+	if timeErr == nil {
+		var err error
+		if res, timeErr, err = s.pruneByTime(ctx, now); err != nil {
+			return res, err
+		}
+	}
 	var err error
-	if res.Connections, err = s.deleteBatches(ctx,
-		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	if res.Traffic, err = s.deleteBatches(ctx,
-		`DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	if res.Requests, err = s.deleteBatches(ctx,
-		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	res.Audit, err = s.pruneAudit(ctx, now)
-	auditErr := err
-	if err != nil && !errors.Is(err, ErrClockBehind) && !errors.Is(err, ErrTimeOrder) {
-		return res, err
-	}
 	for {
 		if res.Bytes, err = s.usedBytes(ctx); err != nil {
 			return res, err
@@ -94,10 +97,149 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 		}
 		res.Connections += n
 	}
+	s.stats.pruned.Add(uint64(res.Connections))
 	if _, err := s.w.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
 		return res, err
 	}
-	return res, auditErr
+	return res, timeErr
+}
+
+// pruneByTime removes what is older than the retention and the audit keep.
+// The audit's refusals come back as auditErr, the rest prunes on.
+func (s *Store) pruneByTime(ctx context.Context, now time.Time) (res PruneResult, auditErr, err error) {
+	cut := now.Add(-s.Retention()).UTC().Format(timeFormat)
+	if res.Connections, err = s.deleteBatches(ctx,
+		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	if res.Traffic, err = s.deleteBatches(ctx,
+		`DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	if res.Requests, err = s.deleteBatches(ctx,
+		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	res.Audit, err = s.pruneAudit(ctx, now)
+	if err != nil && !errors.Is(err, ErrClockBehind) && !errors.Is(err, ErrTimeOrder) {
+		return res, nil, err
+	}
+	return res, err, nil
+}
+
+// clockCheck is ErrClockWrong when the clock looks wrong: the newest
+// (last written) connection or audit row is stamped more than ClockSlack after now, or the
+// clock moved more than ClockSlack further than the monotonic time since
+// Open. A prune by time would then remove recent rows, so it is skipped.
+func (s *Store) clockCheck(ctx context.Context, now time.Time) error {
+	if ahead := now.Sub(s.opened.Add(s.opts.elapsed())); ahead > ClockSlack {
+		return fmt.Errorf("%w: the clock moved %s further than zoyyad ran", ErrClockWrong, ahead.Round(time.Second))
+	}
+	for _, q := range []string{
+		"SELECT seen_at FROM connections ORDER BY id DESC LIMIT 1",
+		"SELECT at FROM audit WHERE " + notPrune + " ORDER BY seq DESC LIMIT 1",
+	} {
+		var at sql.NullString
+		err := s.w.QueryRowContext(ctx, q).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		t, err := time.Parse(timeFormat, at.String)
+		if err != nil {
+			return fmt.Errorf("%w: a row's time %q cannot be read", ErrClockWrong, at.String)
+		}
+		if t.Sub(now) > ClockSlack {
+			return fmt.Errorf("%w: a row is stamped %s, the clock says %s", ErrClockWrong, at.String, now.UTC().Format(timeFormat))
+		}
+	}
+	return nil
+}
+
+// Retention is how long Prune keeps connections and questions now.
+func (s *Store) Retention() time.Duration { return time.Duration(s.retention.Load()) }
+
+// SetRetention changes how long the next Prune keeps connections and
+// questions: 0 means DefaultRetention; more than MaxRetention or less than
+// 0 is refused and changes nothing.
+func (s *Store) SetRetention(d time.Duration) error {
+	if d < 0 || d > MaxRetention {
+		return fmt.Errorf("retention %v is outside 0 to %v", d, MaxRetention)
+	}
+	if d == 0 {
+		d = DefaultRetention
+	}
+	s.retention.Store(int64(d))
+	return nil
+}
+
+// PruneEvery is how often RunPrune prunes.
+const PruneEvery = 5 * time.Minute
+
+// PruneState is what the last Prune of RunPrune did.
+type PruneState struct {
+	At     time.Time   // zero: none ran yet
+	Result PruneResult // what it removed
+	Err    error       // nil: it ran to its end
+}
+
+// RunPrune prunes at once and then every interval until ctx ends, with the
+// retention retention gives before each prune (see SetRetention; a value it
+// refuses keeps the one before). It returns when ctx ends; LastPrune says
+// what the last prune did.
+func (s *Store) RunPrune(ctx context.Context, interval time.Duration, retention func() time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		var setErr error
+		if retention != nil {
+			setErr = s.SetRetention(retention())
+		}
+		res, err := s.Prune(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		s.warnClock(err)
+		s.setLastPrune(PruneState{At: s.opts.Now(), Result: res, Err: errors.Join(setErr, err)})
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// warnClock writes one line when prunes start to skip for the clock, and
+// one when they prune again.
+func (s *Store) warnClock(err error) {
+	wrong := errors.Is(err, ErrClockWrong)
+	s.pmu.Lock()
+	changed := wrong != s.skipping
+	s.skipping = wrong
+	s.pmu.Unlock()
+	if !changed || s.opts.Warn == nil {
+		return
+	}
+	if wrong {
+		s.opts.Warn("log prune: " + err.Error() + "; nothing is removed by time until the clock is right and zoyyad restarts")
+		return
+	}
+	s.opts.Warn("log prune: resumed, the clock looks right again")
+}
+
+func (s *Store) setLastPrune(p PruneState) {
+	s.pmu.Lock()
+	s.last = p
+	s.pmu.Unlock()
+}
+
+// LastPrune says what the last prune of RunPrune did.
+func (s *Store) LastPrune() PruneState {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return s.last
 }
 
 // deleteBatches runs a delete that takes (cut, limit) until it removes
@@ -153,13 +295,15 @@ const notPrune = `NOT (who = 'daemon' AND command = 'audit prune')`
 
 // pruneAudit removes, from the oldest end, the audit rows older than the
 // audit keep, measured back from the time of the newest row that is not a
-// prune row: a clock set ahead, alone or over many prunes, does not make the
-// last year's rows old. A clock behind that row is refused, and so is a row
-// stamped later than the rows after it, which would hold the prune at that
-// row without a word. In one transaction it first appends a row of the
-// daemon that names the rows it removes and the hash of the last one, so the
-// start of the chain is explained inside the chain, then removes them and
-// records the last one in meta as the start of the chain.
+// prune row, and always keeps the newest
+// AuditKeepRows rows that are not prune rows: a clock set ahead, alone or
+// over many prunes, does not make the last year's rows old. A clock behind
+// that row is refused, and so is a row stamped later than the rows after it,
+// which would hold the prune at that row without a word. In one transaction
+// it first appends a row of the daemon that names the rows it removes and
+// the hash of the last one, so the start of the chain is explained inside
+// the chain, then removes them and records the last one in meta as the start
+// of the chain.
 func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
@@ -206,6 +350,16 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 			return 0, err
 		}
 		return 0, &OrderError{Seq: keep, At: kat}
+	}
+	// The newest keepRows rows stay whatever their time, so a row stamped
+	// far ahead cannot make the rest old.
+	var floor sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM (SELECT seq FROM audit WHERE "+notPrune+
+		" ORDER BY seq DESC LIMIT ?)", s.opts.keepRows).Scan(&floor); err != nil {
+		return 0, err
+	}
+	if floor.Valid && floor.Int64 < keep {
+		keep = floor.Int64
 	}
 	end := keep - 1 // the newest row is never old: keep is a row
 	from, err := getMeta(ctx, tx, metaPrunedTo)

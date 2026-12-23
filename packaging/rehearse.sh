@@ -599,8 +599,10 @@ has "Only your account's connections are shown"
 say "--follow while connections happen, ended by Ctrl-C"
 (
 	sleep 2
-	for _ in 1 2 3; do
-		tcp_to 127.0.0.1 9
+	# Three ports: the same connect again within a minute folds into its
+	# row and is not printed again.
+	for port in 9 10 11; do
+		tcp_to 127.0.0.1 "$port"
 		sleep 0.5
 	done
 ) &
@@ -614,8 +616,10 @@ has PROGRAM
 
 say "Edge: --follow into a reader that goes away (a closed pipe)"
 (
-	for _ in $(seq 30); do
-		tcp_to 127.0.0.1 9
+	# Each connect to its own port, so none folds into a row already
+	# written: the follower writes again and finds its reader gone.
+	for i in $(seq 30); do
+		tcp_to 127.0.0.1 $((20000 + i))
 		sleep 0.3
 	done
 ) &
@@ -653,11 +657,16 @@ took=$((($(date +%s%N) - start) / 1000000))
 # Each of these bash processes ends right after its connect; one that ended
 # before zoyyad read /proc is `unknown (bash)`, the reason not_known. Both
 # forms count; the log says how many were not proven.
-check "connection list has the thousand connects, read in ${took} ms" \
-	[ "$(json "sum(1 for r in e['data']['connections'] if r['account']=='0' and r['protocol']=='tcp' and r['port']==9 and (r['program'].endswith('/bash') or r['program']=='unknown (bash)')) >= 1000")" = True ]
+# The same connect within a minute folds into one row; the rows of the
+# thousand are fewer, and their repeats count every connect.
+check "connection list has the thousand connects in fewer rows, read in ${took} ms" \
+	[ "$(json "1 <= sum(1 for r in e['data']['connections'] if r['account']=='0' and r['protocol']=='tcp' and r['port']==9 and (r['program'].endswith('/bash') or r['program']=='unknown (bash)')) < 1000")" = True ]
 check "a connect not proven says the process had ended" \
 	[ "$(json "all(r['reason']=='not_known' for r in e['data']['connections'] if r['program']=='unknown (bash)')")" = True ]
 ok "of them, $(json "sum(1 for r in e['data']['connections'] if r['program']=='unknown (bash)')") ended before zoyyad read /proc"
+expect 0 zoyya connection list --since 15m --focus 127.0.0.1 --group server -o json
+check "the repeats of the folded rows count every connect to 127.0.0.1, the thousand among them" \
+	[ "$(json "sum(g['count'] for g in e['data']['groups']) >= 1000")" = True ]
 start=$(date +%s%N)
 expect 0 zoyya connection list --since 15m --group program -o text
 took=$((($(date +%s%N) - start) / 1000000))

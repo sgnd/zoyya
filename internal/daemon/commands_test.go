@@ -1105,3 +1105,61 @@ func TestDoctorIsNotServedWithoutAStore(t *testing.T) {
 	wantCode(t, h.mustCall(request("doctor", false)), out.NotBuilt)
 	wantCode(t, h.mustCall(request("config get", false)), out.NotBuilt)
 }
+
+// Rows the log did not keep are a fault in doctor: a connect happened that
+// the record does not hold.
+func TestDoctorFailsOnConnectionRowsTheLogDidNotKeep(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	c := checkOf(t, decodeData[api.DoctorData](t, h.mustCall(request("doctor", false))), "log rows")
+	if c.Status != api.CheckOK || !strings.Contains(c.Message, "none lost") {
+		t.Fatalf("log rows before any drop: %+v", c)
+	}
+	// A row that comes after the log closed is dropped and counted.
+	if err := f.log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.log.Observe(store.Connection{})
+	c = checkOf(t, decodeData[api.DoctorData](t, h.mustCall(request("doctor", false))), "log rows")
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "1 connection row(s) since zoyyad started are not in the log: 1 dropped") || c.Fix == "" {
+		t.Fatalf("log rows after a drop: %+v", c)
+	}
+}
+
+// Doctor says what the last prune of the log did, and the retention in force.
+func TestDoctorShowsTheLastPrune(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	c := checkOf(t, decodeData[api.DoctorData](t, h.mustCall(request("doctor", false))), "log prune")
+	if c.Status != api.CheckOK || !strings.Contains(c.Message, "kept 30d; no prune ran yet") {
+		t.Fatalf("log prune before any prune: %+v", c)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.log.RunPrune(ctx, time.Hour, func() time.Duration { return 7 * 24 * time.Hour })
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for f.log.LastPrune().At.IsZero() {
+		if time.Now().After(deadline) {
+			t.Fatal("no prune ran")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	c = checkOf(t, decodeData[api.DoctorData](t, h.mustCall(request("doctor", false))), "log prune")
+	if c.Status != api.CheckOK || !strings.Contains(c.Message, "kept 7d; the prune at") || !strings.Contains(c.Message, "removed 0 connection(s)") {
+		t.Fatalf("log prune after a prune: %+v", c)
+	}
+}
+
+// A prune skipped for a wrong clock is a failed line that says so.
+func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
+	err := errors.Join(store.ErrClockWrong)
+	c := pruneCheck(store.PruneState{At: time.Now(), Err: err}, 30*24*time.Hour)
+	if c.Status != api.CheckFail || !strings.HasPrefix(c.Message, "skipped, clock looks wrong") {
+		t.Fatalf("log prune: %+v", c)
+	}
+}
