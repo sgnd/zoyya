@@ -188,8 +188,14 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx),
 		Person: s.personData(ctx)}
 	if snap := s.configSnapshot(ctx); snap != nil {
-		mode := snap.Mode()
+		// The mode in force, which the sensor applies; a mode the files name
+		// that is not built yet is shown apart, never as in force.
+		set := snap.Mode()
+		mode := config.ModeInForce(set)
 		sd.Mode, sd.FailAction = string(mode), config.FailAction(mode)
+		if set != mode {
+			sd.ModeSet = string(set)
+		}
 		if v, ok := snap.Settings().Get("profile"); ok {
 			sd.Profile = v.Text
 		}

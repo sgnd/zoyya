@@ -132,7 +132,7 @@ func statusAnswer() api.StatusData {
 	return api.StatusData{
 		Service: "running", Version: "0.1.0", API: 1,
 		Caller: api.CallerData{Account: "admin", UID: 0, Kind: "person"},
-		Mode:   "ask", FailAction: "open", Profile: "office", RuleCount: 3, Generation: 7,
+		Mode:   "silent-allow", ModeSet: "ask", FailAction: "open", Profile: "office", RuleCount: 3, Generation: 7,
 		Files: []config.FileState{
 			{Name: "rules.toml", From: "file", Held: []string{"mode silent-allow"}, Import: "sudo zoyya import /etc/zoyya/rules.toml"},
 			{Name: "config.toml", From: "default"},
@@ -146,7 +146,8 @@ func TestStatusText(t *testing.T) {
 	want := "" +
 		"zoyya    9.9.9, zoyyad 0.1.0 (socket API 1)\n" +
 		"service  running\n" +
-		"mode     ask (if zoyyad stops, connections that no cached rule denies pass)\n" +
+		"mode     silent-allow (if zoyyad stops, connections that no cached rule denies pass)\n" +
+		"           set: ask, which comes in v0.3.0; until then every connection passes\n" +
 		"profile  office\n" +
 		"rules    3 in force, generation 7\n" +
 		"files    rules.toml: from file\n" +
@@ -170,7 +171,7 @@ func TestStatusJSON(t *testing.T) {
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Mode != "ask" || d.FailAction != "open" || d.RuleCount != 3 || d.Generation != 7 ||
+	if d.Mode != "silent-allow" || d.ModeSet != "ask" || d.FailAction != "open" || d.RuleCount != 3 || d.Generation != 7 ||
 		d.Files[0].Import != "sudo zoyya import /etc/zoyya/rules.toml" || d.Log.LastRow.Seq != 12 || d.Version != "0.1.0" {
 		t.Fatalf("data %+v", d)
 	}
@@ -390,9 +391,9 @@ func TestConfigSetWithoutAValuePrintsTheChoices(t *testing.T) {
 	want := "" +
 		"mode: What zoyya does with a connection that no rule decides\n" +
 		"  silent-allow  let it pass and log it\n" +
-		"  silent-deny   block it and log it\n" +
-		"  ask           hold it and ask you\n" +
-		"  block-all     block everything except the allow lists; goes back after 60 seconds unless you confirm\n" +
+		"  silent-deny   block it and log it (comes in v0.2.0; until then every connection passes)\n" +
+		"  ask           hold it and ask you (comes in v0.3.0; until then every connection passes)\n" +
+		"  block-all     block everything except the allow lists; goes back after 60 seconds unless you confirm (comes in v0.2.0; until then every connection passes)\n" +
 		"after install: silent-allow\n"
 	if r.code != 0 || r.stdout != want || len(d.reqs) != 0 {
 		t.Fatalf("exit %d, %d requests\n%s", r.code, len(d.reqs), r.stdout)

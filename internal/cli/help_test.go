@@ -19,10 +19,11 @@ func TestTopLevelHelpHasStartHereAndTheGroups(t *testing.T) {
 		if start < 0 {
 			t.Fatalf("no Start here in %q", r.stdout)
 		}
-		// Five commands, in the order of first use.
+		// Five commands, in the order of first use, with sudo where the
+		// command needs admin rights.
 		want := []string{
-			"zoyya service install", "zoyya status", "zoyya connection list --follow",
-			"zoyya config set mode", "zoyya doctor",
+			"sudo zoyya service install", "zoyya status", "zoyya connection list --follow",
+			"zoyya connection list --group program", "zoyya doctor",
 		}
 		last := start
 		for _, w := range want {
@@ -46,19 +47,29 @@ func TestTopLevelHelpHasStartHereAndTheGroups(t *testing.T) {
 	}
 }
 
-// The five commands of "Start here" are real commands.
+// The five commands of "Start here" are real commands, written with sudo
+// exactly when they need admin rights, and none sets a mode: the modes that
+// hold back or ask are not built.
 func TestStartHereCommandsParse(t *testing.T) {
 	if len(startHere) != 5 {
 		t.Fatalf("%d start commands, want 5", len(startHere))
 	}
 	for _, c := range startHere {
-		fields := strings.Fields(c)
-		if fields[0] != "zoyya" {
-			t.Errorf("%q does not start with zoyya", c)
+		args, sudo := startArgs(c)
+		if args == nil {
+			t.Errorf("%q does not start with zoyya or sudo zoyya", c)
 			continue
 		}
-		if s := root.scan(fields[1:]); s.err != nil || s.leaf == nil {
+		s := root.scan(args)
+		if s.err != nil || s.leaf == nil {
 			t.Errorf("%q does not parse: %v", c, s.err)
+			continue
+		}
+		if admin := tier.AdminOf(s.leaf.Key); sudo != admin {
+			t.Errorf("%q: sudo %v, the tier table says admin rights %v", c, sudo, admin)
+		}
+		if s.leaf.Key == tier.KeyOfPath([]string{"config", "set"}) {
+			t.Errorf("Start here offers %q", c)
 		}
 	}
 }

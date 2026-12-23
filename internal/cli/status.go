@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // kv writes lines of "label  value" with the labels in one column.
@@ -39,12 +41,24 @@ func runStatus(c call) (Result, *out.Error) {
 	return Result{Data: a.resp.Data, Text: statusText(c.version, d)}, nil
 }
 
+// modeLaterText says when a mode the files set but that is not in force
+// comes. A mode this command line does not know gets its words only.
+func modeLaterText(mode string) string {
+	if release := config.ModeRelease(rules.Mode(mode)); release != "" {
+		return ", which comes in " + release + "; until then every connection passes"
+	}
+	return ", not in force"
+}
+
 func statusText(cliVersion string, d api.StatusData) string {
 	w := kv{width: 7}
 	w.line("zoyya", fmt.Sprintf("%s, zoyyad %s (socket API %d)", plain(cliVersion), plain(d.Version), d.API))
 	w.line("service", plain(d.Service))
 	if d.Mode != "" {
 		w.line("mode", plain(d.Mode)+" ("+failActionText(d.FailAction)+")")
+		if d.ModeSet != "" {
+			w.more("  set: " + plain(d.ModeSet) + modeLaterText(d.ModeSet))
+		}
 		w.line("profile", plain(d.Profile))
 		w.line("rules", fmt.Sprintf("%d in force, generation %d", d.RuleCount, d.Generation))
 	}

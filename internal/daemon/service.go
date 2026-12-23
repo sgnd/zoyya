@@ -26,7 +26,7 @@ func (s *Server) serviceStopNeed(_ context.Context, c Call) (Need, *out.Error) {
 		Tier:    tier.TierPerson,
 		Command: "sudo zoyya service stop",
 		Text: "stop zoyyad: it records no connection until it starts again, " +
-			"with `zoyya service start` or at the next start of the computer",
+			"with `sudo zoyya service start` or at the next start of the computer",
 		State:   s.started,
 		Preview: api.ServiceData{Action: "stop", DryRun: true},
 	}, nil
