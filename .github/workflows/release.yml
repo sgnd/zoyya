@@ -2,7 +2,9 @@ name: release
 
 # A tag vX.Y.Z builds the Linux packages of that commit (packaging/build.sh)
 # and puts them, with their SHA-256 sums, on a draft release named after the
-# tag. Nothing is signed. The draft is published by hand once its notes are
+# tag. Each file carries a build provenance attestation (Sigstore, signed
+# with the workflow's own identity, no secret); the packages are not signed
+# with a package key. The draft is published by hand once its notes are
 # written and its files read back.
 #
 # The gate is before the tag: CI on main, the rehearsal jobs included, must
@@ -20,7 +22,9 @@ jobs:
   draft:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # to make the draft release and add its files
+      contents: write     # to make the draft release and add its files
+      id-token: write     # to sign the build provenance (Sigstore)
+      attestations: write # to store it on GitHub
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -39,6 +43,22 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: packaging/build.sh "${TAG#v}" dist
+      - name: Check the files against SHA256SUMS
+        run: |
+          cd dist
+          sha256sum -c --strict SHA256SUMS
+          # every file but SHA256SUMS has its line, and no line is extra
+          [ "$(printf '%s\n' *.tar.gz *.deb *.rpm | sort)" = "$(awk '{ print $2 }' SHA256SUMS | sort)" ]
+          [ "$(find . -type f | wc -l)" -eq "$(($(wc -l <SHA256SUMS) + 1))" ]
+      # SLSA build provenance: anyone can check that a download came from
+      # this workflow with `gh attestation verify FILE --repo sgnd/zoyya`
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+            dist/SHA256SUMS
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
