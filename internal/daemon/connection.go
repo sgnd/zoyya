@@ -155,6 +155,9 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		d.Group = a.Group
 		d.Groups, cut = withinBytes(groups)
 		d.More = page.More || cut
+		if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+			return nil, oe
+		}
 		return d, nil
 	}
 	page, err := s.cfg.Audit.Connections(ctx, q)
@@ -171,6 +174,9 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		slices.Reverse(rows) // the store read them the newest first
 	}
 	d.Connections = rows
+	if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+		return nil, oe
+	}
 	return d, nil
 }
 
@@ -232,9 +238,9 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 			return nil, logFailed()
 		}
 		if !found {
-			return nil, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections and their numbers; "+
+			return nil, s.readAnswer(ctx, c, account, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections and their numbers; "+
 				"a name of digits only is a connection's number, so name such a program by its path",
-				"there is no connection %d", id)
+				"there is no connection %d", id))
 		}
 		row := rowData(r)
 		d.Connection, path = &row, r.Program
@@ -248,11 +254,11 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 			// A program started through a link (python3) is recorded under
 			// the file the kernel ran (python3.12): the link's name is not
 			// a fact zoyya has, so the hint says how to find it.
-			return nil, out.Errf(out.ConnectionNotFound, "a program started through a link is listed under the file it runs; "+
+			return nil, s.readAnswer(ctx, c, account, out.Errf(out.ConnectionNotFound, "a program started through a link is listed under the file it runs; "+
 				"`zoyya connection list --find` with the name searches every program, `--group program` lists them",
-				"no connection of a program named %.64q", a.Name)
+				"no connection of a program named %.64q", a.Name))
 		case len(paths) > 1:
-			return nil, ambiguous(a.Name, paths)
+			return nil, s.readAnswer(ctx, c, account, ambiguous(a.Name, paths))
 		}
 		path = paths[0]
 	}
@@ -263,11 +269,25 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 	case !found:
 		// The rows were there a moment ago: retention or the size cap took
 		// them in between.
-		return nil, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections",
-			"the connections of %.64q were removed while they were read", path)
+		return nil, s.readAnswer(ctx, c, account, out.Errf(out.ConnectionNotFound, "run `zoyya connection list` to see the connections",
+			"the connections of %.64q were removed while they were read", path))
 	}
 	d.Program = programData(path, st)
+	if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+		return nil, oe
+	}
 	return d, nil
+}
+
+// readAnswer is the answer oe of a read that found nothing to give, or
+// found several programs: it still tells the caller something of the log,
+// so it is recorded as a read; when its row cannot be written, the answer
+// is LOG_FAILED instead.
+func (s *Server) readAnswer(ctx context.Context, c Call, account string, oe *out.Error) *out.Error {
+	if rec := s.recordRead(ctx, c, accountsWord(account)); rec != nil {
+		return rec
+	}
+	return oe
 }
 
 // rowID reads a NAME that is a connection: digits only, 1 or more.
