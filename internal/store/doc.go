@@ -78,9 +78,12 @@
 // one year whatever the retention, is pruned from the oldest end only, and
 // never for size. The year is measured back from the time of the newest row
 // that is not a prune row, so a prune made while the clock is ahead does not
-// make the next prune remove the last year, and never later than the clock.
-// A change recorded while the clock is ahead does move the year, so a prune
-// always keeps the newest AuditKeepRows rows whatever their time. With
+// make the next prune remove the last year. A change recorded while the
+// clock is ahead does move the year, so a prune always keeps the newest
+// AuditKeepRows rows whatever their time. When the clock looks wrong (a
+// connection or audit row stamped more than ClockSlack ahead of it, or the
+// clock moved ClockSlack further than the monotonic time since Open), Prune
+// removes nothing by time, only for size, and says so with ErrClockWrong. With
 // the clock behind that row, or with a row stamped later than the rows after
 // it, the audit is not pruned and Prune says why. A prune first appends a
 // row of the daemon, command "audit prune", that names the rows it removes

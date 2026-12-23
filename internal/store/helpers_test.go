@@ -28,6 +28,14 @@ func (c *clock) Now() time.Time {
 	return c.t
 }
 
+// use makes o run on c: the wall clock and the time zoyyad ran both
+// follow c from now, so moving c is time passing, not a jump.
+func (c *clock) use(o *Options) {
+	start := c.Now()
+	o.Now = c.Now
+	o.elapsed = func() time.Duration { return c.Now().Sub(start) }
+}
+
 func (c *clock) Set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

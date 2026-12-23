@@ -86,6 +86,9 @@ type Options struct {
 	closeWait   time.Duration
 	folderMade  func()
 	keepRows    int64 // 0 means AuditKeepRows
+	// elapsed is the time since Open on a monotonic clock; nil means a
+	// reading of time.Since from Open.
+	elapsed func() time.Duration
 }
 
 func (o Options) withDefaults() (Options, error) {
@@ -104,6 +107,10 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.AuditKeep == 0 {
 		o.AuditKeep = AuditKeep
+	}
+	if o.elapsed == nil {
+		start := time.Now()
+		o.elapsed = func() time.Duration { return time.Since(start) }
 	}
 	if o.keepRows == 0 {
 		o.keepRows = AuditKeepRows
@@ -146,9 +153,12 @@ type Store struct {
 	stats   stats
 	// retention is how long Prune keeps connections and questions.
 	retention atomic.Int64
-	folds     map[foldKey]foldRow // owned by flushLoop
-	pmu       sync.Mutex          // guards last
-	last      PruneState
+	// opened is the wall clock at Open: with opts.elapsed it says where the
+	// wall clock should be now.
+	opened time.Time
+	folds  map[foldKey]foldRow // owned by flushLoop
+	pmu    sync.Mutex          // guards last
+	last   PruneState
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context
@@ -184,7 +194,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if err := createDatabase(root); err != nil {
 		return nil, err
 	}
-	s := &Store{opts: o, dir: dir, path: path}
+	s := &Store{opts: o, dir: dir, path: path, opened: o.Now()}
 	s.retention.Store(int64(o.Retention))
 	if s.w, err = sql.Open("sqlite", dsn(path, false)); err != nil {
 		return nil, err

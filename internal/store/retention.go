@@ -17,6 +17,14 @@ const pruneBatch = 1000
 // behind its newest row: the clock is wrong, so nothing is measured by it.
 var ErrClockBehind = errors.New("the clock is behind the newest audit row")
 
+// ErrClockWrong is a prune skipped because the clock looks wrong: a row is
+// stamped more than ClockSlack after it, or it moved ClockSlack further than
+// the time zoyyad ran. Nothing is pruned by time then.
+var ErrClockWrong = errors.New("skipped, clock looks wrong")
+
+// ClockSlack is how far the clock may be off before a prune is skipped.
+const ClockSlack = 24 * time.Hour
+
 // ErrTimeOrder matches every OrderError.
 var ErrTimeOrder = errors.New("an audit row is stamped later than the rows after it")
 
@@ -52,31 +60,26 @@ type PruneResult struct {
 // the newest audit row the audit is left whole and the error matches
 // ErrClockBehind; with a row stamped later than the rows after it, it is
 // left whole and the error is an *OrderError. The rest of the prune runs.
+// With the clock looking wrong (see clockCheck) nothing is removed by time,
+// only for size, and the error matches ErrClockWrong.
 func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	var res PruneResult
 	if s.isClosed() {
 		return res, ErrClosed
 	}
 	now := s.opts.Now()
-	cut := now.Add(-s.Retention()).UTC().Format(timeFormat)
+	// With the clock wrong nothing goes by time; the size cap still holds.
+	timeErr := s.clockCheck(ctx, now)
+	if timeErr != nil && !errors.Is(timeErr, ErrClockWrong) {
+		return res, timeErr
+	}
+	if timeErr == nil {
+		var err error
+		if res, timeErr, err = s.pruneByTime(ctx, now); err != nil {
+			return res, err
+		}
+	}
 	var err error
-	if res.Connections, err = s.deleteBatches(ctx,
-		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	if res.Traffic, err = s.deleteBatches(ctx,
-		`DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	if res.Requests, err = s.deleteBatches(ctx,
-		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
-		return res, err
-	}
-	res.Audit, err = s.pruneAudit(ctx, now)
-	auditErr := err
-	if err != nil && !errors.Is(err, ErrClockBehind) && !errors.Is(err, ErrTimeOrder) {
-		return res, err
-	}
 	for {
 		if res.Bytes, err = s.usedBytes(ctx); err != nil {
 			return res, err
@@ -98,7 +101,61 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 	if _, err := s.w.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
 		return res, err
 	}
-	return res, auditErr
+	return res, timeErr
+}
+
+// pruneByTime removes what is older than the retention and the audit keep.
+// The audit's refusals come back as auditErr, the rest prunes on.
+func (s *Store) pruneByTime(ctx context.Context, now time.Time) (res PruneResult, auditErr, err error) {
+	cut := now.Add(-s.Retention()).UTC().Format(timeFormat)
+	if res.Connections, err = s.deleteBatches(ctx,
+		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	if res.Traffic, err = s.deleteBatches(ctx,
+		`DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	if res.Requests, err = s.deleteBatches(ctx,
+		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
+		return res, nil, err
+	}
+	res.Audit, err = s.pruneAudit(ctx, now)
+	if err != nil && !errors.Is(err, ErrClockBehind) && !errors.Is(err, ErrTimeOrder) {
+		return res, nil, err
+	}
+	return res, err, nil
+}
+
+// clockCheck is ErrClockWrong when the clock looks wrong: the newest
+// (last written) connection or audit row is stamped more than ClockSlack after now, or the
+// clock moved more than ClockSlack further than the monotonic time since
+// Open. A prune by time would then remove recent rows, so it is skipped.
+func (s *Store) clockCheck(ctx context.Context, now time.Time) error {
+	if ahead := now.Sub(s.opened.Add(s.opts.elapsed())); ahead > ClockSlack {
+		return fmt.Errorf("%w: the clock moved %s further than zoyyad ran", ErrClockWrong, ahead.Round(time.Second))
+	}
+	for _, q := range []string{
+		"SELECT seen_at FROM connections ORDER BY id DESC LIMIT 1",
+		"SELECT at FROM audit WHERE " + notPrune + " ORDER BY seq DESC LIMIT 1",
+	} {
+		var at sql.NullString
+		err := s.w.QueryRowContext(ctx, q).Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		t, err := time.Parse(timeFormat, at.String)
+		if err != nil {
+			return fmt.Errorf("%w: a row's time %q cannot be read", ErrClockWrong, at.String)
+		}
+		if t.Sub(now) > ClockSlack {
+			return fmt.Errorf("%w: a row is stamped %s, the clock says %s", ErrClockWrong, at.String, now.UTC().Format(timeFormat))
+		}
+	}
+	return nil
 }
 
 // Retention is how long Prune keeps connections and questions now.
@@ -219,7 +276,7 @@ const notPrune = `NOT (who = 'daemon' AND command = 'audit prune')`
 
 // pruneAudit removes, from the oldest end, the audit rows older than the
 // audit keep, measured back from the time of the newest row that is not a
-// prune row and never later than now, and always keeps the newest
+// prune row, and always keeps the newest
 // AuditKeepRows rows that are not prune rows: a clock set ahead, alone or
 // over many prunes, does not make the last year's rows old. A clock behind
 // that row is refused, and so is a row stamped later than the rows after it,
@@ -255,13 +312,9 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	if now.Before(newest) {
 		return 0, fmt.Errorf("%w: the clock says %s, the newest row %s", ErrClockBehind, now.UTC().Format(timeFormat), at)
 	}
-	// The keep is measured from the earlier of the clock and the newest
-	// row, so the cut-off is never later than now.
-	base := newest
-	if now.Before(base) {
-		base = now
-	}
-	cut := base.Add(-s.opts.AuditKeep).UTC().Format(timeFormat)
+	// The clock is at or after the newest row, so the newest row's time is
+	// the stricter of the two to measure the keep from.
+	cut := newest.Add(-s.opts.AuditKeep).Format(timeFormat)
 	var keep int64
 	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM audit WHERE at >= ? AND "+notPrune, cut).Scan(&keep); err != nil {
 		return 0, err
