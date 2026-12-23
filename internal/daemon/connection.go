@@ -125,7 +125,7 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 	case "", store.GroupProgram, store.GroupDomain, store.GroupServer:
 	case groupCountry:
 		return nil, out.Errf(out.NotBuilt, "group by program, domain or server",
-			"zoyya has no data of countries yet: the local database of server locations is not built")
+			"--group country: Coming soon")
 	default:
 		return nil, out.Usage("the grouping must be program, domain, server or country")
 	}

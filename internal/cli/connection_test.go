@@ -201,7 +201,7 @@ func TestConnectionListRefusesBadFlags(t *testing.T) {
 		code int
 		has  string
 	}{
-		{[]string{"--denied"}, out.ExitError, "v0.2.0"},
+		{[]string{"--denied"}, out.ExitError, "Coming soon"},
 		{[]string{"--group", "port"}, out.ExitUsage, "program, domain, server or country"},
 		{[]string{"--group", "program,domain"}, out.ExitUsage, "program, domain, server or country"},
 		{[]string{"--direction", "out"}, out.ExitUsage, "outgoing, incoming or any"},
@@ -223,9 +223,9 @@ func TestConnectionListRefusesBadFlags(t *testing.T) {
 }
 
 func TestConnectionListPassesTheDaemonsRefusal(t *testing.T) {
-	r := runWith(t, refuses(out.NotBuilt, "zoyya has no data of countries yet", "group by program, domain or server"),
+	r := runWith(t, refuses(out.NotBuilt, "--group country: Coming soon", "group by program, domain or server"),
 		true, caller.Person, "connection", "list", "--group", "country")
-	if r.code != out.ExitError || !strings.Contains(r.stderr, "countries") {
+	if r.code != out.ExitError || !strings.Contains(r.stderr, "Coming soon") {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
 	r = runWith(t, down(errors.New("connection refused")), true, caller.Person, "connection", "list")

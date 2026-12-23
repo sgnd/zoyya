@@ -26,9 +26,9 @@ type KeyHelp struct {
 }
 
 // modeLater is the choice of a mode that is not built yet: what it will do,
-// and the release that brings it.
+// marked Coming soon.
 func modeLater(m rules.Mode, meaning string) Choice {
-	return Choice{string(m), meaning + " (comes in " + ModeRelease(m) + "; until then every connection passes)"}
+	return Choice{string(m), meaning + " (Coming soon; until then every connection passes)"}
 }
 
 func onOff(on, off string) []Choice {

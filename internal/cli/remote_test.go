@@ -147,7 +147,7 @@ func TestStatusText(t *testing.T) {
 		"zoyya    9.9.9, zoyyad 0.1.0 (socket API 1)\n" +
 		"service  running\n" +
 		"mode     silent-allow (if zoyyad stops, connections that no cached rule denies pass)\n" +
-		"           set: ask, which comes in v0.3.0; until then every connection passes\n" +
+		"           set: ask (Coming soon; until then every connection passes)\n" +
 		"profile  office\n" +
 		"rules    3 in force, generation 7\n" +
 		"files    rules.toml: from file\n" +
@@ -391,9 +391,9 @@ func TestConfigSetWithoutAValuePrintsTheChoices(t *testing.T) {
 	want := "" +
 		"mode: What zoyya does with a connection that no rule decides\n" +
 		"  silent-allow  let it pass and log it\n" +
-		"  silent-deny   block it and log it (comes in v0.2.0; until then every connection passes)\n" +
-		"  ask           hold it and ask you (comes in v0.3.0; until then every connection passes)\n" +
-		"  block-all     block everything except the allow lists; goes back after 60 seconds unless you confirm (comes in v0.2.0; until then every connection passes)\n" +
+		"  silent-deny   block it and log it (Coming soon; until then every connection passes)\n" +
+		"  ask           hold it and ask you (Coming soon; until then every connection passes)\n" +
+		"  block-all     block everything except the allow lists; goes back after 60 seconds unless you confirm (Coming soon; until then every connection passes)\n" +
 		"after install: silent-allow\n"
 	if r.code != 0 || r.stdout != want || len(d.reqs) != 0 {
 		t.Fatalf("exit %d, %d requests\n%s", r.code, len(d.reqs), r.stdout)
