@@ -805,6 +805,29 @@ fi
 expect 0 zoyya config get agent-read
 has on
 
+say "An AI agent's reads are rows of the audit: who, the command and whose rows, never what it read"
+# agent_reads COMMAND: how many read rows of an AI agent for COMMAND the
+# audit holds now.
+agent_reads() {
+	zoyya audit list --who agent --limit 0 -o json |
+		python3 -c "import json,sys; e=json.load(sys.stdin); print(sum(1 for r in e['data']['entries'] if r['command']==sys.argv[1] and 'accounts' in r['args']))" "$1"
+}
+expect 0 zoyya audit list --who agent -o json
+check "the agent's audit list above is a row, with accounts all and nothing of what it read" \
+	[ "$(json "any(r['command']=='audit list' and r.get('agent_name')=='An AI agent' and r['account']=='0' and r['args']=={'accounts':'all'} and r['outcome']=='ok' for r in e['data']['entries'])")" = True ]
+before=$(agent_reads "connection list")
+# A follower asks zoyyad every second: four reads or more, one row (two
+# when a minute turns between them).
+expect 0 timeout --preserve-status -s INT 4 env ZOYYA_AGENT=1 zoyya connection list --follow --find zoyya-walk-secret -n 1 -o json
+after=$(agent_reads "connection list")
+if [ $((after - before)) -ge 1 ] && [ $((after - before)) -le 2 ]; then ok "a following agent wrote $((after - before)) read row(s)"; else fail "a following agent wrote $((after - before)) read rows, want 1 or 2"; fi
+expect 0 zoyya audit list --who agent -o text
+lacks "zoyya-walk-secret"
+before=$(agent_reads "connection list")
+expect 0 zoyya connection list -n 1 -o json
+after=$(agent_reads "connection list")
+check "a read by a caller that is not an agent writes no row" [ "$after" = "$before" ]
+
 say "Edge: audit check finds a row edited in a copy of the log"
 # zoyyad stops; the log is kept as it is, a copy has its first refusal
 # turned into a yes, and the copy takes the log's place. zoyyad starts on

@@ -153,7 +153,8 @@ func TestAuditListFollowsAgentRead(t *testing.T) {
 		t.Fatalf("an agent: %s %v", d.Accounts, seqs(d.Entries))
 	}
 	d = decodeData[api.AuditListData](t, start(t, f.config(nil), nil).mustCall(auditReq(api.AuditListArgs{}, true)))
-	if d.Accounts != api.AccountsAll || len(d.Entries) != 3 {
+	// The three rows, and the row of the agent's read before.
+	if d.Accounts != api.AccountsAll || len(d.Entries) != 4 || d.Entries[0].Command != "audit list" || d.Entries[0].Account != "1000" {
 		t.Fatalf("a root agent: %s %v", d.Accounts, seqs(d.Entries))
 	}
 }

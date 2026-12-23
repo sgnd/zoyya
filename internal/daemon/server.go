@@ -22,7 +22,8 @@
 //
 // The reads of connections (connection.go) and of the audit (audit.go) give
 // a caller the rows of its own account unless it runs as root, and a caller
-// that may be an AI agent none while agent-read is off.
+// that may be an AI agent none while agent-read is off. Each read by such a
+// caller is an audit row, folded per minute (reads.go).
 package daemon
 
 import (
@@ -162,6 +163,7 @@ type Server struct {
 	// takes them; clock is their clock, nil: time.Now (a test moves it).
 	approvals approvals
 	refusals  refusals
+	reads     reads
 	clock     func() time.Time
 
 	mu       sync.Mutex

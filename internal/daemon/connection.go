@@ -155,6 +155,9 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		d.Group = a.Group
 		d.Groups, cut = withinBytes(groups)
 		d.More = page.More || cut
+		if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+			return nil, oe
+		}
 		return d, nil
 	}
 	page, err := s.cfg.Audit.Connections(ctx, q)
@@ -171,6 +174,9 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		slices.Reverse(rows) // the store read them the newest first
 	}
 	d.Connections = rows
+	if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+		return nil, oe
+	}
 	return d, nil
 }
 
@@ -267,6 +273,9 @@ func (s *Server) connectionShow(ctx context.Context, c Call) (any, *out.Error) {
 			"the connections of %.64q were removed while they were read", path)
 	}
 	d.Program = programData(path, st)
+	if oe := s.recordRead(ctx, c, d.Accounts); oe != nil {
+		return nil, oe
+	}
 	return d, nil
 }
 

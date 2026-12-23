@@ -70,6 +70,9 @@ func (s *Server) auditList(ctx context.Context, c Call) (any, *out.Error) {
 		rows[i] = auditRow(r)
 	}
 	rows, cut := withinBytes(rows)
+	if oe := s.recordRead(ctx, c, accountsWord(account)); oe != nil {
+		return nil, oe
+	}
 	return api.AuditListData{Accounts: accountsWord(account), Entries: rows, More: page.More || cut}, nil
 }
 
