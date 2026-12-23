@@ -59,7 +59,7 @@ func pages(ps ...api.ConnectionListData) *daemonStub {
 func TestConnectionListSendsTheFlagsAsArguments(t *testing.T) {
 	d := pages(api.ConnectionListData{Accounts: "all"})
 	before := time.Now()
-	r := runWith(t, d, false, caller.Person, "connection", "list", "--since", "2h", "--until", "2026-12-23T10:00:00+07:00",
+	r := runWith(t, d, false, caller.Person, "connection", "list", "--since", "2h", "--until", "2099-12-23T10:00:00+07:00",
 		"--direction", "outgoing", "--find", "Example", "--focus", "curl")
 	if r.code != 0 {
 		t.Fatalf("exit %d %s %s", r.code, r.stdout, r.stderr)
@@ -69,7 +69,7 @@ func TestConnectionListSendsTheFlagsAsArguments(t *testing.T) {
 	if err != nil || since.Location() != time.UTC || since.After(before.Add(-2*time.Hour+time.Second)) || since.Before(before.Add(-2*time.Hour-5*time.Second)) {
 		t.Fatalf("since %q", a.Since)
 	}
-	want := api.ConnectionListArgs{Since: a.Since, Until: "2026-12-23T03:00:00Z", Direction: "out", Find: "Example",
+	want := api.ConnectionListArgs{Since: a.Since, Until: "2099-12-23T03:00:00Z", Direction: "out", Find: "Example",
 		Focus: "curl", HideSelf: true, Limit: defaultListLimit}
 	if a != want {
 		t.Fatalf("args %+v\nwant %+v", a, want)

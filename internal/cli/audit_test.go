@@ -53,7 +53,7 @@ func TestAuditListSendsTheFlagsAsArguments(t *testing.T) {
 	d := auditPages(api.AuditListData{Accounts: "all"})
 	before := time.Now()
 	r := runWith(t, d, false, caller.Person, "audit", "list", "--who", "break-glass", "--since", "7d",
-		"--until", "2026-12-23T10:00:00+07:00", "--limit", "7")
+		"--until", "2099-12-23T10:00:00+07:00", "--limit", "7")
 	if r.code != 0 {
 		t.Fatalf("exit %d %s %s", r.code, r.stdout, r.stderr)
 	}
@@ -62,7 +62,7 @@ func TestAuditListSendsTheFlagsAsArguments(t *testing.T) {
 	if err != nil || since.After(before.Add(-7*24*time.Hour+time.Second)) || since.Before(before.Add(-7*24*time.Hour-5*time.Second)) {
 		t.Fatalf("since %q", a.Since)
 	}
-	want := api.AuditListArgs{Who: "break-glass", Since: a.Since, Until: "2026-12-23T03:00:00Z", Limit: 7}
+	want := api.AuditListArgs{Who: "break-glass", Since: a.Since, Until: "2099-12-23T03:00:00Z", Limit: 7}
 	if a != want || d.reqs[0].Command != "audit list" || d.reqs[0].DryRun {
 		t.Fatalf("args %+v\nwant %+v", a, want)
 	}
