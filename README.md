@@ -108,7 +108,7 @@ Host names come from DNS answers only. Programs on the cgroup tree copy each DNS
 make gate
 ```
 
-Needs Go (see `go.mod`). `make gate` builds the command line; `go build ./cmd/zoyyad` builds the daemon. `packaging/build.sh VERSION OUT` builds the archives, the deb and rpm packages and `SHA256SUMS` on Linux (with GNU tar, `dpkg-deb` and `rpmbuild`); `packaging/rehearse.sh` installs, runs, upgrades and removes them on a machine that is thrown away after, as CI does. A tag `vX.Y.Z` builds the packages into a draft release.
+Needs Go, the release named on the `toolchain` line of `go.mod`. `make gate` builds the command line; `make security` checks the code for known vulnerabilities it reaches (govulncheck, over the network); `go build ./cmd/zoyyad` builds the daemon. `packaging/build.sh VERSION OUT` builds the archives, the deb and rpm packages and `SHA256SUMS` on Linux (with GNU tar, `dpkg-deb` and `rpmbuild`); `packaging/rehearse.sh` installs, runs, upgrades and removes them on a machine that is thrown away after, as CI does. A tag `vX.Y.Z` builds the packages into a draft release.
 
 ## License
 

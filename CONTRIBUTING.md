@@ -19,6 +19,8 @@ make gate
 
 The gate runs gofmt, `go vet`, the tests with the race detector, the build, and the notices and licence check. CI runs the same target.
 
+CI also runs `make security`: govulncheck, which fails when the code reaches a known vulnerability in the standard library or a module. It needs the network. When it fails on the standard library, move the `toolchain` line of `go.mod` to the Go release that fixes it.
+
 ## Rules
 
 - Write the test first. A change without a test that fails before it and passes after it will be asked for one.

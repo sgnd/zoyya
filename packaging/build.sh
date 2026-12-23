@@ -23,6 +23,15 @@ done
 
 top=$(cd "$(dirname "$0")/.." && pwd)
 cd "$top"
+# The packages are built with the Go that go.mod's toolchain line names, and
+# no other: an older one may carry fixed bugs, and another one gives other
+# bytes.
+want=$(sed -n 's/^toolchain //p' go.mod)
+have=$(go env GOVERSION)
+if [[ -z $want || $have != "$want" ]]; then
+	echo "build.sh: go.mod names toolchain ${want:-(none)}, this Go is $have" >&2
+	exit 2
+fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
