@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -10,115 +11,236 @@ import (
 	"github.com/sgnd/zoyya/internal/store"
 )
 
-// readWindow is the time in which the reads of one account, command and
-// scope share one audit row.
-const readWindow = time.Minute
+// The bounds of the read rows. An account reads with three commands, each
+// in one scope (its own rows, or every account's for root), so three rows a
+// minute give each of its keys a row. Any account may read, so the accounts
+// with rows in one minute are bounded too: root and 19 others, at most 60
+// rows a minute in all, however many user ids reach the socket.
+const (
+	// readWindow is the time in which the reads of one account, command
+	// and scope share one audit row.
+	readWindow = time.Minute
+	// maxReadRowsPerAccount is the most read rows of one account a window.
+	maxReadRowsPerAccount = 3
+	// maxReadAccounts is the most accounts with read rows in one window,
+	// root among them, which always has its place.
+	maxReadAccounts = 20
+	// maxWaitingAccounts bounds the accounts whose counts wait for a row.
+	// The counts of an account past it wait unattributed, for root's next
+	// row: only root reads every account's rows.
+	maxWaitingAccounts = 1024
+	// maxStopRows is the most rows a clean stop writes for the counts that
+	// wait; the rest go into one unattributed row.
+	maxStopRows = 64
+)
 
-// maxReadRows is the most read rows one window writes, over every key. Any
-// account may read, so the rows of many accounts are bounded together: an
-// account with a range of user ids cannot grow the audit faster than this.
-const maxReadRows = 60
+// rootAccount is the account of root, as the audit names it.
+const rootAccount = "0"
 
 // reads folds the audit rows of the reads by a caller that may be an AI
 // agent. In each window the first read of a key (account, command, scope)
-// gets a row, and the other reads of that key are counted; the count goes
-// into the next row of that key. Past maxReadRows rows in a window a read
-// gets no row and is counted as other, which goes into the next read row
-// written. Only the keys of this window and of the last are held.
+// gets a row, within the bounds above. Every other read is counted for its
+// own account, and the count goes into that account's next read row
+// (folded), so a row never carries another account's reads. A read of a
+// key whose row is being written waits for that write and shares its
+// result.
 type reads struct {
-	mu    sync.Mutex
-	start time.Time      // the start of this window
-	rows  int            // the rows given in this window
-	keys  map[string]int // the keys with a row in this window: reads folded since
-	carry map[string]int // the reads the last window folded, for each key's next row
-	other int            // reads that got no row of their own: for the next row
+	mu     sync.Mutex
+	start  time.Time             // the start of this window
+	keys   map[string]*readWrite // the keys with a row in this window
+	rows   map[string]int        // the read rows of each account in this window
+	counts map[string]int        // per account: reads in no row yet
+	other  int                   // reads of accounts past maxWaitingAccounts
 }
 
-// readRow is what one read writes: the counts its row carries.
-type readRow struct {
-	folded int // reads of the same key folded since its last row
-	other  int // reads of any key that got no row
+// readWrite is the row of one key in one window: done is closed when its
+// write ended, and err says how.
+type readWrite struct {
+	done chan struct{}
+	err  error
 }
 
-// note says whether a read with key at now gets a row, and the counts that
-// row carries.
-func (r *reads) note(key string, now time.Time) (readRow, bool) {
+// readNote is what note decided for one read.
+type readNote struct {
+	write  *readWrite // the row this read writes; nil when it writes none
+	wait   *readWrite // the row being written that this read waits for
+	folded int        // for write: the account's reads in no row yet
+	other  int        // for write by root: the unattributed reads
+}
+
+// note decides for a read of key by account at now.
+func (r *reads) note(account, key string, now time.Time) readNote {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.keys == nil || now.Sub(r.start) >= readWindow || now.Before(r.start) {
-		// A new window: what the last one folded is kept for one window
-		// more, under its key; what it kept from the window before goes to
-		// other, so no count is lost and the table stays small.
-		for _, n := range r.carry {
-			r.other += n
+		r.keys, r.rows, r.start = map[string]*readWrite{}, map[string]int{}, now
+	}
+	if r.counts == nil {
+		r.counts = map[string]int{}
+	}
+	if w, ok := r.keys[key]; ok {
+		select {
+		case <-w.done:
+			r.countLocked(account)
+			return readNote{}
+		default:
+			return readNote{wait: w}
 		}
-		r.carry = map[string]int{}
-		for k, n := range r.keys {
-			if n > 0 {
-				r.carry[k] = n
-			}
-		}
-		r.keys, r.rows, r.start = map[string]int{}, 0, now
 	}
-	if _, ok := r.keys[key]; ok {
-		r.keys[key]++
-		return readRow{}, false
+	if !r.roomLocked(account) {
+		r.countLocked(account)
+		return readNote{}
 	}
-	if r.rows >= maxReadRows {
-		r.other++
-		return readRow{}, false
+	w := &readWrite{done: make(chan struct{})}
+	r.keys[key] = w
+	r.rows[account]++
+	n := readNote{write: w, folded: r.counts[account]}
+	delete(r.counts, account)
+	if account == rootAccount {
+		n.other, r.other = r.other, 0
 	}
-	r.rows++
-	r.keys[key] = 0
-	row := readRow{folded: r.carry[key], other: r.other}
-	delete(r.carry, key)
-	r.other = 0
-	return row, true
+	return n
 }
 
-// unwritten undoes the note of a row of key that was not written: its read
-// was refused, so it is not counted; the counts the row carried go to the
-// next row, and the next read of key tries for a row again.
-func (r *reads) unwritten(key string, row readRow) {
+// roomLocked says whether account may have one more row in this window.
+func (r *reads) roomLocked(account string) bool {
+	if n, ok := r.rows[account]; ok {
+		return n < maxReadRowsPerAccount
+	}
+	others := len(r.rows)
+	if _, ok := r.rows[rootAccount]; ok {
+		others--
+	}
+	return account == rootAccount || others < maxReadAccounts-1
+}
+
+// countLocked counts a read that gets no row for its account.
+func (r *reads) countLocked(account string) {
+	if _, ok := r.counts[account]; ok || len(r.counts) < maxWaitingAccounts {
+		r.counts[account]++
+		return
+	}
+	r.other++
+}
+
+// waited counts a read that waited for a row that was written.
+func (r *reads) waited(account string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n, ok := r.keys[key]; ok {
-		delete(r.keys, key)
-		r.rows--
-		r.other += n // reads of key folded meanwhile under the row that is not there
+	r.countLocked(account)
+}
+
+// written ends the write of n's row for key: on failure the counts it
+// carried wait again, and the next read of key tries for a row again.
+func (r *reads) written(account, key string, n readNote, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		if r.keys[key] == n.write {
+			delete(r.keys, key)
+			r.rows[account]--
+		}
+		r.counts[account] += n.folded
+		r.other += n.other
 	}
-	r.other += row.folded + row.other
+	n.write.err = err
+	close(n.write.done)
+}
+
+// waiting takes the counts that wait for a row, for the rows of a stop.
+func (r *reads) waiting() (map[string]int, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts, other := r.counts, r.other
+	r.counts, r.other = nil, 0
+	return counts, other
 }
 
 // recordRead writes the audit row of a read of the log's rows by a caller
-// that may be an AI agent, or counts it into a later row. accounts says
-// whose rows it read: api.AccountsAll or api.AccountsOwn. The row names the
-// caller, the command and the scope, never what was read. A read whose row
-// cannot be written is refused, so its data is not sent.
+// that may be an AI agent, or counts it into a later row of its account.
+// accounts says whose rows it read: api.AccountsAll or api.AccountsOwn.
+// The row names the caller, the command and the scope, never what was read.
+// A read whose row cannot be written, and a read that waited for that row,
+// is refused, so its data is not sent.
 func (s *Server) recordRead(ctx context.Context, c Call, accounts string) *out.Error {
 	if !maybeAgent(c.Identity) || s.cfg.Audit == nil {
 		return nil
 	}
-	uid := strconv.FormatUint(uint64(c.Identity.UID), 10)
-	key := uid + "\x00" + c.Request.Command + "\x00" + accounts
-	row, write := s.reads.note(key, s.now())
-	if !write {
+	account := strconv.FormatUint(uint64(c.Identity.UID), 10)
+	key := account + "\x00" + c.Request.Command + "\x00" + accounts
+	n := s.reads.note(account, key, s.now())
+	switch {
+	case n.wait != nil:
+		select {
+		case <-n.wait.done:
+		case <-ctx.Done():
+			return readNotRecorded()
+		}
+		if n.wait.err != nil {
+			return readNotRecorded()
+		}
+		s.reads.waited(account)
+		return nil
+	case n.write == nil:
 		return nil
 	}
 	who, name := authorOf(c)
 	args := []store.Arg{{Name: "accounts", Value: accounts}}
-	if row.folded > 0 {
-		args = append(args, store.Arg{Name: "folded", Value: strconv.Itoa(row.folded)})
+	if n.folded > 0 {
+		args = append(args, store.Arg{Name: "folded", Value: strconv.Itoa(n.folded)})
 	}
-	if row.other > 0 {
-		args = append(args, store.Arg{Name: "other-reads", Value: strconv.Itoa(row.other)})
+	if n.other > 0 {
+		args = append(args, store.Arg{Name: "other-accounts", Value: strconv.Itoa(n.other)})
 	}
-	if _, err := s.cfg.Audit.Audit(ctx, store.Entry{Who: who, Account: uid, PID: c.Identity.PID, AgentName: name,
-		Command: c.Request.Command, Args: args, Outcome: store.OutcomeOK}); err != nil {
-		s.reads.unwritten(key, row)
+	_, err := s.cfg.Audit.Audit(ctx, store.Entry{Who: who, Account: account, PID: c.Identity.PID, AgentName: name,
+		Command: c.Request.Command, Args: args, Outcome: store.OutcomeOK})
+	s.reads.written(account, key, n, err)
+	if err != nil {
 		s.cfg.Log.Error("zoyyad could not record a read by an AI agent", "command", c.Request.Command)
-		return out.Errf(out.LogFailed, "read the log with `zoyya service read`",
-			"zoyyad cannot record this read by an AI agent in its log, so it does not answer it")
+		return readNotRecorded()
 	}
 	return nil
+}
+
+func readNotRecorded() *out.Error {
+	return out.Errf(out.LogFailed, "read the log with `zoyya service read`",
+		"zoyyad cannot record this read by an AI agent in its log, so it does not answer it")
+}
+
+// CommandAgentReads is the command of the rows a clean stop writes for the
+// reads by AI agents that were counted and are in no row yet.
+const CommandAgentReads = "agent reads"
+
+// recordWaitingReads writes the counts of agent reads that are in no row
+// yet: one row for each account, at most maxStopRows, the rest in one row
+// with no account. zoyyad calls it when it stops cleanly; a crash loses
+// them.
+func (s *Server) recordWaitingReads(ctx context.Context) {
+	if s.cfg.Audit == nil {
+		return
+	}
+	counts, other := s.reads.waiting()
+	accounts := make([]string, 0, len(counts))
+	for a := range counts {
+		accounts = append(accounts, a)
+	}
+	slices.Sort(accounts)
+	for i, a := range accounts {
+		if i >= maxStopRows {
+			other += counts[a]
+			continue
+		}
+		s.writeWaiting(ctx, a, "folded", counts[a])
+	}
+	if other > 0 {
+		s.writeWaiting(ctx, "", "other-accounts", other)
+	}
+}
+
+func (s *Server) writeWaiting(ctx context.Context, account, name string, n int) {
+	if _, err := s.cfg.Audit.Audit(ctx, store.Entry{Who: store.WhoDaemon, Account: account,
+		Command: CommandAgentReads, Args: []store.Arg{{Name: name, Value: strconv.Itoa(n)}},
+		Outcome: store.OutcomeOK}); err != nil {
+		s.cfg.Log.Error("zoyyad could not record the reads by AI agents that wait for a row", "error", err)
+	}
 }

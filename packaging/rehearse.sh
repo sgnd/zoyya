@@ -869,6 +869,11 @@ expect 0 systemctl start "$unit"
 until_ok 30 active
 expect 0 zoyya audit check -o text
 has "The record of changes checks"
+# The stop above came after the agent's follower: the reads it counted and
+# wrote in no row are a row of the stop, for root's account.
+expect 0 zoyya audit list --who daemon --limit 0 -o json
+check "the clean stop wrote the agent's counted reads" \
+	[ "$(json "any(r['command']=='agent reads' and r['account']=='0' and int(r['args'].get('folded','0'))>=1 for r in e['data']['entries'])")" = True ]
 pid=$(mainpid)
 
 say "A killed zoyyad comes back (Restart=on-failure)"
