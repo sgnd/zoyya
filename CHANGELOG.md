@@ -2,6 +2,24 @@
 
 All notable changes to zoyya are listed here.
 
+## v0.1.2
+
+**The same program, attested in a job of its own**
+
+v0.1.2 carries the same program as v0.1.1. The release workflow now attests the packages in a job of its own, which only receives the finished files and checks them against `SHA256SUMS` first; the job that builds them no longer holds the signing permission.
+
+### Install
+
+```
+sudo apt install ./zoyya_0.1.2_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.1.2-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo zoyya service install
+```
+
+### Rollback
+
+Install the v0.1.1 package: `sudo apt install ./zoyya_0.1.1_amd64.deb` or `sudo dnf downgrade ./zoyya-0.1.1-1.x86_64.rpm`.
+
 ## v0.1.1
 
 **The same program, now with build provenance**
