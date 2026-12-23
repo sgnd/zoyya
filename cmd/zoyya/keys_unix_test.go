@@ -23,6 +23,7 @@ func rawPair(t *testing.T) (ptmx *os.File, keys cli.Keys, tty *os.File) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = keys.Close() })
+	time.Sleep(settleTime + 50*time.Millisecond)
 	if !keys.InPlace() {
 		t.Fatal("a pty takes the settings for single keys")
 	}
@@ -85,18 +86,80 @@ func TestRawKeysTellEscapeFromASequence(t *testing.T) {
 	}
 }
 
-// Keys typed before the menu was drawn are kept, not flushed.
-func TestRawKeysKeepKeysTypedAhead(t *testing.T) {
+// Keys waiting on the terminal when the picker opens are dropped: they were
+// typed or pasted before the menu was there to read. The case it stops: a
+// root shell gets a paste of two lines, "zoyya" and "ping -c 2 example.com";
+// read as keys, the 2 and the newline would run the install unseen.
+func TestRawKeysDropKeysTypedAhead(t *testing.T) {
+	for _, ahead := range []string{"5", "ping -c 2 example.com\n", "2\r"} {
+		ptmx, tty := openPTYPair(t)
+		write(t, ptmx, ahead)
+		time.Sleep(50 * time.Millisecond)
+		keys, err := openKeys(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(settleTime + 50*time.Millisecond)
+		write(t, ptmx, "7")
+		if got := nextKey(t, keys); got != (cli.Key{Kind: cli.KeyDigit, Digit: 7}) {
+			t.Errorf("typed ahead %q: the first key is %+v, want the 7 typed after the menu", ahead, got)
+		}
+		_ = keys.Close()
+	}
+}
+
+// Bytes that come in the first moments after the picker opens are dropped
+// too: a paste that arrives in pieces (over a slow link) has its rest
+// arrive after the drop. No person reads the menu and chooses that fast. As
+// the picker does, the test waits for a key at once, while the paste comes.
+func TestRawKeysDropAPasteThatArrivesJustAfterTheStart(t *testing.T) {
 	ptmx, tty := openPTYPair(t)
-	write(t, ptmx, "5")
-	time.Sleep(50 * time.Millisecond)
 	keys, err := openKeys(tty)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer keys.Close()
-	if got := nextKey(t, keys); got != (cli.Key{Kind: cli.KeyDigit, Digit: 5}) {
-		t.Fatalf("got %+v, want 5", got)
+	got := make(chan cli.Key, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		k, _ := keys.Next(ctx)
+		got <- k
+	}()
+	write(t, ptmx, "ping -c 2 example.com\n")
+	time.Sleep(settleTime + 50*time.Millisecond)
+	write(t, ptmx, "q")
+	if k := <-got; k.Kind != cli.KeyLeave {
+		t.Errorf("the first key is %+v, want the q typed after the menu", k)
+	}
+}
+
+// A SIGHUP while the picker holds a terminal that stays open ends the wait
+// with an error, so the picker gives the terminal back; after Close a SIGHUP
+// has its usual effect again.
+func TestRawKeysEndOnAHangup(t *testing.T) {
+	_, tty := openPTYPair(t)
+	fd := int(tty.Fd())
+	before, err := unix.IoctlGetTermios(fd, ioctlReadTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := openKeys(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { _ = unix.Kill(os.Getpid(), unix.SIGHUP) })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := keys.Next(ctx); !errors.Is(err, errHangup) {
+		t.Fatalf("err %v, want the hangup", err)
+	}
+	if err := keys.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := unix.IoctlGetTermios(fd, ioctlReadTermios)
+	if *after != *before {
+		t.Errorf("the settings after a hangup differ from before: %+v, were %+v", after, before)
 	}
 }
 

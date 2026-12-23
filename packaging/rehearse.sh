@@ -60,10 +60,11 @@ lacks() {
 	if grep -qF -- "$1" <<<"$got"; then fail "the output says: $1"; else ok "the output does not say: $1"; fi
 }
 # in_pty KEYS THEN CMD...: run CMD in a new pseudo-terminal, as a person at a
-# terminal runs it, 80 columns wide (PTY_COLS changes that). Once the picker
-# shows its choice line it types KEYS; once a choice prints "Running:", it
+# terminal runs it, 80 columns wide (PTY_COLS changes that). Half a second
+# after the picker shows its choice line it types KEYS; once a choice prints "Running:", it
 # waits two seconds and types THEN, if any. KEYS and THEN take \r, \x1b and
-# the like. It prints what the terminal showed (a redraw in place as <CR>, at
+# the like. PTY_AHEAD is typed at once, before the menu exists, as a paste
+# does. It prints what the terminal showed (a redraw in place as <CR>, at
 # most 3000 bytes, as the job log hides what follows a huge line), then a line
 # with the widest line, the bytes outside ASCII and the redraws, and exits
 # with CMD's exit code; after 30 seconds it stops CMD and exits 124.
@@ -77,6 +78,8 @@ pid, fd = pty.fork()
 if pid == 0:
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
     os.execvp(cmd[0], cmd)
+if os.environ.get("PTY_AHEAD"):
+    os.write(fd, dec(os.environ["PTY_AHEAD"]))
 out, sent_keys, sent_then, ran_at = b"", False, False, None
 deadline = time.time() + 30
 while True:
@@ -94,7 +97,7 @@ while True:
             break
         out += data
     if not sent_keys and b"\n> " in out:
-        time.sleep(0.2)
+        time.sleep(0.5)  # zoyya drops what comes in its first 150 ms
         os.write(fd, dec(keys))
         sent_keys = True
     if then and not sent_then and b"Running:" in out:
@@ -395,8 +398,13 @@ for k in '\x1b' q '\x03' '\x04'; do
 	has "Nothing was run."
 	lacks "Running:"
 done
+# A paste of two lines, "zoyya" and a line with a 2 in it: the 2 and the
+# newline come before the menu, and are dropped, not run.
+PTY_AHEAD='ping -c 2 example.com\r' expect 0 in_pty q '' zoyya
+has "Nothing was run."
+lacks "Running:"
 PTY_COLS=40 LANG=C LC_ALL=C expect 0 in_pty '\x1b[B\x1b[B\x1b' '' zoyya # 40 columns, no UTF-8
-widest_at_most 40
+widest_at_most 39 # the code keeps every line to the width minus one
 has "bytes outside ASCII 0"
 expect 0 zoyya # from a pipe: status, as JSON
 check "zoyya from a pipe runs status" [ "$(json "e['command']")" = status ]

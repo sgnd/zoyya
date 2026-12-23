@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -14,23 +16,30 @@ import (
 	"github.com/sgnd/zoyya/internal/cli"
 )
 
-// How long a read waits before it looks at the context again, and how long
-// a lone Escape waits for the rest of an arrow key's sequence.
+// How long a read waits before it looks at the context again, how long a
+// lone Escape waits for the rest of an arrow key's sequence, and how long
+// after the start bytes are dropped: the rest of a paste that arrives in
+// pieces. No person reads the menu and chooses that fast.
 const (
-	keyPoll   = 100 * time.Millisecond
-	escapeGap = 50 * time.Millisecond
+	keyPoll    = 100 * time.Millisecond
+	escapeGap  = 50 * time.Millisecond
+	settleTime = 150 * time.Millisecond
 )
 
 // rawKeys reads keys from a terminal set to give each key at once, without
 // echo, and without the signals of Ctrl-C and Ctrl-Z: Ctrl-C arrives as a
 // key, so the picker leaves through its own path and gives the terminal back
-// as it was. Output processing stays as it was, so a newline still starts a
-// new line.
+// as it was. A SIGHUP while it holds the terminal ends the wait the same
+// way. Output processing stays as it was, so a newline still starts a new
+// line.
 type rawKeys struct {
 	fd     int
 	old    unix.Termios
 	buf    []byte
 	closed bool
+	// settled is when bytes stop being dropped.
+	settled time.Time
+	hangup  chan os.Signal
 }
 
 // openKeys takes the terminal on f for the picker. A terminal that refuses
@@ -45,23 +54,35 @@ func openKeys(f *os.File) (cli.Keys, error) {
 	raw.Lflag &^= unix.ICANON | unix.ECHO | unix.ISIG | unix.IEXTEN
 	raw.Cc[unix.VMIN] = 1
 	raw.Cc[unix.VTIME] = 0
-	// Set at once, not after a flush: keys typed before the menu was drawn
-	// are kept.
 	if err := unix.IoctlSetTermios(fd, ioctlWriteTermios, &raw); err != nil {
 		return newLineKeys(f), nil
 	}
-	return &rawKeys{fd: fd, old: *old}, nil
+	// The input waiting on the terminal is dropped: it was typed or pasted
+	// before the menu was there, and a pasted line such as "ping -c 2 host"
+	// would otherwise pick a line and run it unseen. Done apart from the
+	// settings, as setting them with a flush first waits for the output to
+	// drain, which a terminal stopped with Ctrl-S never does.
+	if err := flushInput(fd); err != nil {
+		_ = unix.IoctlSetTermios(fd, ioctlWriteTermios, old)
+		return nil, fmt.Errorf("dropping the keys typed ahead: %w", err)
+	}
+	k := &rawKeys{fd: fd, old: *old, settled: time.Now().Add(settleTime), hangup: make(chan os.Signal, 1)}
+	signal.Notify(k.hangup, syscall.SIGHUP)
+	return k, nil
 }
 
 func (k *rawKeys) InPlace() bool { return true }
 
-// Close sets the terminal back to the settings it had.
+// Close sets the terminal back to the settings it had, and gives SIGHUP its
+// usual effect again.
 func (k *rawKeys) Close() error {
 	if k.closed {
 		return nil
 	}
 	k.closed = true
-	return unix.IoctlSetTermios(k.fd, ioctlWriteTermios, &k.old)
+	err := unix.IoctlSetTermios(k.fd, ioctlWriteTermios, &k.old)
+	signal.Stop(k.hangup)
+	return err
 }
 
 func (k *rawKeys) Next(ctx context.Context) (cli.Key, error) {
@@ -87,7 +108,11 @@ func (k *rawKeys) Next(ctx context.Context) (cli.Key, error) {
 }
 
 // errClosed is a terminal that closed: its read gives no more bytes.
-var errClosed = errors.New("the terminal closed")
+// errHangup is a SIGHUP while the picker holds the terminal.
+var (
+	errClosed = errors.New("the terminal closed")
+	errHangup = errors.New("the terminal hung up")
+)
 
 // fill reads the bytes the terminal has. It waits until some come, ctx ends
 // or the terminal closes; with wait above zero, at most that long, and then
@@ -100,6 +125,11 @@ func (k *rawKeys) fill(ctx context.Context, wait time.Duration) (bool, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		select {
+		case <-k.hangup:
+			return false, errHangup
+		default:
 		}
 		step := keyPoll
 		if !deadline.IsZero() {
@@ -130,6 +160,9 @@ func (k *rawKeys) fill(ctx context.Context, wait time.Duration) (bool, error) {
 			return false, errClosed
 		case err != nil:
 			return false, fmt.Errorf("reading a key: %w", err)
+		}
+		if time.Now().Before(k.settled) {
+			continue // the rest of a paste, not a key
 		}
 		k.buf = append(k.buf, b[:r]...)
 		return true, nil

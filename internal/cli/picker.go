@@ -69,7 +69,7 @@ var pickChoices = []pickChoice{
 	{"See which programs connected", []string{"connection", "list", "--group", "program"}, false},
 	// config set with no value prints the values and changes nothing.
 	{"See the modes zoyya can run in", []string{"config", "set", "mode"}, false},
-	{"Check the install, and how to fix it", []string{"doctor"}, false},
+	{"Check the install for problems", []string{"doctor"}, false},
 	{"Show every command", []string{"--help"}, false},
 }
 
@@ -111,7 +111,7 @@ func (r router) pick(env Env, keys Keys) int {
 		if errors.Is(err, errLeft) || errors.Is(err, context.Canceled) {
 			return out.ExitOK
 		}
-		oe := out.Errf(out.Cancelled, "run zoyya again", "reading the terminal: %s", plain(err.Error()))
+		oe := out.Errf(out.Cancelled, "run zoyya again", "using the terminal: %s", plain(err.Error()))
 		fmt.Fprintf(env.Stderr, "zoyya: %s: %s\nhint: %s\n", oe.Code, oe.Message, oe.Hint)
 		return oe.Exit
 	}
@@ -234,9 +234,14 @@ func choose(ctx context.Context, keys Keys, w io.Writer, width int) (int, error)
 	}
 }
 
-// choiceLine is the line of the current choice, cut to fit one line.
+// choiceLine is the line of the current choice, made to fit one line: the
+// admin mark goes first, as the menu above shows it in full, then the label
+// is cut.
 func choiceLine(i, limit int) string {
 	s := fmt.Sprintf("> %d  %s", i+1, pickChoices[i].title())
+	if len(s) > limit {
+		s = fmt.Sprintf("> %d  %s", i+1, pickChoices[i].label)
+	}
 	if len(s) > limit {
 		s = s[:max(limit-3, 0)] + "..."
 	}

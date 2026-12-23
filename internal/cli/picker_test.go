@@ -340,6 +340,38 @@ func TestThePickerFitsATinyTerminalInASCII(t *testing.T) {
 	}
 }
 
+// At 40 columns the line of the current choice keeps each label whole: the
+// admin mark, shown in full in the menu above, is left out there instead.
+func TestTheChoiceLineKeepsTheLabelAt40Columns(t *testing.T) {
+	for i, c := range pickChoices {
+		line := choiceLine(i, 39)
+		if len(line) > 39 || strings.HasSuffix(line, "...") || !strings.Contains(line, c.label) {
+			t.Errorf("choice %d at 40 columns: %q", i+1, line)
+		}
+	}
+	if got := choiceLine(1, 79); !strings.HasSuffix(got, "(needs admin rights)") {
+		t.Errorf("at 80 columns the mark stays: %q", got)
+	}
+}
+
+// A write that fails while the menu is drawn ends the picker; nothing runs.
+func TestAFailedWriteEndsThePicker(t *testing.T) {
+	keys := &fakeKeys{keys: []Key{keyEnter}, inPlace: true}
+	var e bytes.Buffer
+	code := Run(nil, Env{
+		Stdout: failWriter{}, Stderr: &e, StdoutIsTerminal: true,
+		Caller:   func() caller.Caller { return caller.Caller{Kind: caller.Person} },
+		OpenKeys: func() (Keys, error) { return keys, nil },
+	})
+	if code != out.ExitError || !strings.Contains(e.String(), "CANCELLED: using the terminal") || keys.closed != 1 {
+		t.Errorf("exit %d, closed %d, stderr %q", code, keys.closed, e.String())
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("the terminal is gone") }
+
 // Each choice is a command that is built and runs as typed; the menu marks
 // the one that needs admin rights from the tier table; and every command of
 // "Start here" is a choice.
@@ -347,8 +379,8 @@ func TestPickChoicesAreBuiltCommands(t *testing.T) {
 	var commands []string
 	for _, c := range pickChoices {
 		commands = append(commands, c.command())
-		if len(c.label) > 38 {
-			t.Errorf("%q: a label over 38 characters does not fit a 40-column line", c.label)
+		if len(c.label) > 34 {
+			t.Errorf("%q: a label over 34 characters does not fit the choice line of a 40-column terminal", c.label)
 		}
 		if c.args[0] == "--help" {
 			continue
