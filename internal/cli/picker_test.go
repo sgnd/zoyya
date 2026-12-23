@@ -159,7 +159,6 @@ func TestEachChoicePrintsItsCommandThenRunsIt(t *testing.T) {
 		"zoyya service install":                 "PLATFORM_UNSUPPORTED",
 		"zoyya connection list --follow":        "SERVICE_UNREACHABLE",
 		"zoyya connection list --group program": "SERVICE_UNREACHABLE",
-		"zoyya config set mode":                 "after install: silent-allow",
 		"zoyya doctor":                          "zoyyad does not answer",
 		"zoyya --help":                          "Start here:",
 	}
@@ -300,10 +299,10 @@ func (b *blockingKeys) Close() error                          { b.closed = true;
 func TestLineModeAsksAgainForALineWithoutAChoice(t *testing.T) {
 	keys := &fakeKeys{keys: []Key{keyOther, keyEnter, digit(9), keyEnter, digit(5), keyEnter}}
 	p := pickWith(t, keys, 80)
-	if strings.Count(p.stdout, "Type a number from 1 to 7.") != 2 {
+	if strings.Count(p.stdout, "Type a number from 1 to 6.") != 2 {
 		t.Errorf("want two asks again: %q", p.stdout)
 	}
-	if !strings.Contains(p.stdout, "Running: zoyya config set mode\n") || strings.Count(p.stdout, "Running:") != 1 {
+	if !strings.Contains(p.stdout, "Running: zoyya doctor\n") || strings.Count(p.stdout, "Running:") != 1 {
 		t.Errorf("stdout %q", p.stdout)
 	}
 	if strings.Contains(p.stdout, "\r") || !strings.Contains(p.stdout, pickHowLine) {
@@ -385,6 +384,9 @@ func TestPickChoicesAreBuiltCommands(t *testing.T) {
 		if c.args[0] == "--help" {
 			continue
 		}
+		if len(c.args) > 1 && c.args[0] == "config" && c.args[1] == "set" {
+			t.Errorf("%q offers a setting: the modes that hold back or ask are not built", c.command())
+		}
 		s := root.scan(c.args)
 		if s.err != nil || s.leaf == nil {
 			t.Errorf("%q does not parse: %v", c.command(), s.err)
@@ -412,9 +414,10 @@ func TestPickChoicesAreBuiltCommands(t *testing.T) {
 		}
 	}
 	for _, s := range startHere {
+		args, _ := startArgs(s)
 		found := false
 		for _, c := range commands {
-			found = found || c == s
+			found = found || c == "zoyya "+strings.Join(args, " ")
 		}
 		if !found {
 			t.Errorf("Start here names %q, which is no choice of the picker", s)
@@ -426,7 +429,8 @@ func TestPickChoicesAreBuiltCommands(t *testing.T) {
 // gets an answer, not NOT_BUILT.
 func TestStartHereCommandsAreBuilt(t *testing.T) {
 	for _, c := range startHere {
-		s := root.scan(strings.Fields(c)[1:])
+		args, _ := startArgs(c)
+		s := root.scan(args)
 		if s.leaf == nil {
 			t.Errorf("%q is no command", c)
 			continue

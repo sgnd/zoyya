@@ -120,7 +120,7 @@ func authorsText() string {
 // root's to read.
 func (s *Server) auditReader(ctx context.Context, id Identity) (string, *out.Error) {
 	if maybeAgent(id) && !s.switches(ctx)("agent-read") {
-		return "", out.Errf(out.ServiceDenied, "a person can let AI agents read it: `zoyya config set agent-read on`",
+		return "", out.Errf(out.ServiceDenied, "a person can let AI agents read it: `sudo zoyya config set agent-read on`",
 			"agent-read is off: an AI agent may not read the record of changes, and zoyyad cannot rule out that this caller is one")
 	}
 	if id.Admin {

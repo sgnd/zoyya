@@ -462,7 +462,8 @@ expect 0 zoyya config get mode -o text
 has silent-allow
 expect 0 zoyya --help -o text
 check "zoyya --help starts with Start here" [ "$(sed -n 5p <<<"$got")" = "Start here:" ]
-for c in "zoyya service install" "zoyya status" "zoyya connection list --follow" "zoyya config set mode" "zoyya doctor"; do has "  $c"; done
+for c in "sudo zoyya service install" "zoyya status" "zoyya connection list --follow" "zoyya connection list --group program" "zoyya doctor"; do has "  $c"; done
+lacks "zoyya config set mode"
 expect 0 in_pty '\r' '' zoyya # root: Enter runs the state of zoyya
 has "Running: zoyya status"
 has "mode     silent-allow"
@@ -475,13 +476,11 @@ has "Running: zoyya connection list --follow"
 expect 0 in_pty '4\r' '' zoyya
 has "Running: zoyya connection list --group program"
 expect 0 in_pty '5\r' '' zoyya
-has "after install: silent-allow"
-expect 0 in_pty '6\r' '' zoyya
 has "Running: zoyya doctor"
-expect 0 in_pty '7\r' '' zoyya
+expect 0 in_pty '6\r' '' zoyya
 has "Start here:"
 expect 0 in_pty '\x1b[A\r' '' zoyya # Up from the first choice goes round to the last
-has "<CR>> 7  Show every command"
+has "<CR>> 6  Show every command"
 has "Running: zoyya --help"
 for k in '\x1b' q '\x03' '\x04'; do
 	expect 0 in_pty "$k" '' zoyya # Escape, q, Ctrl-C, Ctrl-D leave
@@ -628,6 +627,19 @@ if pgrep -f 'zoyya connection list --follow' >/dev/null; then fail "a follower r
 
 say "A tightening change, kept across the upgrade"
 expect 0 zoyya config set retention 60d -o text
+
+say "The modes that hold back or ask are not built: refused, and the mode in force stays"
+for m in silent-deny block-all ask; do
+	expect 1 zoyya config set mode "$m" -o text
+	has "NOT_BUILT"
+	expect 1 zoyya config set mode "$m" --dry-run -o text
+	has "NOT_BUILT"
+done
+expect 0 zoyya config set mode -o text
+has "comes in v0.2.0"
+expect 0 zoyya status -o text
+has "mode     silent-allow"
+lacks "set:"
 
 say "Edge: a thousand connects in a row; zoyyad keeps up and stays healthy"
 for _ in $(seq 1000); do (exec 3<>/dev/tcp/127.0.0.1/9) 2>/dev/null; done

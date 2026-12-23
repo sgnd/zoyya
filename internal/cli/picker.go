@@ -67,8 +67,6 @@ var pickChoices = []pickChoice{
 	{"Install the service", []string{"service", "install"}, true},
 	{"Watch connections as they happen", []string{"connection", "list", "--follow"}, false},
 	{"See which programs connected", []string{"connection", "list", "--group", "program"}, false},
-	// config set with no value prints the values and changes nothing.
-	{"See the modes zoyya can run in", []string{"config", "set", "mode"}, false},
 	{"Check the install for problems", []string{"doctor"}, false},
 	{"Show every command", []string{"--help"}, false},
 }

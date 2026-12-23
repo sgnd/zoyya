@@ -114,14 +114,16 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, out.Usage("%s", strings.TrimPrefix(err.Error(), config.ErrInvalid.Error()+": ")).WithHint(configKeyHint)
 	case err != nil:
 		return Need{}, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`", "zoyyad could not plan the change")
-	case ch.Key == "mode" && ch.New.Text == string(rules.ModeBlockAll) && !ch.Same:
-		// block-all goes back after 60 seconds unless a person confirms it.
-		// The config store runs that wait for a hand edit only; a command
-		// that wrote block-all would leave the network cut with no way back.
-		// It is refused here, so a dry run says so and no person is asked
-		// first.
-		return Need{}, out.Errf(out.NotBuilt, "run `zoyya config set mode silent-deny` for a mode that holds back more",
-			"mode block-all is not built for config set yet: its 60-second rollback runs only for a hand edit")
+	case ch.Key == "mode" && config.ModeRelease(rules.Mode(ch.New.Text)) != "":
+		// The sensor of this release holds and blocks nothing: a mode that
+		// would hold back or ask is refused, also the one the file names
+		// already, so nobody is told it is in force. It is refused here, so
+		// a dry run says so and no person is asked first. ch.New.Text is a
+		// mode ParseMode accepted.
+		m := ch.New.Text
+		return Need{}, out.Errf(out.NotBuilt,
+			m+" comes in "+config.ModeRelease(rules.Mode(m))+"; until then every connection passes and is logged: see them with `zoyya connection list`",
+			"mode %s is not built yet: this release holds and blocks nothing", m)
 	}
 	need := Need{
 		Tier:    tier.TierChange,
