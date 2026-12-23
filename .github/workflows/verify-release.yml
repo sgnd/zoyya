@@ -1,0 +1,167 @@
+name: verify-release
+
+# Checks a PUBLISHED release the way a person gets it: every file downloaded
+# from the release, its sum checked against SHA256SUMS and its build
+# provenance against release.yml. A changed copy of one package must fail
+# both checks. Then the checked files are installed by the README's lines on
+# clean machines (an Ubuntu runner for the deb and the archive, a Fedora VM
+# for the rpm), run, and removed (packaging/verify-walk.sh).
+#
+# Run it by hand after a release is published: Actions, verify-release,
+# with the tag, such as v0.1.0.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The published release to check, such as v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SIGNER: sgnd/zoyya/.github/workflows/release.yml
+    steps:
+      - name: Check the tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "tag must be vX.Y.Z" >&2; exit 1; }
+          echo "version=${TAG#v}" >>"$GITHUB_OUTPUT"
+      - name: Download every file of the release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+          ls -l dist
+      - name: Check the sums
+        working-directory: dist
+        run: |
+          sha256sum -c --strict SHA256SUMS
+          # every file but SHA256SUMS has its line, and no line is extra
+          [ "$(find . -type f ! -name SHA256SUMS -printf '%f\n' | sort)" = "$(awk '{ print $2 }' SHA256SUMS | sort)" ]
+      - name: Check the build provenance of every file
+        working-directory: dist
+        run: |
+          for f in *; do
+            gh attestation verify "$f" --repo sgnd/zoyya --signer-workflow "$SIGNER"
+          done
+      - name: A changed copy of one package fails both checks
+        run: |
+          mkdir tampered
+          deb=$(cd dist && ls ./*_amd64.deb)
+          cp "dist/$deb" "tampered/$deb"
+          printf 'x' >>"tampered/$deb"
+          cp dist/SHA256SUMS tampered/
+          cd tampered
+          if sha256sum -c --strict --ignore-missing SHA256SUMS; then echo "the sum check passed a changed file" >&2; exit 1; fi
+          echo "ok: the sum check refused the changed file"
+          if gh attestation verify "$deb" --repo sgnd/zoyya --signer-workflow "$SIGNER"; then echo "the attestation passed a changed file" >&2; exit 1; fi
+          echo "ok: the attestation refused the changed file"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  walk:
+    name: walk ${{ matrix.kind }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [deb, archive]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Walk
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: sudo packaging/verify-walk.sh "$KIND" dist "$VERSION" 2>&1 | tee "walk-$KIND.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-${{ matrix.kind }}
+          path: walk-${{ matrix.kind }}.log
+
+  # The Fedora VM of ci.yml's rehearse-rpm job, with the release's rpm.
+  walk-rpm:
+    name: walk rpm
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE_URL: https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-44-1.7.x86_64.qcow2
+      IMAGE_SHA256: 28680fe5b371a5a82ebf43a31926e086a168e59949d03969c5093e7071f90b7f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Install QEMU and the cloud-init seed tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          sudo chmod 0666 /dev/kvm
+      - name: Fetch the Fedora cloud image
+        run: |
+          curl -fsSL --retry 3 -o fedora.qcow2 "$IMAGE_URL"
+          echo "$IMAGE_SHA256  fedora.qcow2" | sha256sum -c -
+      - name: Boot the VM
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -f vmkey
+          printf '#cloud-config\nusers:\n  - name: rehearsal\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    ssh_authorized_keys:\n      - %s\n' \
+            "$(cat vmkey.pub)" >user-data
+          cloud-localds seed.img user-data
+          qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 2048 -smp 2 \
+            -drive file=fedora.qcow2,if=virtio -drive file=seed.img,if=virtio,format=raw \
+            -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 \
+            -display none -serial file:vm-console.log -daemonize
+          for _ in $(seq 60); do
+            ssh -i vmkey -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+              rehearsal@127.0.0.1 true 2>/dev/null && break
+            sleep 5
+          done
+          ssh -i vmkey -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null rehearsal@127.0.0.1 \
+            'cloud-init status --wait >/dev/null; uname -r'
+      - name: Walk in the VM
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+          scp "${opts[@]}" -P 2222 dist/*.rpm packaging/verify-walk.sh rehearsal@127.0.0.1:
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 "sudo bash verify-walk.sh rpm . $VERSION" 2>&1 | tee walk-rpm.log
+      - name: The VM's console
+        if: failure()
+        run: tail -n 200 vm-console.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-rpm
+          path: walk-rpm.log
