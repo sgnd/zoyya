@@ -8,7 +8,9 @@ programs='{"data":{"accounts":"all","groups":[{"key":"/usr/local/go/bin/go","cou
 domains='{"data":{"groups":[{"key":"proxy.golang.org","count":4},{"key":"productionresultssa0.blob.core.windows.net","count":1},
 {"key":"ghp_abc.evil.example","count":1},{"key":"u:p@x.com","count":1},{"key":"deadbeefcafe1234.evil.example","count":1},
 {"key":"a1b2c3d4e5f6g7h8.evil.example","count":1},{"key":"blob.core.windows.net","count":1},
-{"key":"evilstore.blob.core.windows.net","count":1},{"key":"productionresultssa1.blob.core.windows.net","count":1},{"key":"abcdefghijklmnopqrstuvwxyz.evil.example","count":1}]}}'
+{"key":"evilstore.blob.core.windows.net","count":1},{"key":"productionresultssa1.blob.core.windows.net","count":1},
+{"key":"productionresultssa12.blob.core.windows.net","count":1},{"key":"productionresultssaevil.blob.core.windows.net","count":1},
+{"key":"productionresultssa1x.blob.core.windows.net","count":1},{"key":"abcdefghijklmnopqrstuvwxyz.evil.example","count":1}]}}'
 rows='{"data":{"connections":[{"program":"/usr/local/go/bin/go","host":"proxy.golang.org","port":443,"direction":"out","account":"secretuser","parents":["bash -c x"]},
 {"program":"/usr/bin/curl","host":"deadbeefcafe1234.evil.example","port":443,"direction":"out","account":"1001"},
 {"program":"/usr/lib/systemd/systemd-resolved","host":"127.0.0.53","port":40001,"direction":"out","account":"1001"},
@@ -29,13 +31,13 @@ fail() {
 for bad in secretuser 1001 bob ghp_ 'u:p@' deadbeef a1b2c3 abcdefghijklmnop '"accounts"' 'bash -c'; do
 	case $out in *"$bad"*) fail "output holds $bad" ;; esac
 done
-[ "$(jq -c '[.hosts[].host]' <<<"$out")" = '["blob.core.windows.net","evilstore.blob.core.windows.net","other","productionresultssa0.blob.core.windows.net","productionresultssa1.blob.core.windows.net","proxy.golang.org"]' ] || fail "hosts"
+[ "$(jq -c '[.hosts[].host]' <<<"$out")" = '["blob.core.windows.net","evilstore.blob.core.windows.net","other","productionresultssa0.blob.core.windows.net","productionresultssa1.blob.core.windows.net","productionresultssa12.blob.core.windows.net","productionresultssa1x.blob.core.windows.net","productionresultssaevil.blob.core.windows.net","proxy.golang.org"]' ] || fail "hosts"
 [ "$(jq -c '[.programs[] | [.program, .count]]' <<<"$out")" = '[["/tmp/go-build*/…/govulncheck",3],["/tmp/tmp*/…/vet",1],["/usr/local/go/bin/go",5],["other",1]]' ] || fail "programs"
 case $out in *go-build2306337655*) fail "build folder digits kept" ;; esac
 "$here/scan.sh" <(echo "$out") >/dev/null || fail "scan"
 # Only the runner's own result-storage accounts are expected, not any blob
 # account and not the bare domain.
-[ "$(jq -c '.unexpected' <<<"$out")" = '["blob.core.windows.net","evilstore.blob.core.windows.net","other"]' ] || fail "unexpected"
+[ "$(jq -c '.unexpected' <<<"$out")" = '["blob.core.windows.net","evilstore.blob.core.windows.net","other","productionresultssa1x.blob.core.windows.net","productionresultssaevil.blob.core.windows.net"]' ] || fail "unexpected"
 # DNS replies come from random local ports: one row per program, port 53.
 [ "$(jq -c '[.host_ports[] | select(.port == 53 and .host == null) | [.program, .host, .count]]' <<<"$out")" = '[["/usr/lib/systemd/systemd-resolved",null,2],["/usr/local/go/bin/go",null,1]]' ] || fail "dns rows"
 # DNS to an outside server and DNS over TLS keep their own rows.

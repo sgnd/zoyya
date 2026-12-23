@@ -26,7 +26,7 @@ for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2;
 # local ports. DNS to any other host, and other systemd-resolved traffic (853
 # for DNS over TLS), keep their own rows. Port 0 or no port becomes null.
 # In HOSTS.txt a leading "*." matches one or more subdomain labels, not the
-# bare domain; any other "*" matches letters and digits inside one label.
+# bare domain; a "#" matches one or more digits.
 jq -n \
 	--slurpfile p "$1" --slurpfile d "$2" --slurpfile r "$3" \
 	--rawfile allow "$4" '
@@ -54,6 +54,6 @@ jq -n \
 			| group_by([.program, .host, .port]) | map(.[0] + {count: length}),
 	}
 	| ($ok | map("^" + (ascii_downcase | gsub("\\."; "\\.") | sub("^\\*\\\\\\."; "([a-z0-9-]+\\.)+")
-		| gsub("\\*"; "[a-z0-9]*")) + "$")) as $re
+		| gsub("#"; "[0-9]+")) + "$")) as $re
 	| .unexpected = [.hosts[].host | select(. as $h | $re | any(. as $r | $h | test($r)) | not)]
 '
