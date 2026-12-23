@@ -32,9 +32,11 @@ sudo zoyya service install
 
 ### Rollback
 
-Install the v0.1.0 package over it with `sudo apt install ./zoyya_0.1.0_amd64.deb` or `sudo dnf downgrade ./zoyya-0.1.0-1.x86_64.rpm`; the program is the same, so settings and log stay as they are.
+v0.1.1 is the first published release. To take it off: `sudo zoyya service uninstall`, then `sudo apt remove zoyya` or `sudo dnf remove zoyya`.
 
 ## v0.1.0
+
+Tagged, not published on its own: v0.1.1 carries the same program with build provenance.
 
 **See which program on your Linux machine talks to which host**
 
