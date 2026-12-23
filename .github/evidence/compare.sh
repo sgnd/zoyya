@@ -4,6 +4,8 @@
 # name, no program name, no payload.
 #
 #   compare.sh tie SYNS.txt DNS.txt SS.txt >capture.json
+#   compare.sh measure EVIDENCE.json VERSION LICENCE TOOL_BYTES DATA_BYTES \
+#     CONNECTIONS SETUP_S BUILD_S READ_S >zoyya.json
 #   compare.sh table ZOYYA.json CAPTURE.json >table.md
 #
 # tie does the part of the usual way that a script can do. SYNS.txt is
@@ -16,7 +18,7 @@
 # untied: a person has to find its program another way, or not at all.
 set -euo pipefail
 
-usage() { echo "usage: compare.sh tie SYNS.txt DNS.txt SS.txt | table ZOYYA.json CAPTURE.json" >&2; exit 2; }
+usage() { echo "usage: compare.sh tie SYNS.txt DNS.txt SS.txt | measure EVIDENCE.json VERSION LICENCE TOOL_BYTES DATA_BYTES CONNECTIONS SETUP_S BUILD_S READ_S | table ZOYYA.json CAPTURE.json" >&2; exit 2; }
 
 tie() {
 	local f
@@ -72,6 +74,45 @@ tie() {
 	' "$1" "$2" "$3"
 }
 
+# measure writes the zoyya side of the table. Every count must be a whole
+# number and every text must be set: an empty value from the step that
+# measured it stops here with its name, not as a jq error.
+measure() {
+	local ev=$1 v=$2 l=$3 n
+	shift 3
+	[ -r "$ev" ] || { echo "compare.sh: cannot read $ev" >&2; exit 2; }
+	[ -n "$v" ] || { echo "compare.sh: version is empty" >&2; exit 2; }
+	[ -n "$l" ] || { echo "compare.sh: licence is empty" >&2; exit 2; }
+	local names=(tool_bytes data_bytes connections setup_seconds build_seconds read_seconds) i=0
+	for n in "$@"; do
+		[[ $n =~ ^[0-9]+$ ]] || { echo "compare.sh: ${names[$i]} is not a whole number: '$n'" >&2; exit 2; }
+		i=$((i + 1))
+	done
+	jq -n --slurpfile e "$ev" --arg v "$v" --arg l "$l" \
+		--argjson tb "$1" --argjson db "$2" --argjson tcp "$3" \
+		--argjson s "$4" --argjson b "$5" --argjson rd "$6" '{
+			tools: [{name: "zoyya", version: $v, licence: $l}],
+			steps: [
+				"sudo apt-get install ./zoyya_<version>_amd64.deb",
+				"sudo zoyya service install",
+				"run the build",
+				"sudo zoyya connection list --since <start> --group program",
+				"sudo zoyya connection list --since <start> --group domain"],
+			setup_seconds: $s, build_seconds: $b, read_seconds: $rd,
+			tool_bytes: $tb, data_bytes: $db,
+			connections: $tcp,
+			programs: ($e[0].programs | length), hosts: ($e[0].hosts | length),
+			agent: "no: this release keeps no AI-agent mark on a connection",
+			know: [
+				"how to install a .deb package with admin rights",
+				"the zoyya commands connection list, --since and --group"],
+			not_replaced: [
+				"deep packet inspection: zoyya keeps no payload",
+				"timing of single packets",
+				"a capture file that a protocol analyser opens"]
+		}'
+}
+
 table() {
 	local f
 	for f in "$@"; do [ -r "$f" ] || { echo "compare.sh: cannot read $f" >&2; exit 2; }; done
@@ -110,6 +151,7 @@ table() {
 cmd=$1; shift
 case $cmd in
 tie) [ $# = 3 ] || usage; tie "$@" ;;
+measure) [ $# = 9 ] || usage; measure "$@" ;;
 table) [ $# = 2 ] || usage; table "$@" ;;
 *) usage ;;
 esac

@@ -80,42 +80,24 @@ jobs:
       - name: Way 1, measure
         run: |
           zoyya version -o text
-          dpkg -s zoyya | grep -E '^(Version|Installed-Size):'
+          dpkg -s zoyya | grep -E '^Version:'
           copyright=/usr/share/doc/zoyya/copyright
           if [ -r "$copyright" ] && grep -qm1 '^License:' "$copyright"; then
             licence=$(grep -m1 '^License:' "$copyright" | cut -d' ' -f2-)
           else
             licence="AGPL-3.0, LICENSE of the repository; the package has no copyright file"
           fi
-          kib=$(dpkg-query -W -f '${Installed-Size}' zoyya)
+          # The deb has no Installed-Size field, so add up the files it put
+          # on disk instead.
+          tool=$(dpkg -L zoyya | while read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done \
+            | xargs -r stat -c %s | awk '{ t += $1 } END { if (NR) print t }')
           data=$(sudo du -sb /var/lib/zoyya | cut -f1)
           # Like for like with the capture: outgoing TCP, not to loopback.
           tcp=$(jq '[.data.connections[]? | select(.direction == "out" and .protocol == "tcp"
             and ((.ip // "") | test("^127\\.|^::1$") | not))] | length' raw/rows.json)
-          jq -n --slurpfile e evidence.json --argjson tcp "$tcp" \
-            --arg v "$(dpkg-query -W -f '${Version}' zoyya)" --arg l "$licence" \
-            --argjson kib "$kib" --argjson data "$data" \
-            --argjson s $((T1 - T0)) --argjson b $((T2 - T1)) --argjson rd $((T3 - T2)) '{
-              tools: [{name: "zoyya", version: $v, licence: $l}],
-              steps: [
-                "sudo apt-get install ./zoyya_<version>_amd64.deb",
-                "sudo zoyya service install",
-                "run the build",
-                "sudo zoyya connection list --since <start> --group program",
-                "sudo zoyya connection list --since <start> --group domain"],
-              setup_seconds: $s, build_seconds: $b, read_seconds: $rd,
-              tool_bytes: ($kib * 1024), data_bytes: $data,
-              connections: $tcp,
-              programs: ($e[0].programs | length), hosts: ($e[0].hosts | length),
-              agent: "no: this release keeps no AI-agent mark on a connection",
-              know: [
-                "how to install a .deb package with admin rights",
-                "the zoyya commands connection list, --since and --group"],
-              not_replaced: [
-                "deep packet inspection: zoyya keeps no payload",
-                "timing of single packets",
-                "a capture file that a protocol analyser opens"]
-            }' >zoyya.json
+          .github/evidence/compare.sh measure evidence.json \
+            "$(dpkg-query -W -f '${Version}' zoyya)" "$licence" \
+            "$tool" "$data" "$tcp" $((T1 - T0)) $((T2 - T1)) $((T3 - T2)) >zoyya.json
           cat zoyya.json
       - name: Secret scan of the counts
         run: .github/evidence/scan.sh zoyya.json

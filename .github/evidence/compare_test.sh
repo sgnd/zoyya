@@ -3,7 +3,8 @@
 # seen by ss, one that closed between two snapshots, one repeated SYN, one
 # address with a DNS answer and one without, an IPv6 connection tied by ss
 # and named by an AAAA answer, an incoming SYN and a SYN to loopback (both
-# not counted).
+# not counted). Then compare.sh measure on sample values, each one also
+# empty and not a number.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
@@ -36,5 +37,32 @@ want='{"connections":3,"tied_to_program":2,"programs":2,"connections_with_host_n
 
 if "$here/compare.sh" tie "$t/none" "$t/dns.txt" "$t/ss.txt" 2>/dev/null; then
 	echo "tie: a missing file must fail" >&2; exit 1
+fi
+# measure: the zoyya side, from sample values.
+echo '{"programs":["a","b"],"hosts":["h"]}' >"$t/ev.json"
+m() { "$here/compare.sh" measure "$t/ev.json" "$@"; }
+got=$(m 0.1.2 AGPL-3.0 2048 4096 7 9 121 0 | jq -c '[.tools[0].version, .tools[0].licence, .tool_bytes,
+	.data_bytes, .connections, .setup_seconds, .build_seconds, .read_seconds, .programs, .hosts]')
+want='["0.1.2","AGPL-3.0",2048,4096,7,9,121,0,2,1]'
+[ "$got" = "$want" ] || { echo "measure: got $got, want $want" >&2; exit 1; }
+
+# Each value empty or not a number must fail and name the value.
+ok=(0.1.2 AGPL-3.0 2048 4096 7 9 121 0)
+names=(version licence tool_bytes data_bytes connections setup_seconds build_seconds read_seconds)
+for i in "${!ok[@]}"; do
+	for bad in "" "4.0K"; do
+		[ "$bad" = "4.0K" ] && [ "$i" -lt 2 ] && continue
+		args=("${ok[@]}"); args[i]=$bad
+		if err=$(m "${args[@]}" 2>&1 >/dev/null); then
+			echo "measure: ${names[i]}='$bad' must fail" >&2; exit 1
+		fi
+		case $err in *"${names[i]}"*) ;; *) echo "measure: ${names[i]}='$bad' gave: $err" >&2; exit 1 ;; esac
+	done
+done
+if "$here/compare.sh" measure "$t/none" "${ok[@]}" 2>/dev/null; then
+	echo "measure: a missing evidence file must fail" >&2; exit 1
+fi
+if "$here/compare.sh" measure "$t/ev.json" "${ok[@]:0:7}" 2>/dev/null; then
+	echo "measure: a missing value must fail" >&2; exit 1
 fi
 echo "compare_test: ok"
