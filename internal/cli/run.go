@@ -36,6 +36,12 @@ type Env struct {
 	// (SIGTERM), so a command that follows new lines ends cleanly. nil: no
 	// signal is caught, and Ctrl-C ends the process the system's way.
 	Interrupt func(context.Context) (context.Context, context.CancelFunc)
+	// OpenKeys takes the terminal for the picker, which zoyya alone opens
+	// for a person. nil: there is no terminal to read keys from, and zoyya
+	// alone shows the help.
+	OpenKeys func() (Keys, error)
+	// Width is the width of the terminal in columns; nil or 0: not known.
+	Width func() int
 }
 
 // interrupt is Env.Interrupt, or a context that ends only by its cancel.
@@ -88,11 +94,16 @@ func (r router) run(args []string, env Env) int {
 	case s.leaf == nil && !s.bare:
 		return o.emit(commandOf(s), Result{}, s.err)
 	case s.leaf == nil:
-		// zoyya alone (spec 2.5): at a terminal it shows the help, where the
-		// picker will be; an agent, a pipe or -o gets the state of zoyya. An
-		// agent has a terminal too, so a detected agent gets the state.
+		// zoyya alone (spec 2.5): a person at a terminal gets the picker; an
+		// agent, a pipe or -o gets the state of zoyya. An agent has a
+		// terminal too, so a detected agent gets the state. A script or a
+		// caller zoyya could not place gets the help at a terminal: the
+		// picker runs commands, so it opens for a person only.
 		st := r.tree.kids["status"]
 		if (env.StdoutIsTerminal && s.format == "" && !env.isAgent()) || st == nil || st.leaf == nil {
+			if keys := r.openPicker(env, s.format); keys != nil {
+				return r.pick(env, keys)
+			}
 			return o.emit("", s.helpResult(), nil)
 		}
 		s.leaf = st.leaf

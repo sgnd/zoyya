@@ -239,13 +239,14 @@ var topGroups = []struct {
 	{"About zoyya", []string{"agent", "audit", "doctor"}},
 }
 
-// startHere are the five commands of the first use, in order.
+// startHere are the five commands of the first use, in order. Each is built
+// (a test pins it), and each is a choice of the picker.
 var startHere = []string{
 	"zoyya service install",
 	"zoyya status",
 	"zoyya connection list --follow",
 	"zoyya config set mode",
-	"zoyya rule create",
+	"zoyya doctor",
 }
 
 var leaves = buildLeaves()

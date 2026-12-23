@@ -123,6 +123,20 @@ func TestStatusThroughARealDaemon(t *testing.T) {
 	}
 }
 
+// A new install, with no config file written yet, runs silent-allow: it
+// blocks nothing and records everything, and the person picks another mode
+// later.
+func TestANewInstallRunsSilentAllow(t *testing.T) {
+	f := serve(t)
+	if entries, err := os.ReadDir(f.files); err == nil && len(entries) > 0 {
+		t.Fatalf("the config folder of a new install holds %d files", len(entries))
+	}
+	code, stdout, stderr := runCmd(t, f.sock, "config", "get", "mode", "-o", "text")
+	if code != 0 || stdout != "silent-allow\n" {
+		t.Fatalf("config get mode: exit %d %q %q", code, stdout, stderr)
+	}
+}
+
 func TestConfigThroughARealDaemon(t *testing.T) {
 	f := serve(t)
 	_, stdout, _ := runCmd(t, f.sock, "config", "get", "allow-dns", "-o", "text")

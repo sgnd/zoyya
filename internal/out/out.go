@@ -78,7 +78,7 @@ func DefaultHint(exit int) string {
 	case ExitNotFound:
 		return "check the name in the matching list command, then run it again"
 	case ExitUnreachable:
-		return "start the service with `zoyya service start`, then run it again"
+		return "install the service with `sudo zoyya service install`, or start it with `zoyya service start`, then run it again"
 	case ExitDenied:
 		return "read the log with `zoyya service read`, then run it again"
 	case ExitApproval:

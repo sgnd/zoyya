@@ -22,7 +22,7 @@ func TestTopLevelHelpHasStartHereAndTheGroups(t *testing.T) {
 		// Five commands, in the order of first use.
 		want := []string{
 			"zoyya service install", "zoyya status", "zoyya connection list --follow",
-			"zoyya config set mode", "zoyya rule create",
+			"zoyya config set mode", "zoyya doctor",
 		}
 		last := start
 		for _, w := range want {
