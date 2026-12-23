@@ -32,6 +32,10 @@ type Env struct {
 	// Admin reports whether the command runs with admin rights (root).
 	// nil: it does not.
 	Admin func() bool
+	// PersonAgent starts what lets zoyyad's person check ask this person for
+	// an admin's password on this terminal (polkit's terminal agent), and
+	// returns the function that stops it. nil: nothing is started.
+	PersonAgent func() (stop func())
 	// Interrupt returns a context that ends on Ctrl-C or a request to stop
 	// (SIGTERM), so a command that follows new lines ends cleanly. nil: no
 	// signal is caught, and Ctrl-C ends the process the system's way.

@@ -27,6 +27,17 @@ type StatusData struct {
 	Files []config.FileState `json:"files,omitempty"`
 	// Log is the record of changes; nil when no log is wired.
 	Log *LogData `json:"log,omitempty"`
+	// Person is the person check of this machine.
+	Person *PersonData `json:"person,omitempty"`
+}
+
+// PersonData is what `status` says of the person check: its kind, what it
+// stops and what it cannot stop on this machine.
+type PersonData struct {
+	Kind       string `json:"kind"` // "polkit", "terminal" or "none"
+	Stops      string `json:"stops"`
+	CannotStop string `json:"cannot_stop"`
+	Problem    string `json:"problem,omitempty"` // why a stronger check is not used
 }
 
 // CallerData is who the daemon takes the caller for.

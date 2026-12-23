@@ -85,7 +85,13 @@ func (c call) askIn(ctx context.Context, command string, args any, dryRun bool, 
 		req.Args = b
 	}
 	req.Approve = api.Approve{Yes: c.in.flags["yes"] == "true", AllowDangerous: c.in.flags["allow-dangerous"] == "true"}
-	req.Caller = api.Claim{Agent: c.env.isAgent()}
+	// Only a person at this terminal is shown the prompt of the person
+	// check, and only for a change gets polkit's terminal agent.
+	req.Caller = api.Claim{Agent: c.env.isAgent(), Prompt: c.env.IsPerson()}
+	if req.Caller.Prompt && !dryRun && timeout >= changeTimeout && c.env.PersonAgent != nil {
+		stop := c.env.PersonAgent()
+		defer stop()
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

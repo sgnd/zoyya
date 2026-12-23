@@ -22,6 +22,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -50,6 +51,8 @@ type harness struct {
 	srv    *Server
 	cancel context.CancelFunc
 	done   chan error
+	// show takes a prompt of the person check; nil: a prompt is an error.
+	show func(api.Prompt) error
 }
 
 // start serves cfg on a fresh socket. setup registers test handlers before
@@ -116,7 +119,7 @@ func (h *harness) call(req api.Request) (api.Response, error) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return api.Exchange(ctx, c, req)
+	return api.Exchange(ctx, c, req, h.show)
 }
 
 func (h *harness) mustCall(req api.Request) api.Response {
@@ -192,7 +195,9 @@ func TestStatusEndToEnd(t *testing.T) {
 		account = "admin"
 	}
 	want := api.StatusData{Service: "running", Version: "test", API: api.Version,
-		Caller: api.CallerData{Account: account, UID: me(), Kind: "script"}}
+		Caller: api.CallerData{Account: account, UID: me(), Kind: "script"},
+		Person: &api.PersonData{Kind: "none", Stops: "every person-tier change: none can be confirmed",
+			CannotStop: "nothing", Problem: "this zoyyad has no person check"}}
 	if !reflect.DeepEqual(sd, want) {
 		t.Fatalf("status = %+v; want %+v", sd, want)
 	}
@@ -293,16 +298,17 @@ func TestUnknownMethodIsRefused(t *testing.T) {
 }
 
 type countingCheck struct {
+	described
 	n   atomic.Int32
 	yes bool
 }
 
-func (c *countingCheck) Confirm(context.Context, Challenge) error {
+func (c *countingCheck) Confirm(context.Context, presence.Challenge) (presence.Kind, error) {
 	c.n.Add(1)
 	if c.yes {
-		return nil
+		return presence.Polkit, nil
 	}
-	return errors.New("no")
+	return presence.Polkit, presence.ErrRefused
 }
 
 func TestTierAboveReadIsRefused(t *testing.T) {
@@ -331,8 +337,9 @@ func TestTierAboveReadIsRefused(t *testing.T) {
 		{"person, user", "import", me() + 1000, false, false, &countingCheck{yes: true}, out.AdminRequired, 0},
 		{"person, admin, no check", "import", 0, false, false, nil, out.NeedsPerson, 0},
 		{"person, admin, check says no", "import", 0, false, false, &countingCheck{}, out.NeedsPerson, 1},
-		// A yes passes the tier; no handler above read exists to run.
-		{"person, admin, check says yes", "import", 0, false, false, &countingCheck{yes: true}, out.NotBuilt, 1},
+		// A yes that cannot be recorded is not given: with no log, the
+		// change is refused.
+		{"person, admin, check says yes, no log", "import", 0, false, false, &countingCheck{yes: true}, out.LogFailed, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -588,12 +595,15 @@ func TestNewRefusesANegativeLimit(t *testing.T) {
 	}
 }
 
-type deadlineCheck struct{ deadline chan time.Time }
+type deadlineCheck struct {
+	described
+	deadline chan time.Time
+}
 
-func (c deadlineCheck) Confirm(ctx context.Context, _ Challenge) error {
+func (c deadlineCheck) Confirm(ctx context.Context, _ presence.Challenge) (presence.Kind, error) {
 	dl, _ := ctx.Deadline() // zero when there is none
 	c.deadline <- dl
-	return errors.New("no")
+	return presence.Polkit, presence.ErrRefused
 }
 
 // A person has 60 seconds to answer; the check cannot hold a connection

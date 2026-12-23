@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 )
 
 // System runs the system's commands (systemctl, journalctl). Output returns
@@ -117,7 +118,7 @@ func (m Manager) Install(ctx context.Context, dryRun bool) (InstallResult, *out.
 		// The folders it writes into first: when zoyya runs from one of them
 		// (a second install from the installed copy), the fault is there.
 		var te *targetError
-		if err := checkTargets(m.Root, []string{LocalCommand, LocalDaemon, LocalUnit}); errors.As(err, &te) {
+		if err := checkTargets(m.Root, []string{LocalCommand, LocalDaemon, LocalUnit, LocalPolicy}); errors.As(err, &te) {
 			return InstallResult{}, out.Errf(out.ServiceDenied,
 				"close "+te.folder+" to writes by other accounts (`sudo chmod go-w "+shellQuote(te.folder)+"`), "+
 					"or make it root's, then run `sudo zoyya service install` again",
@@ -135,6 +136,7 @@ func (m Manager) Install(ctx context.Context, dryRun bool) (InstallResult, *out.
 				{data: cmd, to: LocalCommand, mode: 0o755},
 				{data: daemon, to: LocalDaemon, mode: 0o755},
 				{data: []byte(archiveUnit()), to: LocalUnit, mode: 0o644},
+				{data: []byte(presence.Policy()), to: LocalPolicy, mode: 0o644},
 			}
 		case errors.Is(err, fs.ErrNotExist) && m.ours():
 			// zoyya runs from where an earlier install put it: there is
@@ -206,7 +208,7 @@ func (m Manager) Install(ctx context.Context, dryRun bool) (InstallResult, *out.
 // they are there.
 func (m Manager) archiveFiles() []string {
 	var fs []string
-	for _, p := range []string{LocalUnit, LocalDaemon, LocalCommand} {
+	for _, p := range []string{LocalUnit, LocalDaemon, LocalCommand, LocalPolicy} {
 		if m.exists(p) {
 			fs = append(fs, p)
 		}

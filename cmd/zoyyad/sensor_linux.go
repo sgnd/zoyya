@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/sensor/linux"
 	"github.com/sgnd/zoyya/internal/service"
@@ -15,4 +17,11 @@ func platformSensor() (sensor.Sensor, error) {
 		return nil, err
 	}
 	return linux.New(linux.Options{Found: []sensor.Check{pins}}), nil
+}
+
+// platformCallers looks at the processes above each caller in /proc, and
+// runs the person check of Linux, polkit through busctl or a typed code on
+// the caller's terminal.
+func platformCallers() callers {
+	return callers{ancestors: caller.AncestorsOf, person: presence.NewLinux(service.Exec{})}
 }

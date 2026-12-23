@@ -43,9 +43,10 @@ func TestServiceStopNeedsAPerson(t *testing.T) {
 			if !strings.Contains(resp.Error.Hint, "sudo zoyya service stop") {
 				t.Fatalf("hint %q", resp.Error.Hint)
 			}
-			if s.n.Load() != 0 || len(f.rows()) != 0 {
-				t.Fatalf("stopped %d times, %d rows", s.n.Load(), len(f.rows()))
+			if s.n.Load() != 0 {
+				t.Fatalf("stopped %d times", s.n.Load())
 			}
+			wantRefusals(t, f.rows(), 1, "")
 		})
 	}
 }
@@ -61,7 +62,7 @@ func TestServiceStopConfirmedIsRecordedThenStops(t *testing.T) {
 	if len(yes.calls) != 1 || !strings.Contains(yes.calls[0].Text, "stop zoyyad") {
 		t.Fatalf("challenges %+v", yes.calls)
 	}
-	rows := f.rows()
+	rows := changeRows(f.rows())
 	if len(rows) != 2 || rows[0].Command != "service stop" || rows[0].Who != store.WhoPerson || rows[1].StateAfter != "stopping" {
 		t.Fatalf("rows %+v", rows)
 	}
@@ -115,7 +116,7 @@ func TestServiceUninstallConfirmedIsRecordedWithKeepData(t *testing.T) {
 		if keep != strings.Contains(text, "stay") || keep == strings.Contains(text, "delete") {
 			t.Fatalf("keep %v: the person was shown %q", keep, text)
 		}
-		rows := f.rows()
+		rows := changeRows(f.rows())
 		if len(rows) != 2 || rows[0].Command != "service uninstall" || !strings.Contains(string(rows[0].Args), "keep-data") {
 			t.Fatalf("rows %+v", rows)
 		}
@@ -127,9 +128,10 @@ func TestServiceUninstallByAnAgentIsNeedsPerson(t *testing.T) {
 	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	resp := h.mustCall(withArgs("service uninstall", true, `{"keep_data":true}`))
 	wantCode(t, resp, out.NeedsPerson)
-	if !strings.Contains(resp.Error.Hint, "sudo zoyya service uninstall --keep-data") || len(f.rows()) != 0 {
-		t.Fatalf("hint %q, %d rows", resp.Error.Hint, len(f.rows()))
+	if !strings.Contains(resp.Error.Hint, "sudo zoyya service uninstall --keep-data") {
+		t.Fatalf("hint %q", resp.Error.Hint)
 	}
+	wantRefusals(t, f.rows(), 1, store.WhoAgent)
 }
 
 func TestServiceUninstallRefusesArgumentsItDoesNotKnow(t *testing.T) {

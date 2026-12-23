@@ -24,7 +24,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runWith(args, stdout, stderr, socket{path: transport.DefaultPath()})
+	return runWith(args, stdout, stderr, socket{path: transport.DefaultPath(), show: showPrompt(os.Stderr)})
 }
 
 // runWith runs the command line against the zoyyad that sock reaches.
@@ -38,6 +38,7 @@ func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 		Daemon:           sock.do,
 		Service:          serviceManager(),
 		Admin:            func() bool { return os.Geteuid() == 0 },
+		PersonAgent:      personAgent,
 		Interrupt: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		},

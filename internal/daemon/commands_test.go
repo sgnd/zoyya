@@ -23,6 +23,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
@@ -339,9 +340,8 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 			t.Errorf("%s %s: a refused change wrote a file", c.key, c.value)
 		}
 	}
-	if n := len(f.rows()); n != 0 {
-		t.Fatalf("%d audit rows for refused changes; no change was made", n)
-	}
+	// Each refusal is written, as a refusal by an agent; no change is.
+	wantRefusals(t, f.rows(), 6, store.WhoAgent)
 }
 
 // The hint is pasted into a terminal: a value is quoted so that it cannot
@@ -515,17 +515,25 @@ func TestConfigSetOfTheValueInForceWritesAndRecordsNothing(t *testing.T) {
 	}
 }
 
-type fakePerson struct {
-	yes   bool
-	calls []Challenge
+// described is the Describe of the fakes of the person check.
+type described struct{}
+
+func (described) Describe(context.Context) presence.Info {
+	return presence.Info{Kind: presence.Polkit, Stops: "fake", CannotStop: "fake"}
 }
 
-func (p *fakePerson) Confirm(_ context.Context, c Challenge) error {
+type fakePerson struct {
+	described
+	yes   bool
+	calls []presence.Challenge
+}
+
+func (p *fakePerson) Confirm(_ context.Context, c presence.Challenge) (presence.Kind, error) {
 	p.calls = append(p.calls, c)
 	if p.yes {
-		return nil
+		return presence.Polkit, nil
 	}
-	return errors.New("no")
+	return presence.Polkit, presence.ErrRefused
 }
 
 // With no person check a person's loosening waits too: the seam is typed and
@@ -538,9 +546,10 @@ func TestConfigSetLooseningByAPersonWithoutACheckIsNeedsPerson(t *testing.T) {
 	if !strings.Contains(resp.Error.Hint, "zoyya config set allow-platform on") {
 		t.Fatalf("hint %q", resp.Error.Hint)
 	}
-	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
-		t.Fatal("a refused change left a trace")
+	if f.read(config.SettingsFile) != "" {
+		t.Fatal("a refused change was written")
 	}
+	wantRefusals(t, f.rows(), 1, store.WhoAgent)
 }
 
 func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
@@ -561,7 +570,11 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 	if !d.Changed || f2.read(config.SettingsFile) != "allow-platform = \"on\"\n" {
 		t.Fatalf("answer %+v, config.toml %q", d, f2.read(config.SettingsFile))
 	}
-	if rows := f2.rows(); len(rows) != 2 || rows[0].Who != store.WhoPerson {
+	rows := f2.rows()
+	if len(rows) != 3 || !isPersonRow(rows[0]) || rows[0].Outcome != store.OutcomeOK || rows[0].Who != store.WhoPerson {
+		t.Fatalf("rows %+v; want the yes of the person check first", rows)
+	}
+	if ch := changeRows(rows); len(ch) != 2 || ch[0].Who != store.WhoPerson {
 		t.Fatalf("rows %+v", rows)
 	}
 	// An agent never reaches the person check.
@@ -594,17 +607,18 @@ func TestConfigSetBlockAllIsNotBuiltEvenForAPerson(t *testing.T) {
 
 // slowPerson answers the person check only when it is told to.
 type slowPerson struct {
+	described
 	asked   chan struct{}
 	release chan struct{}
 }
 
-func (p *slowPerson) Confirm(ctx context.Context, _ Challenge) error {
+func (p *slowPerson) Confirm(ctx context.Context, _ presence.Challenge) (presence.Kind, error) {
 	close(p.asked)
 	select {
 	case <-p.release:
-		return nil
+		return presence.Polkit, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return presence.None, presence.ErrNoAnswer
 	}
 }
 
@@ -816,7 +830,14 @@ func (p *managedPolicy) set(m config.Managed) {
 // hookPerson says yes, after it ran its hook.
 type hookPerson func()
 
-func (h hookPerson) Confirm(context.Context, Challenge) error { h(); return nil }
+func (h hookPerson) Confirm(context.Context, presence.Challenge) (presence.Kind, error) {
+	h()
+	return presence.Polkit, nil
+}
+
+func (hookPerson) Describe(context.Context) presence.Info {
+	return described{}.Describe(context.Background())
+}
 
 // The person said yes to a change against one managed policy. When the
 // policy moved before the write, the yes was for another state: the change
@@ -834,7 +855,7 @@ func TestConfigSetIsRefusedWhenTheManagedPolicyMovedAfterTheYes(t *testing.T) {
 	})
 	h := start(t, f.config(func(c *Config) { c.Person = person }), nil)
 	wantCode(t, h.mustCall(setReq("allow-platform", "on", false)), out.RuleChanged)
-	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
+	if f.read(config.SettingsFile) != "" || len(changeRows(f.rows())) != 0 {
 		t.Fatal("a change confirmed against another managed policy left a trace")
 	}
 }

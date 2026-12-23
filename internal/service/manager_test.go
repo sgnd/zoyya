@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 )
 
 // fakeSystem stands in for systemctl and journalctl: it records each
@@ -148,7 +149,7 @@ func TestInstallFromAnArchiveCopiesTheFilesAndWritesTheUnit(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	if res.Layout != Archive || !slices.Equal(res.Wrote, []string{LocalCommand, LocalDaemon, LocalUnit}) || !res.Running {
+	if res.Layout != Archive || !slices.Equal(res.Wrote, []string{LocalCommand, LocalDaemon, LocalUnit, LocalPolicy}) || !res.Running {
 		t.Fatalf("result %+v", res)
 	}
 	for p, want := range map[string]struct {
@@ -158,6 +159,7 @@ func TestInstallFromAnArchiveCopiesTheFilesAndWritesTheUnit(t *testing.T) {
 		LocalCommand: {"the command line", 0o755},
 		LocalDaemon:  {"daemon v1", 0o755},
 		LocalUnit:    {archiveUnit(), 0o644},
+		LocalPolicy:  {presence.Policy(), 0o644},
 	} {
 		b, err := os.ReadFile(filepath.Join(root, p))
 		if err != nil || string(b) != want.content {
@@ -254,7 +256,7 @@ func TestInstallFromThePackageRemovesAnEarlierArchiveInstall(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	if res.Layout != Packaged || !slices.Equal(res.Removed, []string{LocalUnit, LocalDaemon, LocalCommand}) || !res.Restarted {
+	if res.Layout != Packaged || !slices.Equal(res.Removed, []string{LocalUnit, LocalDaemon, LocalCommand, LocalPolicy}) || !res.Restarted {
 		t.Fatalf("result %+v", res)
 	}
 	for _, p := range res.Removed {
@@ -286,13 +288,13 @@ func TestInstallDryRunChangesNothing(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	if !res.DryRun || len(res.Wrote) != 3 || res.Running {
+	if !res.DryRun || len(res.Wrote) != 4 || res.Running {
 		t.Fatalf("result %+v", res)
 	}
 	if got := sys.changes(); len(got) != 0 {
 		t.Fatalf("a dry run ran %q", got)
 	}
-	for _, p := range []string{LocalCommand, LocalDaemon, LocalUnit} {
+	for _, p := range []string{LocalCommand, LocalDaemon, LocalUnit, LocalPolicy} {
 		if there(root, p) {
 			t.Errorf("a dry run wrote %s", p)
 		}
@@ -350,7 +352,7 @@ func TestUninstallAnArchiveInstallWithItsData(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	for _, p := range append([]string{LocalUnit, LocalDaemon, LocalCommand, filepath.Dir(LocalDaemon)}, DataFolders...) {
+	for _, p := range append([]string{LocalUnit, LocalDaemon, LocalCommand, LocalPolicy, filepath.Dir(LocalDaemon)}, DataFolders...) {
 		if there(root, p) {
 			t.Errorf("%s is still there", p)
 		}

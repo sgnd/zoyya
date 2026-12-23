@@ -35,7 +35,7 @@ func TestZoyyadWritesARowForEachConnectTheSensorSees(t *testing.T) {
 		Found: []sensor.Check{{Name: "programs", Status: sensor.OK, Message: "attached"}},
 	}
 	serveOnceWith(t, filepath.Join(dir, "run", "zoyyad.sock"), opts, fake, func(ctx context.Context, c net.Conn) {
-		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "doctor"})
+		resp, err := api.Exchange(ctx, c, api.Request{API: api.Version, ID: api.NewID(), Command: "doctor"}, nil)
 		if err != nil || !resp.OK {
 			t.Fatalf("doctor: %+v %v", resp, err)
 		}

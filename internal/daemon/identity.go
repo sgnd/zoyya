@@ -2,13 +2,13 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -50,25 +50,8 @@ func (s *Server) identify(p transport.Peer, claim api.Claim) Identity {
 	return id
 }
 
-// PersonCheck asks the operating system for a person's yes to one exact
-// change. It returns nil only on that yes; anything else, an error from the
-// check included, is a no.
-type PersonCheck interface {
-	Confirm(ctx context.Context, c Challenge) error
-}
-
 // personTimeout is how long a person has to answer the person check.
 const personTimeout = 60 * time.Second
-
-// Challenge is the change a person is asked to confirm.
-type Challenge struct {
-	ID      string
-	Command string
-	Args    json.RawMessage
-	// Text is the change in the daemon's words, never the client's: what the
-	// person check shows the person.
-	Text string
-}
 
 // mayAskPerson reports whether the person check may be offered for a call
 // from c: only when no agent was found and the look finished. An agent, and
@@ -82,8 +65,9 @@ func mayAskPerson(c caller.Caller) bool {
 // said, nil for any other command. A tier above read runs only for a change
 // command: a person-tier call needs the person check, a change-tier call
 // needs admin rights, and the other tiers need the checks of their confirm
-// cases, which come later.
-func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Identity, req api.Request, need *Need) *out.Error {
+// cases, which come later. ex is the connection the call came on: when it
+// was accepted, and how to show the person a prompt.
+func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Identity, req api.Request, need *Need, ex exchange) *out.Error {
 	run := "`zoyya " + req.Command + "` with the same arguments"
 	var text string
 	if need != nil {
@@ -96,24 +80,15 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 	case t == tier.TierRead:
 		return nil
 	case t == tier.TierPerson && !mayAskPerson(id.Caller):
-		return out.Errf(out.NeedsPerson,
+		oe := out.Errf(out.NeedsPerson,
 			"stop and ask the person to run "+run+" in their own terminal; no flag lifts this stop",
 			"%s is for a person only, and zoyyad could not rule out an AI agent as the caller", req.Command)
+		return s.personRefused(ctx, id, req, presence.None, "an AI agent may be the caller", oe)
 	case tier.AdminOf(k) && !id.Admin:
 		return out.Errf(out.AdminRequired, "run it again with sudo",
 			"%s changes the firewall and needs admin rights", req.Command)
 	case t == tier.TierPerson:
-		if s.cfg.Person == nil {
-			return out.Errf(out.NeedsPerson, "there is no person check on this system yet, so "+run+" cannot be confirmed here; no flag lifts this stop",
-				"%s is for a person only, and this zoyyad has no person check yet", req.Command)
-		}
-		pctx, cancel := context.WithTimeout(ctx, personTimeout)
-		defer cancel()
-		if err := s.cfg.Person.Confirm(pctx, Challenge{ID: req.ID, Command: req.Command, Args: req.Args, Text: text}); err != nil {
-			return out.Errf(out.NeedsPerson, "run "+run+" again and confirm it; no flag lifts this stop",
-				"%s is for a person only, and no person confirmed it", req.Command)
-		}
-		return nil
+		return s.confirmPerson(ctx, id, req, text, run, ex)
 	case t == tier.TierChange && need != nil:
 		return nil
 	}

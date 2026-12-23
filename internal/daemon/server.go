@@ -12,10 +12,13 @@
 // names, and for a person-tier call the state the person confirms against.
 // The daemon judges the call again and applies it in one critical section,
 // writes the audit row before the change, and refuses a change it cannot
-// record. A call that loosens needs the person check: an agent or an unknown
-// caller never gets it, and with no check wired (nothing provides one yet)
-// every such call answers NEEDS_PERSON with the command a person runs. Every
-// other tier above read is refused until it is checked.
+// record. A call that loosens needs the person check (internal/presence):
+// an agent or an unknown caller never gets it, and with no check wired every
+// such call answers NEEDS_PERSON with the command a person runs. A yes is
+// bound to the request's id and the digest of its command and canonical
+// arguments, is good for 60 seconds and is taken once; every answer of the
+// person tier, yes or no, is written to the audit. Every other tier above
+// read is refused until it is checked.
 //
 // The reads of connections (connection.go) give a caller the rows of its
 // own account unless it runs as root, and a caller that may be an AI agent
@@ -39,6 +42,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
@@ -54,7 +58,7 @@ type Config struct {
 	Ancestors func(pid int32) (agent string, done bool)
 	// Person is the person check of the person tier. nil: there is none, and
 	// every person-tier request gets NEEDS_PERSON.
-	Person PersonCheck
+	Person presence.Checker
 	// PeerOf reads the caller's identity from the kernel. nil means
 	// transport.PeerOf. A connection whose identity cannot be read is closed.
 	PeerOf func(net.Conn) (transport.Peer, error)
@@ -153,6 +157,11 @@ type Server struct {
 	// started names this run of zoyyad: the state a person confirms
 	// `service stop` and `service uninstall` against.
 	started string
+
+	// approvals holds the yeses of the person check until their call
+	// takes them; clock is their clock, nil: time.Now (a test moves it).
+	approvals approvals
+	clock     func() time.Time
 
 	mu       sync.Mutex
 	handlers map[tier.Key]Handler
@@ -324,13 +333,26 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn, peer transport.Pe
 		s.reply(conn, api.Request{}, "", nil, oe, start)
 		return
 	}
-	command, data, oe := s.dispatch(ctx, peer, req)
+	ex := exchange{accepted: start}
+	if req.Caller.Prompt {
+		ex.prompt = func(p presence.Prompt) error { return s.prompt(conn, req, p) }
+	}
+	command, data, oe := s.dispatch(ctx, peer, req, ex)
 	s.reply(conn, req, command, data, oe, start)
+}
+
+// prompt writes a prompt line for the typed answer of the person check: the
+// change in the daemon's words and the code to type. The answer is read
+// from the caller's terminal, never from this connection.
+func (s *Server) prompt(conn net.Conn, req api.Request, p presence.Prompt) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(s.lim.WriteTimeout))
+	return api.WriteResponse(conn, api.Response{ID: req.ID, Prompt: &api.Prompt{Text: p.Text, Code: p.Code},
+		Envelope: out.Envelope{Command: req.Command, Meta: out.Meta{Version: s.cfg.Version}}})
 }
 
 // dispatch checks a request and runs its handler. command is the command the
 // answer names: empty when the request names no command of zoyyad.
-func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Request) (command string, data any, oe *out.Error) {
+func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Request, ex exchange) (command string, data any, oe *out.Error) {
 	if !s.allow(peer.UID, time.Now()) {
 		return "", nil, out.Errf(out.ServiceDenied, "wait a few seconds, then run it again",
 			"too many requests from this account")
@@ -361,10 +383,16 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 		}
 	}
 	// The writer's lock is not held here: a person may take up to a minute.
-	if oe := s.authorise(ctx, k, t, id, req, need); oe != nil {
+	if oe := s.authorise(ctx, k, t, id, req, need, ex); oe != nil {
 		return req.Command, nil, oe
 	}
-	// authorise passes a person-tier call only on a person's yes.
+	// authorise passes a person-tier call only on a person's yes, which it
+	// keeps for this request: the call takes it, bound to the same command
+	// and arguments, within its 60 seconds.
+	if t == tier.TierPerson && !s.approvals.take(req.ID, requestDigest(req), s.now()) {
+		return req.Command, nil, out.Errf(out.NeedsPerson, "run it again and confirm it; no flag lifts this stop",
+			"the person's yes for %s is not there, is for another change, or is older than 60 seconds; nothing was changed", req.Command)
+	}
 	call.Confirmed = t == tier.TierPerson
 	if isChange {
 		// One writer at a time, from the second judgement of the call to its

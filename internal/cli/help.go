@@ -144,7 +144,7 @@ var tierSentence = map[tier.Tier]string{
 	tier.TierProtected: "It changes a protected target. It needs a person's yes.",
 	tier.TierDangerous: "It cannot be undone. It needs a person's yes.",
 	tier.TierSafety:    "It turns off a check of zoyya. It needs a person's yes.",
-	tier.TierPerson:    "Only a person runs it. No flag opens it for an agent.",
+	tier.TierPerson:    "Only a person runs it. No flag opens it for an agent. zoyyad asks the person to confirm it each time: an admin's password in polkit's prompt, or a code typed on the terminal.",
 }
 
 // safetyLine is the Safety line of help, generated from the tier table: the
@@ -156,7 +156,7 @@ func safetyLine(k tier.Key) string {
 	for _, c := range tier.ConfirmsOf(k) {
 		b.WriteString("\n  When " + c.When + ": ")
 		if c.Flag == "" {
-			b.WriteString("only a person runs it.")
+			b.WriteString("only a person runs it, confirmed by the person check.")
 		} else {
 			b.WriteString("needs `" + c.Flag + "` after a person's yes.")
 		}

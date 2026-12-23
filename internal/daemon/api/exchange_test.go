@@ -46,7 +46,7 @@ func TestExchangeReadsTheAnswerWhenTheServerClosedFirst(t *testing.T) {
 	<-closed
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := Exchange(ctx, c, Request{API: Version, ID: NewID(), Command: "status"})
+	resp, err := Exchange(ctx, c, Request{API: Version, ID: NewID(), Command: "status"}, nil)
 	if err != nil {
 		t.Fatalf("Exchange: %v; want the server's answer", err)
 	}

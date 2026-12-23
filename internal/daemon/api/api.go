@@ -62,18 +62,36 @@ type Approve struct {
 }
 
 // Claim is what a caller may say about itself. Agent true makes the daemon
-// treat it as an agent; false changes nothing. There is no field for "I am a
-// person" or "I am an admin".
+// treat it as an agent; false changes nothing. Prompt true says the caller
+// can show a person the prompt of the typed answer (Response.Prompt); it
+// proves nothing, since the answer is read from the caller's terminal, not
+// from the socket. There is no field for "I am a person" or "I am an admin".
 type Claim struct {
-	Agent bool `json:"agent"`
+	Agent  bool `json:"agent"`
+	Prompt bool `json:"prompt,omitempty"`
 }
 
 // Response is the answer to one request: the envelope every zoyya command
 // prints, plus the request's id (empty when the request could not be read).
+//
+// A line with Prompt set is not the answer: the daemon asks the caller to
+// show it to the person at its terminal, and the answer follows on a later
+// line. Only a request whose caller said Prompt gets one.
 type Response struct {
-	ID string `json:"id"`
+	ID     string  `json:"id"`
+	Prompt *Prompt `json:"prompt,omitempty"`
 	out.Envelope
 }
+
+// Prompt is the typed answer of the person check: the change in the
+// daemon's words, and the code the person types on the terminal.
+type Prompt struct {
+	Text string `json:"text"`
+	Code string `json:"code"`
+}
+
+// MaxPrompts bounds the prompt lines one exchange takes.
+const MaxPrompts = 1
 
 // NewID returns a fresh request id: 128 bits from the system's secure
 // random source, in lower-case hex.
@@ -145,7 +163,7 @@ type fields map[string]fields
 var requestFields = fields{
 	"api": nil, "id": nil, "command": nil, "args": nil, "dry_run": nil,
 	"approve": {"yes": nil, "allow_dangerous": nil},
-	"caller":  {"agent": nil},
+	"caller":  {"agent": nil, "prompt": nil},
 }
 
 // checkKeys refuses what encoding/json lets through: a field name in another
@@ -208,8 +226,9 @@ func WriteResponse(w io.Writer, resp Response) error {
 }
 
 // Exchange sends req on conn and reads the answer. ctx bounds the whole
-// exchange. An answer for another id is an error.
-func Exchange(ctx context.Context, conn net.Conn, req Request) (Response, error) {
+// exchange. An answer for another id is an error. A prompt line before the
+// answer goes to show; with show nil, or past MaxPrompts, it is an error.
+func Exchange(ctx context.Context, conn net.Conn, req Request, show func(Prompt) error) (Response, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return Response{}, fmt.Errorf("encoding the request: %w", err)
@@ -229,25 +248,37 @@ func Exchange(ctx context.Context, conn net.Conn, req Request) (Response, error)
 	// connection over its limits). The write then fails, but the answer is
 	// there to read, so a failed write is reported only when no answer is.
 	_, werr := conn.Write(append(b, '\n'))
-	line, err := readLine(conn, MaxResponseBytes)
-	if err == nil && len(line) == 0 && werr != nil {
-		err = io.ErrUnexpectedEOF
-	}
-	if err != nil {
-		if werr != nil {
-			return Response{}, fmt.Errorf("sending the request: %w", werr)
+	// The prompt lines and the answer, each at most MaxResponseBytes.
+	br := bufio.NewReader(io.LimitReader(conn, int64(MaxPrompts+1)*int64(MaxResponseBytes+1)))
+	for prompts := 0; ; prompts++ {
+		line, err := readLineFrom(br, MaxResponseBytes)
+		if err == nil && len(line) == 0 && werr != nil {
+			err = io.ErrUnexpectedEOF
 		}
-		return Response{}, fmt.Errorf("reading the answer: %w", err)
+		if err != nil {
+			if werr != nil {
+				return Response{}, fmt.Errorf("sending the request: %w", werr)
+			}
+			return Response{}, fmt.Errorf("reading the answer: %w", err)
+		}
+		var resp Response
+		if err := json.Unmarshal(line, &resp); err != nil {
+			return Response{}, fmt.Errorf("reading the answer: %w", err)
+		}
+		// A request the daemon could not read is answered with no id.
+		if resp.ID != req.ID && (resp.ID != "" || resp.OK) {
+			return Response{}, errors.New("the answer is for another request")
+		}
+		if resp.Prompt == nil {
+			return resp, nil
+		}
+		if show == nil || prompts >= MaxPrompts || resp.ID != req.ID {
+			return Response{}, errors.New("zoyyad sent a prompt this caller does not show")
+		}
+		if err := show(*resp.Prompt); err != nil {
+			return Response{}, fmt.Errorf("showing the prompt: %w", err)
+		}
 	}
-	var resp Response
-	if err := json.Unmarshal(line, &resp); err != nil {
-		return Response{}, fmt.Errorf("reading the answer: %w", err)
-	}
-	// A request the daemon could not read is answered with no id.
-	if resp.ID != req.ID && (resp.ID != "" || resp.OK) {
-		return Response{}, errors.New("the answer is for another request")
-	}
-	return resp, nil
 }
 
 var errTooLarge = errors.New("line too large")
@@ -256,13 +287,21 @@ var errTooLarge = errors.New("line too large")
 // before the newline are read; a line without a newline at the end of the
 // input counts as a line.
 func readLine(r io.Reader, max int) ([]byte, error) {
-	br := bufio.NewReader(io.LimitReader(r, int64(max)+1))
+	return readLineFrom(bufio.NewReader(io.LimitReader(r, int64(max)+1)), max)
+}
+
+// readLineFrom is readLine on a reader that may hold more lines after this
+// one: what follows the newline stays in br.
+func readLineFrom(br *bufio.Reader, max int) ([]byte, error) {
 	var b []byte
 	for {
 		chunk, err := br.ReadSlice('\n')
 		b = append(b, chunk...)
 		switch {
 		case err == nil:
+			if len(b)-1 > max {
+				return nil, errTooLarge
+			}
 			return b[:len(b)-1], nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			if len(b) > max {
