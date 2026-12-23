@@ -19,6 +19,9 @@ type StatusData struct {
 	Caller  CallerData `json:"caller"`
 	// Mode is the mode in force; empty when no config store is loaded.
 	Mode string `json:"mode,omitempty"`
+	// ModeSet is the mode the config files name when it is not the one in
+	// force: a mode not built yet, which the sensor does not apply.
+	ModeSet string `json:"mode_set,omitempty"`
 	// FailAction is what the sensor does when zoyyad does not answer in this
 	// mode: "open" lets unknown connections pass, "closed" blocks them.
 	FailAction string `json:"fail_action,omitempty"`

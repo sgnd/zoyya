@@ -53,7 +53,7 @@ func unreachableChecks(cause error) []api.Check {
 	return []api.Check{
 		{Name: "socket folder", Status: api.CheckOK, Message: "no fault was found in the socket folder"},
 		{Name: "daemon", Status: api.CheckFail, Message: "zoyyad does not answer: " + plain(cause.Error()),
-			Fix: "install the service with `sudo zoyya service install`, or start it with `zoyya service start`, then run `zoyya doctor` again"},
+			Fix: "install the service with `sudo zoyya service install`, or start it with `sudo zoyya service start`, then run `zoyya doctor` again"},
 	}
 }
 

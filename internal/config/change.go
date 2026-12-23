@@ -34,6 +34,28 @@ func ModeLoosens(old, next rules.Mode) bool {
 	return next == rules.ModeBlockAll || modeStrictness(next) < modeStrictness(old)
 }
 
+// modeReleases are the releases that first carry the modes that hold back
+// or ask. The sensor of this release holds and blocks nothing, so until
+// then silent-allow decides every connection, whatever mode the files name.
+var modeReleases = map[rules.Mode]string{
+	rules.ModeSilentDeny: "v0.2.0",
+	rules.ModeBlockAll:   "v0.2.0",
+	rules.ModeAsk:        "v0.3.0",
+}
+
+// ModeRelease returns the release that first carries mode m, or "" for a
+// mode that is built.
+func ModeRelease(m rules.Mode) string { return modeReleases[m] }
+
+// ModeInForce is the mode that decides connections when the files name m:
+// m itself when it is built, else silent-allow. The empty mode stays empty.
+func ModeInForce(m rules.Mode) rules.Mode {
+	if ModeRelease(m) != "" {
+		return rules.ModeSilentAllow
+	}
+	return m
+}
+
 // FailAction says what the sensor does with a connection when zoyyad does
 // not answer, as the design states it for each mode: "closed" for
 // silent-deny and block-all, "open" for silent-allow and ask.
@@ -138,7 +160,7 @@ func inForce(snap *Snapshot, name string) (string, error) {
 	case len(fs.Held) > 0:
 		hint := "apply them with `" + fs.Import + "`, or edit the file back, then set it again"
 		return "", out.Errf(out.RuleChanged, hint,
-			"%s holds %d hand-edited part(s) that wait for `zoyya import`; a change now would erase them", name, len(fs.Held))
+			"%s holds %d hand-edited part(s) that wait for `sudo zoyya import`; a change now would erase them", name, len(fs.Held))
 	case fs.From == FromFile:
 	case fs.From == FromDefault && fs.Hash == "":
 		return BaseAbsent, nil

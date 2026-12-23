@@ -35,7 +35,7 @@ const (
 	changeTimeout = 75 * time.Second
 )
 
-const unreachableHint = "install the service with `sudo zoyya service install`, or start it with `zoyya service start`, then run it again; `zoyya doctor` says what is wrong"
+const unreachableHint = "install the service with `sudo zoyya service install`, or start it with `sudo zoyya service start`, then run it again; `zoyya doctor` says what is wrong"
 
 // unreachable is the error for a daemon that did not answer. Its message
 // gives the cause the system reported.

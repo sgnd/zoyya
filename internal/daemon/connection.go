@@ -36,7 +36,7 @@ func (s *Server) connectionReader(ctx context.Context, id Identity) (string, *ou
 	on := s.switches(ctx)
 	switch {
 	case maybeAgent(id) && !on("agent-read"):
-		return "", out.Errf(out.ServiceDenied, "a person can let AI agents read it: `zoyya config set agent-read on`",
+		return "", out.Errf(out.ServiceDenied, "a person can let AI agents read it: `sudo zoyya config set agent-read on`",
 			"agent-read is off: an AI agent may not read the connections, and zoyyad cannot rule out that this caller is one")
 	case id.Admin:
 		return "", nil

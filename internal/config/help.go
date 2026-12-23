@@ -1,6 +1,10 @@
 package config
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sgnd/zoyya/internal/rules"
+)
 
 // Choice is one value a setting takes, with a plain line that says what it
 // does.
@@ -21,6 +25,12 @@ type KeyHelp struct {
 	Choices    []Choice `json:"choices"`
 }
 
+// modeLater is the choice of a mode that is not built yet: what it will do,
+// and the release that brings it.
+func modeLater(m rules.Mode, meaning string) Choice {
+	return Choice{string(m), meaning + " (comes in " + ModeRelease(m) + "; until then every connection passes)"}
+}
+
 func onOff(on, off string) []Choice {
 	return []Choice{{"on", on}, {"off", off}}
 }
@@ -31,9 +41,9 @@ var help = []KeyHelp{
 	{Key: "mode", About: "What zoyya does with a connection that no rule decides", Default: "silent-allow", Enumerated: true,
 		Choices: []Choice{
 			{"silent-allow", "let it pass and log it"},
-			{"silent-deny", "block it and log it"},
-			{"ask", "hold it and ask you"},
-			{"block-all", "block everything except the allow lists; goes back after 60 seconds unless you confirm"},
+			modeLater(rules.ModeSilentDeny, "block it and log it"),
+			modeLater(rules.ModeAsk, "hold it and ask you"),
+			modeLater(rules.ModeBlockAll, "block everything except the allow lists; goes back after 60 seconds unless you confirm"),
 		}},
 	{Key: "profile", About: "The rule set that is active", Default: "default",
 		Choices: []Choice{{"NAME", "the name of a profile: letters, digits, hyphens, underscores and dots"}}},
