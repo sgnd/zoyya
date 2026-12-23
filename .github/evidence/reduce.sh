@@ -19,6 +19,12 @@ for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2;
 # else (spaces, "user:pass@", query text) becomes "other". So does a host
 # with a label that looks like a key: longer than 24 characters, 12 or more
 # hex digits, or 16 or more characters that mix letters and 4 or more digits.
+#
+# In host_ports a DNS row (port 53, or the program systemd-resolved, whose
+# replies come from random local ports) becomes one row per program with
+# host null and port 53. Port 0 or no port becomes "port": null.
+# In HOSTS.txt a line "*.example.com" matches every subdomain of example.com,
+# not example.com itself.
 jq -n \
 	--slurpfile p "$1" --slurpfile d "$2" --slurpfile r "$3" \
 	--rawfile allow "$4" '
@@ -38,8 +44,11 @@ jq -n \
 			| group_by(.program) | map({program: .[0].program, count: (map(.count) | add)}),
 		hosts: [$d[0].data.groups[]? | {host: (.key | host), count}]
 			| group_by(.host) | map({host: .[0].host, count: (map(.count) | add)}),
-		host_ports: [$rows[] | {program: (.program | path), host: (.host | host), port: (.port | tonumber? // 0)}]
+		host_ports: [$rows[] | {program: (.program | path), host: (.host | host), port: (.port | tonumber? // null)}
+			| if .port == 0 then .port = null end
+			| if .port == 53 or (.program | endswith("/systemd-resolved")) then .host = null | .port = 53 end]
 			| group_by([.program, .host, .port]) | map(.[0] + {count: length}),
 	}
-	| .unexpected = ([.hosts[].host] - $ok)
+	| .unexpected = [.hosts[].host | select(. as $h | $ok | any(. as $p
+		| if $p | startswith("*.") then $h | endswith($p[1:]) else $p == $h end) | not)]
 '
