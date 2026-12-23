@@ -17,7 +17,7 @@ func TestLostCheck(t *testing.T) {
 		status sensor.Status
 		msg    string
 	}{
-		{"none", 0, nil, sensor.OK, "no connect was lost since zoyyad started"},
+		{"none", 0, nil, sensor.OK, "no connect was lost at the kernel ring since zoyyad started; the log rows line says what the log kept"},
 		{"one", 1, nil, sensor.Fail, "1 connect(s) since zoyyad started are not in the log: the ring was full"},
 		{"many", 12345, nil, sensor.Fail, "12345 connect(s) since zoyyad started are not in the log: the ring was full"},
 		{"unreadable", 0, errors.New("bad file descriptor"), sensor.Fail,
@@ -57,7 +57,7 @@ func TestLostProcCheck(t *testing.T) {
 // A count that cannot be read is a fault.
 func TestSendSkippedCheck(t *testing.T) {
 	if c := sendSkippedCheck(0, nil); c.Name != "skipped send records" || c.Status != sensor.OK || c.Fix != "" ||
-		c.Message != "no UDP send was left out of the log since zoyyad started" {
+		c.Message != "no UDP send was left off the kernel ring since zoyyad started" {
 		t.Fatalf("%+v", c)
 	}
 	c := sendSkippedCheck(7, nil)

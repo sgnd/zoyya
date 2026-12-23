@@ -26,8 +26,9 @@ type connRow struct {
 	port                                                                               int
 }
 
-// connRows reads the connection rows in the order they were written. The
-// log must be closed first, so its queue is on disk.
+// connRows reads the connection rows in the order they were written, a
+// folded row once per connection it counts. The log must be closed first,
+// so its queue is on disk.
 func connRows(t *testing.T, dir string) []connRow {
 	t.Helper()
 	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "mode=ro"}
@@ -37,7 +38,7 @@ func connRows(t *testing.T, dir string) []connRow {
 	}
 	defer db.Close()
 	rows, err := db.Query(`SELECT p.path, c.account, c.direction, c.host, c.host_source, c.ip, c.port,
-		c.protocol, c.verdict, c.decided_by, c.mode FROM connections c JOIN programs p ON p.id = c.program_id ORDER BY c.id`)
+		c.protocol, c.verdict, c.decided_by, c.mode, c.repeat_count FROM connections c JOIN programs p ON p.id = c.program_id ORDER BY c.id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,11 +46,14 @@ func connRows(t *testing.T, dir string) []connRow {
 	var out []connRow
 	for rows.Next() {
 		var r connRow
+		var repeats int
 		if err := rows.Scan(&r.path, &r.account, &r.direction, &r.host, &r.hostSource, &r.ip, &r.port,
-			&r.protocol, &r.verdict, &r.decidedBy, &r.mode); err != nil {
+			&r.protocol, &r.verdict, &r.decidedBy, &r.mode, &repeats); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, r)
+		for range repeats {
+			out = append(out, r)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)

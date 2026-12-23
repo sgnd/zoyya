@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -356,8 +357,8 @@ func TestSizeCapRemovesConnectionsNeverAudit(t *testing.T) {
 	o.MaxBytes = 1
 	s := open(t, o)
 	write(t, s, 20)
-	for range 50 {
-		s.Observe(conn(time.Now(), "example.com"))
+	for i := range 50 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "h"+strconv.Itoa(i)+".example"))
 	}
 	waitWritten(t, s, 50)
 	res, err := s.Prune(context.Background())
@@ -508,9 +509,9 @@ func TestQueueFullDropsConnectionRowsNeverAuditRows(t *testing.T) {
 	}
 	s := open(t, o)
 	s.Observe(conn(time.Now(), "first.example"))
-	<-entered // the writer holds one row and waits
-	for range 10 {
-		s.Observe(conn(time.Now(), "flood.example"))
+	<-entered           // the writer holds one row and waits
+	for i := range 10 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "flood"+strconv.Itoa(i)+".example"))
 	}
 	if st := s.Stats(); st.Dropped != 6 {
 		t.Fatalf("stats %+v; want 6 dropped (4 queued)", st)
@@ -546,8 +547,8 @@ func TestCloseWritesQueuedRowsAndLeavesNoGoroutines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 3 {
-		s.Observe(conn(time.Now(), "example.com"))
+	for i := range 3 { // each its own host, so none folds into another
+		s.Observe(conn(time.Now(), "h"+strconv.Itoa(i)+".example"))
 	}
 	write(t, s, 1)
 	if err := s.Close(); err != nil {

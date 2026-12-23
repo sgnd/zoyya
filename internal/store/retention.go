@@ -58,7 +58,7 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 		return res, ErrClosed
 	}
 	now := s.opts.Now()
-	cut := now.Add(-s.opts.Retention).UTC().Format(timeFormat)
+	cut := now.Add(-s.Retention()).UTC().Format(timeFormat)
 	var err error
 	if res.Connections, err = s.deleteBatches(ctx,
 		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
@@ -94,10 +94,76 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 		}
 		res.Connections += n
 	}
+	s.stats.pruned.Add(uint64(res.Connections))
 	if _, err := s.w.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
 		return res, err
 	}
 	return res, auditErr
+}
+
+// Retention is how long Prune keeps connections and questions now.
+func (s *Store) Retention() time.Duration { return time.Duration(s.retention.Load()) }
+
+// SetRetention changes how long the next Prune keeps connections and
+// questions: 0 means DefaultRetention; more than MaxRetention or less than
+// 0 is refused and changes nothing.
+func (s *Store) SetRetention(d time.Duration) error {
+	if d < 0 || d > MaxRetention {
+		return fmt.Errorf("retention %v is outside 0 to %v", d, MaxRetention)
+	}
+	if d == 0 {
+		d = DefaultRetention
+	}
+	s.retention.Store(int64(d))
+	return nil
+}
+
+// PruneEvery is how often RunPrune prunes.
+const PruneEvery = 5 * time.Minute
+
+// PruneState is what the last Prune of RunPrune did.
+type PruneState struct {
+	At     time.Time   // zero: none ran yet
+	Result PruneResult // what it removed
+	Err    error       // nil: it ran to its end
+}
+
+// RunPrune prunes at once and then every interval until ctx ends, with the
+// retention retention gives before each prune (see SetRetention; a value it
+// refuses keeps the one before). It returns when ctx ends; LastPrune says
+// what the last prune did.
+func (s *Store) RunPrune(ctx context.Context, interval time.Duration, retention func() time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		var setErr error
+		if retention != nil {
+			setErr = s.SetRetention(retention())
+		}
+		res, err := s.Prune(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		s.setLastPrune(PruneState{At: s.opts.Now(), Result: res, Err: errors.Join(setErr, err)})
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Store) setLastPrune(p PruneState) {
+	s.pmu.Lock()
+	s.last = p
+	s.pmu.Unlock()
+}
+
+// LastPrune says what the last prune of RunPrune did.
+func (s *Store) LastPrune() PruneState {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return s.last
 }
 
 // deleteBatches runs a delete that takes (cut, limit) until it removes
