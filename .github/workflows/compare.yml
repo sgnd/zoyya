@@ -1,0 +1,272 @@
+name: compare
+
+# The same build of zoyya, twice on a GitHub-hosted Ubuntu runner, to answer
+# "which program talks to which host" two ways: with zoyya, and the usual
+# way, a packet capture read by hand with ss snapshots beside it. The job
+# summary gets a table of steps, time, size, what a person must know and
+# what each way names. It runs by hand only, never on a pull request, and
+# nothing depends on it.
+#
+# A capture holds payloads and the repository is public: the capture and the
+# ss snapshots never leave the runner and are deleted there. Only counts are
+# uploaded, after the secret scan of .github/evidence/scan.sh.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zoyya:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      SIGNER: sgnd/zoyya/.github/workflows/release.yml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download the latest release's deb and check it
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo sgnd/zoyya --json tagName --jq .tagName)
+          [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "latest tag is not vX.Y.Z" >&2; exit 1; }
+          version=${tag#v}
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          gh release download "$tag" --repo sgnd/zoyya --dir rel \
+            --pattern SHA256SUMS --pattern "zoyya_${version}_amd64.deb"
+          cd rel
+          deb="zoyya_${version}_amd64.deb"
+          grep -q "  $deb\$" SHA256SUMS || { echo "SHA256SUMS has no line for $deb" >&2; exit 1; }
+          sha256sum -c --strict --ignore-missing SHA256SUMS
+          gh attestation verify "$deb" --repo sgnd/zoyya --signer-workflow "$SIGNER"
+      - name: Way 1, install zoyya and its service
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          echo "T0=$(date +%s)" >>"$GITHUB_ENV"
+          sudo apt-get install -y "./rel/zoyya_${VERSION}_amd64.deb"
+          sudo zoyya service install -o text
+          echo "T1=$(date +%s)" >>"$GITHUB_ENV"
+          echo "SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_ENV"
+
+      - name: The build
+        run: |
+          go mod download
+          go build ./...
+          go test ./...
+          make security || true
+          echo "T2=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Way 1, the answer
+        run: |
+          list() { sudo zoyya connection list --since "$SINCE" --limit 0 -o json "$@"; }
+          mkdir raw
+          list --group program >raw/programs.json
+          list --group domain >raw/domains.json
+          list --direction outgoing >raw/rows.json
+          echo "T3=$(date +%s)" >>"$GITHUB_ENV"
+          .github/evidence/reduce.sh raw/programs.json raw/domains.json raw/rows.json .github/evidence/hosts.txt >evidence.json
+      - name: Way 1, measure
+        run: |
+          zoyya version -o text
+          dpkg -s zoyya | grep -E '^(Version|Installed-Size):'
+          copyright=/usr/share/doc/zoyya/copyright
+          if [ -r "$copyright" ] && grep -qm1 '^License:' "$copyright"; then
+            licence=$(grep -m1 '^License:' "$copyright" | cut -d' ' -f2-)
+          else
+            licence="AGPL-3.0, LICENSE of the repository; the package has no copyright file"
+          fi
+          kib=$(dpkg-query -W -f '${Installed-Size}' zoyya)
+          data=$(sudo du -sb /var/lib/zoyya | cut -f1)
+          # Like for like with the capture: outgoing TCP, not to loopback.
+          tcp=$(jq '[.data.connections[]? | select(.direction == "out" and .protocol == "tcp"
+            and ((.ip // "") | test("^127\\.|^::1$") | not))] | length' raw/rows.json)
+          jq -n --slurpfile e evidence.json --argjson tcp "$tcp" \
+            --arg v "$(dpkg-query -W -f '${Version}' zoyya)" --arg l "$licence" \
+            --argjson kib "$kib" --argjson data "$data" \
+            --argjson s $((T1 - T0)) --argjson b $((T2 - T1)) --argjson rd $((T3 - T2)) '{
+              tools: [{name: "zoyya", version: $v, licence: $l}],
+              steps: [
+                "sudo apt-get install ./zoyya_<version>_amd64.deb",
+                "sudo zoyya service install",
+                "run the build",
+                "sudo zoyya connection list --since <start> --group program",
+                "sudo zoyya connection list --since <start> --group domain"],
+              setup_seconds: $s, build_seconds: $b, read_seconds: $rd,
+              tool_bytes: ($kib * 1024), data_bytes: $data,
+              connections: $tcp,
+              programs: ($e[0].programs | length), hosts: ($e[0].hosts | length),
+              agent: "no: this release keeps no AI-agent mark on a connection",
+              know: [
+                "how to install a .deb package with admin rights",
+                "the zoyya commands connection list, --since and --group"],
+              not_replaced: [
+                "deep packet inspection: zoyya keeps no payload",
+                "timing of single packets",
+                "a capture file that a protocol analyser opens"]
+            }' >zoyya.json
+          cat zoyya.json
+      - name: Secret scan of the counts
+        run: .github/evidence/scan.sh zoyya.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compare-zoyya
+          path: zoyya.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove zoyya with apt
+        if: always()
+        run: sudo apt-get purge -y zoyya || true
+
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test the reading script, outside the timed span
+        run: .github/evidence/compare_test.sh
+      - name: Way 2, install tcpdump and start the capture and the ss snapshots
+        run: |
+          echo "T0=$(date +%s)" >>"$GITHUB_ENV"
+          sudo apt-get install -y tcpdump
+          cap=$RUNNER_TEMP/cap
+          mkdir -m 0700 "$cap"
+          echo "CAP=$cap" >>"$GITHUB_ENV"
+          # Each runs as root in the background; its pid file lets the
+          # stop step end exactly the process this job started.
+          sudo bash -c 'echo $$ >"$0"; exec tcpdump -i any -nn -Z root -w "$1"' \
+            "$cap/tcpdump.pid" "$cap/build.pcap" &
+          sudo bash -c 'echo $$ >"$0"; while :; do ss -tnpH; sleep 1; done >"$1"' \
+            "$cap/ss.pid" "$cap/ss.txt" &
+          # Setup ends when tcpdump has opened its file.
+          for _ in $(seq 50); do sudo test -s "$cap/build.pcap" && break; sleep 0.1; done
+          echo "T1=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: The build
+        run: |
+          go mod download
+          go build ./...
+          go test ./...
+          make security || true
+          echo "T2=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Way 2, stop and read the capture
+        run: |
+          tp=$(sudo cat "$CAP/tcpdump.pid")
+          sp=$(sudo cat "$CAP/ss.pid")
+          sudo kill -INT "$tp"
+          sudo kill "$sp"
+          # tcpdump flushes its file on exit; wait for that, no fixed sleep.
+          while sudo kill -0 "$tp" 2>/dev/null; do sleep 0.1; done
+          sudo chmod -R a+r "$CAP"
+          echo "DATA=$(sudo du -cb "$CAP/build.pcap" "$CAP/ss.txt" | tail -1 | cut -f1)" >>"$GITHUB_ENV"
+          # A SYN without ACK: IPv4 by tcpflags, IPv6 by the flags byte
+          # after a 40-byte header (no extension headers).
+          syn='(ip and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn) or (ip6 and ip6[6] == 6 and ip6[53] & 0x12 == 0x02)'
+          tcpdump -nn -r "$CAP/build.pcap" "$syn" >"$CAP/syns.txt"
+          tcpdump -nn -r "$CAP/build.pcap" 'udp src port 53' >"$CAP/dns.txt"
+          .github/evidence/compare.sh tie "$CAP/syns.txt" "$CAP/dns.txt" "$CAP/ss.txt" >tie.json
+          echo "T3=$(date +%s)" >>"$GITHUB_ENV"
+      - name: Way 2, measure
+        run: |
+          tcpdump --version
+          bytes=0
+          tools='[]'
+          for p in tcpdump libpcap0.8t64 iproute2; do
+            dpkg -s "$p" | grep -E '^(Package|Version|Installed-Size):'
+            copyright=/usr/share/doc/$p/copyright
+            licence=$(grep -m1 '^License:' "$copyright" | cut -d' ' -f2- || true)
+            licence=${licence:-"see $copyright"}
+            bytes=$((bytes + $(dpkg-query -W -f '${Installed-Size}' "$p") * 1024))
+            tools=$(jq -c --arg n "$p" --arg v "$(dpkg-query -W -f '${Version}' "$p")" --arg l "$licence" \
+              '. + [{name: $n, version: $v, licence: $l}]' <<<"$tools")
+          done
+          jq -n --slurpfile t tie.json --argjson tools "$tools" \
+            --argjson tb "$bytes" --argjson data "$DATA" \
+            --argjson s $((T1 - T0)) --argjson b $((T2 - T1)) --argjson rd $((T3 - T2)) '$t[0] + {
+              tools: $tools,
+              steps: [
+                "sudo apt-get install tcpdump",
+                "sudo tcpdump -i any -nn -w build.pcap &",
+                "while :; do sudo ss -tnpH; sleep 1; done >ss.txt &",
+                "run the build",
+                "stop the capture and the snapshots",
+                "tcpdump -nn -r build.pcap with a filter for the SYN of each TCP connection, IPv4 and IPv6",
+                "tcpdump -nn -r build.pcap udp src port 53, for the DNS answers",
+                "match each connection to an ss line by local port and peer",
+                "match each address to a DNS answer",
+                "find the program of each connection no snapshot caught"],
+              setup_seconds: $s, build_seconds: $b, read_seconds: $rd,
+              tool_bytes: $tb, data_bytes: $data,
+              agent: "no: a capture and ss carry no AI-agent mark",
+              know: [
+                "admin rights and which interfaces to capture on",
+                "BPF filter syntax for the first packet of a TCP connection and for DNS answers",
+                "how to read tcpdump and ss text",
+                "that ss only sees connections open at the moment it runs",
+                "that a capture holds payloads and must not be shared"],
+              not_replaced: [
+                "deep packet inspection and payload content",
+                "timing of single packets",
+                "a file that a protocol analyser opens"]
+            }' >capture.json
+          cat capture.json
+          echo "Still needs a person: the program of each connection that opened and closed between two ss snapshots, and a host for each address with no DNS answer in the capture."
+      - name: Delete the capture and the snapshots
+        if: always()
+        run: sudo rm -rf "${CAP:?}"
+      - name: Secret scan of the counts
+        run: .github/evidence/scan.sh capture.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compare-capture
+          path: capture.json
+          retention-days: 7
+          if-no-files-found: error
+
+  table:
+    needs: [zoyya, capture]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: compare-*
+          merge-multiple: true
+      - name: Write the table
+        run: |
+          .github/evidence/compare.sh table zoyya.json capture.json >table.md
+          .github/evidence/scan.sh table.md
+          {
+            echo "## Which program talks to which host: the same build, two ways"
+            echo
+            cat table.md
+            echo
+            echo "Runner: GitHub-hosted ubuntu-24.04. Each way ran on its own runner. Build and test are timed over the same steps on both sides; setup and reading are shown apart. Reading leaves out any time a person spends on the last step of the capture."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: compare-table
+          path: table.md
+          retention-days: 7
+          if-no-files-found: error
