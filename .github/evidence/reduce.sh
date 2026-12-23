@@ -19,6 +19,14 @@ for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2;
 # else (spaces, "user:pass@", query text) becomes "other". So does a host
 # with a label that looks like a key: longer than 24 characters, 12 or more
 # hex digits, or 16 or more characters that mix letters and 4 or more digits.
+#
+# In host_ports a DNS row to the runner's own resolvers (127.0.0.53,
+# 127.0.0.1, 168.63.129.16) becomes one row per program with host null and
+# port 53: port 53, or a systemd-resolved row, whose replies come from random
+# local ports. DNS to any other host, and other systemd-resolved traffic (853
+# for DNS over TLS), keep their own rows. Port 0 or no port becomes null.
+# In HOSTS.txt a leading "*." matches one or more subdomain labels, not the
+# bare domain; a "#" matches one or more digits.
 jq -n \
 	--slurpfile p "$1" --slurpfile d "$2" --slurpfile r "$3" \
 	--rawfile allow "$4" '
@@ -38,8 +46,14 @@ jq -n \
 			| group_by(.program) | map({program: .[0].program, count: (map(.count) | add)}),
 		hosts: [$d[0].data.groups[]? | {host: (.key | host), count}]
 			| group_by(.host) | map({host: .[0].host, count: (map(.count) | add)}),
-		host_ports: [$rows[] | {program: (.program | path), host: (.host | host), port: (.port | tonumber? // 0)}]
+		host_ports: [$rows[] | {program: (.program | path), host: (.host | host), port: (.port | tonumber? // null)}
+			| if .port == 0 then .port = null end
+			| if (.host | IN("127.0.0.53", "127.0.0.1", "168.63.129.16"))
+				and (.port == 53 or (.program | endswith("/systemd-resolved")))
+				then .host = null | .port = 53 end]
 			| group_by([.program, .host, .port]) | map(.[0] + {count: length}),
 	}
-	| .unexpected = ([.hosts[].host] - $ok)
+	| ($ok | map("^" + (ascii_downcase | gsub("\\."; "\\.") | sub("^\\*\\\\\\."; "([a-z0-9-]+\\.)+")
+		| gsub("#"; "[0-9]+")) + "$")) as $re
+	| .unexpected = [.hosts[].host | select(. as $h | $re | any(. as $r | $h | test($r)) | not)]
 '
