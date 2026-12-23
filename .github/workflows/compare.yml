@@ -87,10 +87,7 @@ jobs:
           else
             licence="AGPL-3.0, LICENSE of the repository; the package has no copyright file"
           fi
-          # The deb has no Installed-Size field, so add up the files it put
-          # on disk instead.
-          tool=$(dpkg -L zoyya | while read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done \
-            | xargs -r stat -c %s | awk '{ t += $1 } END { if (NR) print t }')
+          tool=$(.github/evidence/compare.sh pkgbytes zoyya)
           data=$(sudo du -sb /var/lib/zoyya | cut -f1)
           # Like for like with the capture: outgoing TCP, not to loopback.
           tcp=$(jq '[.data.connections[]? | select(.direction == "out" and .protocol == "tcp"
@@ -169,46 +166,19 @@ jobs:
       - name: Way 2, measure
         run: |
           tcpdump --version
-          bytes=0
+          pkgs=(tcpdump libpcap0.8t64 iproute2)
           tools='[]'
-          for p in tcpdump libpcap0.8t64 iproute2; do
-            dpkg -s "$p" | grep -E '^(Package|Version|Installed-Size):'
+          for p in "${pkgs[@]}"; do
+            dpkg -s "$p" | grep -E '^(Package|Version):'
             copyright=/usr/share/doc/$p/copyright
             licence=$(grep -m1 '^License:' "$copyright" | cut -d' ' -f2- || true)
             licence=${licence:-"see $copyright"}
-            bytes=$((bytes + $(dpkg-query -W -f '${Installed-Size}' "$p") * 1024))
             tools=$(jq -c --arg n "$p" --arg v "$(dpkg-query -W -f '${Version}' "$p")" --arg l "$licence" \
               '. + [{name: $n, version: $v, licence: $l}]' <<<"$tools")
           done
-          jq -n --slurpfile t tie.json --argjson tools "$tools" \
-            --argjson tb "$bytes" --argjson data "$DATA" \
-            --argjson s $((T1 - T0)) --argjson b $((T2 - T1)) --argjson rd $((T3 - T2)) '$t[0] + {
-              tools: $tools,
-              steps: [
-                "sudo apt-get install tcpdump",
-                "sudo tcpdump -i any -nn -w build.pcap &",
-                "while :; do sudo ss -tnpH; sleep 1; done >ss.txt &",
-                "run the build",
-                "stop the capture and the snapshots",
-                "tcpdump -nn -r build.pcap with a filter for the SYN of each TCP connection, IPv4 and IPv6",
-                "tcpdump -nn -r build.pcap udp src port 53, for the DNS answers",
-                "match each connection to an ss line by local port and peer",
-                "match each address to a DNS answer",
-                "find the program of each connection no snapshot caught"],
-              setup_seconds: $s, build_seconds: $b, read_seconds: $rd,
-              tool_bytes: $tb, data_bytes: $data,
-              agent: "no: a capture and ss carry no AI-agent mark",
-              know: [
-                "admin rights and which interfaces to capture on",
-                "BPF filter syntax for the first packet of a TCP connection and for DNS answers",
-                "how to read tcpdump and ss text",
-                "that ss only sees connections open at the moment it runs",
-                "that a capture holds payloads and must not be shared"],
-              not_replaced: [
-                "deep packet inspection and payload content",
-                "timing of single packets",
-                "a file that a protocol analyser opens"]
-            }' >capture.json
+          .github/evidence/compare.sh capture tie.json "$tools" \
+            "$(.github/evidence/compare.sh pkgbytes "${pkgs[@]}")" "$DATA" \
+            $((T1 - T0)) $((T2 - T1)) $((T3 - T2)) >capture.json
           cat capture.json
           echo "Still needs a person: the program of each connection that opened and closed between two ss snapshots, and a host for each address with no DNS answer in the capture."
       - name: Delete the capture and the snapshots
