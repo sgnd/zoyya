@@ -28,6 +28,7 @@ cp -a %{zoyya_root}/. %{buildroot}/
 %dir /usr/libexec/zoyya
 /usr/libexec/zoyya/zoyyad
 /usr/lib/systemd/system/zoyyad.service
+/usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy
 %dir /usr/share/doc/zoyya
 %doc /usr/share/doc/zoyya/LINKING-bpf.md
 %license /usr/share/doc/zoyya/LICENSE

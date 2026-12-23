@@ -58,6 +58,8 @@ for arch in amd64 arm64; do
 	install -D -m 0755 "$bin/zoyya" "$root/usr/bin/zoyya"
 	install -D -m 0755 "$bin/zoyyad" "$root/usr/libexec/zoyya/zoyyad"
 	install -D -m 0644 packaging/zoyyad.service "$root/usr/lib/systemd/system/zoyyad.service"
+	install -D -m 0644 packaging/io.github.sgnd.zoyya.confirm.policy \
+		"$root/usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy"
 	install -D -m 0644 LICENSE "$root/usr/share/doc/zoyya/LICENSE"
 	install -D -m 0644 THIRD_PARTY_NOTICES "$root/usr/share/doc/zoyya/THIRD_PARTY_NOTICES"
 	install -D -m 0644 bpf/LICENSE "$root/usr/share/doc/zoyya/LICENSE-bpf"
