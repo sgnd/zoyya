@@ -50,21 +50,18 @@ func auditArgsOf(t *testing.T, req api.Request) api.AuditListArgs {
 }
 
 func TestAuditListSendsTheFlagsAsArguments(t *testing.T) {
-	d := auditPages(api.AuditListData{Accounts: "all"})
-	before := time.Now()
-	r := runWith(t, d, false, caller.Person, "audit", "list", "--who", "break-glass", "--since", "7d",
-		"--until", "2099-12-23T10:00:00+07:00", "--limit", "7")
-	if r.code != 0 {
-		t.Fatalf("exit %d %s %s", r.code, r.stdout, r.stderr)
-	}
-	a := auditArgsOf(t, d.reqs[0])
-	since, err := time.Parse(time.RFC3339, a.Since)
-	if err != nil || since.After(before.Add(-7*24*time.Hour+time.Second)) || since.Before(before.Add(-7*24*time.Hour-5*time.Second)) {
-		t.Fatalf("since %q", a.Since)
-	}
-	want := api.AuditListArgs{Who: "break-glass", Since: a.Since, Until: "2099-12-23T03:00:00Z", Limit: 7}
-	if a != want || d.reqs[0].Command != "audit list" || d.reqs[0].DryRun {
-		t.Fatalf("args %+v\nwant %+v", a, want)
+	for _, now := range clocks {
+		d := auditPages(api.AuditListData{Accounts: "all"})
+		until, sent := tomorrowAt10(now)
+		r := runAt(t, d, now, "audit", "list", "--who", "break-glass", "--since", "7d", "--until", until, "--limit", "7")
+		if r.code != 0 {
+			t.Fatalf("at %v: exit %d %s %s", now, r.code, r.stdout, r.stderr)
+		}
+		want := api.AuditListArgs{Who: "break-glass", Since: now.AddDate(0, 0, -7).Format(time.RFC3339), Until: sent, Limit: 7}
+		if a := auditArgsOf(t, d.reqs[0]); a != want || !strings.HasSuffix(a.Until, "T03:00:00Z") ||
+			d.reqs[0].Command != "audit list" || d.reqs[0].DryRun {
+			t.Fatalf("at %v: args %+v\nwant %+v", now, a, want)
+		}
 	}
 	for flags, wantArgs := range map[string]api.AuditListArgs{
 		"":            {Limit: defaultListLimit},

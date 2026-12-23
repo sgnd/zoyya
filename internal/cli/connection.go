@@ -114,7 +114,7 @@ func runConnectionList(c call) (Result, *out.Error) {
 	if _, oe := c.names(0, 0, "no name"); oe != nil {
 		return Result{}, oe
 	}
-	args, limit, follow, oe := c.listArgs(time.Now())
+	args, limit, follow, oe := c.listArgs(c.env.now())
 	if oe != nil {
 		return Result{}, oe
 	}
