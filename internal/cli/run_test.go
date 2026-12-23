@@ -77,8 +77,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 		if e.Command != l.Command() {
 			t.Errorf("%q command = %q", l.Command(), e.Command)
 		}
-		if !strings.Contains(e.Error.Hint, "not built yet") {
-			t.Errorf("%q hint = %q, want it to say the command is not built yet", l.Command(), e.Error.Hint)
+		if !strings.Contains(e.Error.Hint, "Coming soon") {
+			t.Errorf("%q hint = %q, want it to say Coming soon", l.Command(), e.Error.Hint)
 		}
 		if e.Meta.Contract != 1 || e.Meta.Version != "9.9.9" {
 			t.Errorf("%q meta = %+v", l.Command(), e.Meta)
@@ -97,7 +97,7 @@ func TestNotBuiltForAPerson(t *testing.T) {
 	if r.code != 1 || r.stdout != "" {
 		t.Fatalf("got %+v", r)
 	}
-	for _, want := range []string{"NOT_BUILT", "not built yet", "hint:"} {
+	for _, want := range []string{"NOT_BUILT", "Coming soon", "hint:"} {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr %q does not contain %q", r.stderr, want)
 		}

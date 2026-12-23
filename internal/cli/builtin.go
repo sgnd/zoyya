@@ -78,8 +78,8 @@ var systemChecks = map[tier.Key]bool{
 
 func notBuilt(c call) (Result, *out.Error) {
 	return Result{}, out.Errf(out.NotBuilt,
-		"this command is not built yet: run `zoyya schema` to see every command and its release",
-		"%s is not built yet", c.leaf.Command())
+		"Coming soon: run `zoyya schema` to see every command",
+		"%s: Coming soon", c.leaf.Command())
 }
 
 func runVersion(c call) (Result, *out.Error) {
@@ -124,7 +124,7 @@ func runSchema(call) (Result, *out.Error) {
 			Command: l.Command(), Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
 			Flags: flags, Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,
 		})
-		fmt.Fprintf(&text, "%-9s %-7s %s\n", t, l.Release, l.Command())
+		fmt.Fprintf(&text, "%-9s %s\n", t, l.Command())
 	}
 	return Result{Data: map[string]any{"global_flags": globalFlags, "commands": cmds}, Text: text.String()}, nil
 }

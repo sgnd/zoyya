@@ -312,7 +312,7 @@ func TestConnectionListGroupByCountryIsNotBuilt(t *testing.T) {
 	h := start(t, f.config(nil), nil)
 	resp := h.mustCall(listReq(api.ConnectionListArgs{Group: "country"}, false))
 	wantCode(t, resp, out.NotBuilt)
-	if !strings.Contains(resp.Error.Message, "countries") || !strings.Contains(resp.Error.Hint, "program, domain or server") {
+	if !strings.Contains(resp.Error.Message, "Coming soon") || !strings.Contains(resp.Error.Hint, "program, domain or server") {
 		t.Fatalf("%+v", resp.Error)
 	}
 }

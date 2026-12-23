@@ -52,8 +52,8 @@ func (c call) listArgs(now time.Time) (args api.ConnectionListArgs, limit int, f
 	f := c.in.flags
 	if f["denied"] == "true" {
 		return args, 0, false, out.Errf(out.NotBuilt,
-			"--denied comes in v0.2.0, when zoyya denies connections; run `zoyya connection list` without it",
-			"--denied is not built yet: zoyya denies no connection yet")
+			"run `zoyya connection list` without --denied",
+			"--denied: Coming soon")
 	}
 	switch g := f["group"]; g {
 	case "", "program", "domain", "server", "country":

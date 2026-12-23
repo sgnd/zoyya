@@ -300,10 +300,10 @@ func TestOnlySilentAllowIsInForceUntilBlockingShips(t *testing.T) {
 	h, _ := Help("mode")
 	for _, c := range h.Choices {
 		release := ModeRelease(rules.Mode(c.Value))
-		if release != "" && !strings.Contains(c.Meaning, "comes in "+release) {
-			t.Errorf("mode %s: meaning %q; want it to say it comes in %s", c.Value, c.Meaning, release)
+		if release != "" && !strings.Contains(c.Meaning, "Coming soon") {
+			t.Errorf("mode %s: meaning %q; want it to say Coming soon", c.Value, c.Meaning)
 		}
-		if release == "" && strings.Contains(c.Meaning, "comes in") {
+		if release == "" && strings.Contains(c.Meaning, "Coming soon") {
 			t.Errorf("mode %s is built and its meaning %q says it comes later", c.Value, c.Meaning)
 		}
 	}

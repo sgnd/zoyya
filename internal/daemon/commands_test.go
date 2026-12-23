@@ -595,19 +595,19 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 }
 
 // The sensor of this release holds and blocks nothing, so every mode but
-// silent-allow answers NOT_BUILT with the release that brings it, also the
+// silent-allow answers NOT_BUILT and Coming soon, also the
 // mode the file already names: no person check lets one be written, and
 // none is asked.
 func TestConfigSetOfAModeThatIsNotBuiltIsRefusedEvenForAPerson(t *testing.T) {
-	for mode, release := range map[string]string{"silent-deny": "v0.2.0", "block-all": "v0.2.0", "ask": "v0.3.0"} {
+	for _, mode := range []string{"silent-deny", "block-all", "ask"} {
 		for _, file := range []string{"", "mode = \"" + mode + "\"\n"} {
 			f := newFx(t, fxOpts{rules: file})
 			yes := &fakePerson{yes: true}
 			h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
 			resp := h.mustCall(setReq("mode", mode, false))
 			wantCode(t, resp, out.NotBuilt)
-			if !strings.Contains(resp.Error.Message, mode) || !strings.Contains(resp.Error.Hint, mode+" comes in "+release) {
-				t.Errorf("%s from %q: %q, hint %q; want the mode and its release", mode, file, resp.Error.Message, resp.Error.Hint)
+			if !strings.Contains(resp.Error.Message, mode) || !strings.Contains(resp.Error.Hint, mode+": Coming soon") {
+				t.Errorf("%s from %q: %q, hint %q; want the mode and Coming soon", mode, file, resp.Error.Message, resp.Error.Hint)
 			}
 			if f.read(config.RulesFile) != file || len(f.rows()) != 0 {
 				t.Errorf("%s from %q: written or recorded", mode, file)

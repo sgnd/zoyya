@@ -561,7 +561,7 @@ say "Edge: what comes later, and bad input"
 expect 1 zoyya connection list --group country
 has NOT_BUILT
 expect 1 zoyya connection list --denied
-has v0.2.0
+has "Coming soon"
 expect 2 zoyya connection list --since soon
 expect 2 zoyya connection list --direction sideways
 expect 2 zoyya connection list --follow --group program
@@ -640,7 +640,7 @@ for m in silent-deny block-all ask; do
 	has "NOT_BUILT"
 done
 expect 0 zoyya config set mode -o text
-has "comes in v0.2.0"
+has "Coming soon"
 expect 0 zoyya status -o text
 has "mode     silent-allow"
 lacks "set:"

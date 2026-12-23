@@ -245,7 +245,7 @@ func runServiceRead(c call) (Result, *out.Error) {
 	}
 	if c.in.flags["debug"] != "" {
 		return Result{}, out.Errf(out.NotBuilt, "run `zoyya service read` without --debug",
-			"--debug is not built yet: zoyyad writes no detail lines yet")
+			"--debug: Coming soon")
 	}
 	now := c.env.now()
 	var o service.ReadOptions

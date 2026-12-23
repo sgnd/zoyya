@@ -41,11 +41,11 @@ func runStatus(c call) (Result, *out.Error) {
 	return Result{Data: a.resp.Data, Text: statusText(c.version, d)}, nil
 }
 
-// modeLaterText says when a mode the files set but that is not in force
-// comes. A mode this command line does not know gets its words only.
+// modeLaterText marks a mode the files set but that is not in force as
+// Coming soon. A mode this command line does not know gets its words only.
 func modeLaterText(mode string) string {
-	if release := config.ModeRelease(rules.Mode(mode)); release != "" {
-		return ", which comes in " + release + "; until then every connection passes"
+	if config.ModeRelease(rules.Mode(mode)) != "" {
+		return " (Coming soon; until then every connection passes)"
 	}
 	return ", not in force"
 }
