@@ -27,7 +27,6 @@ jobs:
       contents: read
       attestations: read
     env:
-      GH_TOKEN: ${{ github.token }}
       SIGNER: sgnd/zoyya/.github/workflows/release.yml
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -39,6 +38,8 @@ jobs:
 
       - name: Download the latest release's deb and its sums
         id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(gh release view --repo sgnd/zoyya --json tagName --jq .tagName)
           [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "latest tag is not vX.Y.Z" >&2; exit 1; }
@@ -49,6 +50,7 @@ jobs:
       - name: Check the sum and the build provenance
         working-directory: rel
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.rel.outputs.version }}
         run: |
           deb="zoyya_${VERSION}_amd64.deb"
@@ -88,7 +90,9 @@ jobs:
           list --group domain >raw/domains.json
           list --direction outgoing >raw/rows.json
       - name: Reduce to what may be public
-        run: .github/evidence/reduce.sh raw/programs.json raw/domains.json raw/rows.json .github/evidence/hosts.txt >evidence.json
+        run: |
+          .github/evidence/reduce_test.sh
+          .github/evidence/reduce.sh raw/programs.json raw/domains.json raw/rows.json .github/evidence/hosts.txt >evidence.json
       - name: Secret scan of the reduced file
         id: scan
         continue-on-error: true

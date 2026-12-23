@@ -12,20 +12,23 @@ set -euo pipefail
 for f in "$@"; do [ -r "$f" ] || { echo "reduce.sh: cannot read $f" >&2; exit 2; }; done
 
 # A name is kept only when it looks like a path or a host name: anything
-# else (spaces, "user:pass@", query text) becomes "other".
+# else (spaces, "user:pass@", query text) becomes "other". So does a host
+# with a label that looks like a key: longer than 24 characters, 12 or more
+# hex digits, or 16 or more characters that mix letters and 4 or more digits.
 jq -n \
 	--slurpfile p "$1" --slurpfile d "$2" --slurpfile r "$3" \
 	--rawfile allow "$4" '
 	def path: if type == "string" and test("^/[A-Za-z0-9._+/-]{0,255}$") then . else "other" end;
-	def host: if type == "string" and test("^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$") then ascii_downcase else "other" end;
+	def keylike: length > 24 or test("^[0-9a-fA-F]{12,}$")
+		or (length >= 16 and ([scan("[0-9]")] | length) >= 4 and test("[A-Za-z]"));
+	def host: if type == "string" and test("^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
+		and (split(".") | any(keylike) | not) then ascii_downcase else "other" end;
 	($allow | split("\n") | map(select(length > 0 and (startswith("#") | not)))) as $ok
 	| [$r[0].data.connections[]? | select(.direction == "out")] as $rows
 	| {
-		accounts: ($p[0].data.accounts // "unknown"),
+		account_count: ([$rows[].account] | unique | length),
 		more: (($p[0].data.more // false) or ($d[0].data.more // false) or ($r[0].data.more // false)),
-		# The connection rows of this version carry no AI-agent mark; the
-		# field stays so a later version can fill it.
-		ai_agent_mark: "not recorded by this version",
+		ai_agent_mark: "not recorded in this version",
 		programs: [$p[0].data.groups[]? | {program: (.key | path), count}]
 			| group_by(.program) | map({program: .[0].program, count: (map(.count) | add)}),
 		hosts: [$d[0].data.groups[]? | {host: (.key | host), count}]
