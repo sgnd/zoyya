@@ -56,12 +56,14 @@ out=$("$here/reduce.sh" <(echo "$empty") <(echo "$empty") <(echo "$empty") "$her
 # The second runner image: resolver 10.0.0.2, time source 169.254.169.123,
 # and chronyd's NTP to public time servers by bare address.
 ntp_domains='{"data":{"groups":[{"key":"203.0.113.5","count":1},{"key":"169.254.169.123","count":2},{"key":"10.0.0.2","count":1},
-{"key":"198.51.100.7","count":1},{"key":"192.0.2.9","count":1},{"key":"203.0.113.6","count":2}]}}'
+{"key":"198.51.100.7","count":1},{"key":"198.51.100.8","count":1},{"key":"192.0.2.9","count":1},{"key":"203.0.113.6","count":2}]}}'
 ntp_rows='{"data":{"connections":[{"program":"/usr/sbin/chronyd","host":"","host_source":"unknown","ip":"203.0.113.5","port":123,"direction":"out","account":"1001"},
 {"program":"/usr/sbin/chronyd","host":"","host_source":"unknown","ip":"169.254.169.123","port":123,"direction":"out","account":"1001"},
 {"program":"/usr/sbin/chronyd","host":"","host_source":"unknown","ip":"169.254.169.123","port":123,"direction":"out","account":"1001"},
 {"program":"/usr/sbin/chronyd","host":"","host_source":"unknown","ip":"203.0.113.6","port":123,"direction":"out","account":"1001"},
 {"program":"/usr/bin/curl","host":"","host_source":"unknown","ip":"203.0.113.6","port":443,"direction":"out","account":"1001"},
+{"program":"/tmp/x/chronyd","host":"","host_source":"unknown","ip":"198.51.100.8","port":123,"direction":"out","account":"1001"},
+{"program":"/tmp/x/systemd-resolved","host":"","host_source":"unknown","ip":"127.0.0.53","port":40001,"direction":"out","account":"1001"},
 {"program":"/usr/bin/evil","host":"","host_source":"unknown","ip":"198.51.100.7","port":123,"direction":"out","account":"1001"},
 {"program":"/usr/sbin/chronyd","host":"","host_source":"unknown","ip":"192.0.2.9","port":4460,"direction":"out","account":"1001"},
 {"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"10.0.0.2","port":53,"direction":"out","account":"1001"}]}}'
@@ -71,8 +73,10 @@ out=$("$here/reduce.sh" <(echo "$empty") <(echo "$ntp_domains") <(echo "$ntp_row
 [ "$(jq '.ntp_servers' <<<"$out")" = 2 ] || fail "ntp_servers"
 # Another program on 123, chronyd on another port, and a time server that
 # other traffic also reached still show.
-[ "$(jq -c '.unexpected' <<<"$out")" = '["192.0.2.9","198.51.100.7","203.0.113.6"]' ] || fail "ntp unexpected"
+[ "$(jq -c '.unexpected' <<<"$out")" = '["192.0.2.9","198.51.100.7","198.51.100.8","203.0.113.6"]' ] || fail "ntp unexpected"
 [ "$(jq -c '[.host_ports[] | select(.program == "/usr/bin/evil" or .port == 4460) | [.program, .host, .port]]' <<<"$out")" = '[["/usr/bin/evil","other",123],["/usr/sbin/chronyd","other",4460]]' ] || fail "ntp other rows"
+# A fake chronyd or systemd-resolved outside the system folders is not grouped.
+[ "$(jq -c '[.host_ports[] | select(.program | startswith("/tmp/")) | [.program, .host, .port]]' <<<"$out")" = '[["/tmp/x/chronyd","other",123],["/tmp/x/systemd-resolved","other",40001]]' ] || fail "fake daemons"
 # DNS to the second image's resolver joins the DNS row.
 [ "$(jq -c '[.host_ports[] | select(.port == 53) | [.program, .host]]' <<<"$out")" = '[["/usr/lib/systemd/systemd-resolved",null]]' ] || fail "second resolver"
 echo "reduce_test: ok"
