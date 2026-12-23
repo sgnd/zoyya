@@ -28,16 +28,26 @@ func (c *clock) Now() time.Time {
 	return c.t
 }
 
+// use makes o run on c: the wall clock and the time zoyyad ran both
+// follow c from now, so moving c is time passing, not a jump.
+func (c *clock) use(o *Options) {
+	start := c.Now()
+	o.Now = c.Now
+	o.elapsed = func() time.Duration { return c.Now().Sub(start) }
+}
+
 func (c *clock) Set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.t = t
 }
 
-// options are the options of a fresh store in its own folder.
+// options are the options of a fresh store in its own folder. A prune
+// keeps only the newest audit row whatever its time, so tests of the audit
+// keep need few rows; the tests of AuditKeepRows set it back.
 func options(t *testing.T) Options {
 	t.Helper()
-	return Options{Dir: filepath.Join(t.TempDir(), "state"), Owner: me()}
+	return Options{Dir: filepath.Join(t.TempDir(), "state"), Owner: me(), keepRows: 1}
 }
 
 // open opens a store and closes it at the end of the test.

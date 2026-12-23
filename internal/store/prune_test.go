@@ -4,6 +4,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -54,7 +57,7 @@ func TestRunPruneUsesTheRetentionInForce(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	clk := &clock{t: t0}
 	o := options(t)
-	o.Now = clk.Now
+	clk.use(&o)
 	s := open(t, o)
 	s.Observe(conn(t0.Add(-10*24*time.Hour), "ten.example"))
 	s.Observe(conn(t0.Add(-2*24*time.Hour), "two.example"))
@@ -112,5 +115,183 @@ func TestSetRetentionBounds(t *testing.T) {
 	}
 	if err := s.SetRetention(MaxRetention); err != nil || s.Retention() != MaxRetention {
 		t.Errorf("SetRetention(max): %v, %v", err, s.Retention())
+	}
+}
+
+// One row stamped by a clock set far ahead does not make every row before
+// it old: the newest AuditKeepRows rows stay, and the chain still checks.
+func TestAFarFutureRowDoesNotEmptyTheAudit(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	o.keepRows = 0 // the default
+	s := open(t, o)
+	write(t, s, 5)
+	clk.Set(t0.Add(10 * 365 * 24 * time.Hour))
+	write(t, s, 1)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 0 || count(t, raw(t, o.Dir), "audit") != 6 {
+		t.Fatalf("Prune removed %d audit rows; want 0 of 6", res.Audit)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+// Past AuditKeepRows the old rows go, the newest AuditKeepRows stay, and
+// the chain checks after the prune.
+func TestPruneKeepsTheNewestAuditRows(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	o.keepRows = 0 // the default
+	s := open(t, o)
+	write(t, s, AuditKeepRows+5)
+	clk.Set(t0.Add(10 * 365 * 24 * time.Hour))
+	write(t, s, 1)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 6 {
+		t.Fatalf("Prune removed %d audit rows; want 6", res.Audit)
+	}
+	// The newest AuditKeepRows rows and the prune row.
+	if n := count(t, raw(t, o.Dir), "audit"); n != AuditKeepRows+1 {
+		t.Fatalf("audit has %d rows; want %d", n, AuditKeepRows+1)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+// A wall clock that jumps forward while zoyyad runs prunes nothing by time:
+// recent connections and audit rows stay, and the prune says it skipped.
+func TestAForwardClockJumpPrunesNothing(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now // the time zoyyad ran stays near 0: the jump is not time passing
+	s := open(t, o)
+	write(t, s, 3)
+	s.Observe(conn(t0, "recent.example"))
+	waitWritten(t, s, 1)
+	clk.Set(t0.Add(2 * 365 * 24 * time.Hour))
+	res, err := s.Prune(ctx)
+	if !errors.Is(err, ErrClockWrong) {
+		t.Fatalf("Prune = %+v, %v; want ErrClockWrong", res, err)
+	}
+	db := raw(t, o.Dir)
+	if res.Connections != 0 || res.Audit != 0 || count(t, db, "connections") != 1 || count(t, db, "audit") != 3 {
+		t.Fatalf("Prune = %+v; want nothing removed", res)
+	}
+}
+
+// A row stamped more than ClockSlack ahead of the clock is a wrong clock,
+// now or then: the prune skips, for both logs.
+func TestARowFarAheadOfTheClockSkipsThePrune(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	s := open(t, o)
+	s.Observe(conn(t0.Add(-60*24*time.Hour), "old.example"))
+	s.Observe(conn(t0.Add(3*24*time.Hour), "ahead.example"))
+	waitWritten(t, s, 2)
+	res, err := s.Prune(ctx)
+	if !errors.Is(err, ErrClockWrong) || res.Connections != 0 || count(t, raw(t, o.Dir), "connections") != 2 {
+		t.Fatalf("Prune = %+v, %v; want ErrClockWrong and nothing removed", res, err)
+	}
+}
+
+// Time that really passes still prunes both logs.
+func TestANormalPrunePrunesBothLogs(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	s := open(t, o)
+	write(t, s, 2)
+	s.Observe(conn(t0, "old.example"))
+	waitWritten(t, s, 1)
+	clk.Set(t0.Add(400 * 24 * time.Hour))
+	write(t, s, 1)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Connections != 1 || res.Audit != 2 {
+		t.Fatalf("Prune = %+v; want the old connection and two old audit rows gone", res)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+// An audit row written while the clock was days ahead, then the clock set
+// back: the prune skips and the audit stays whole.
+func TestAnAuditRowFarAheadOfTheClockSkipsThePrune(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	s := open(t, o)
+	write(t, s, 2)
+	clk.Set(t0.Add(800 * 24 * time.Hour))
+	write(t, s, 1)
+	clk.Set(t0.Add(500 * 24 * time.Hour))
+	res, err := s.Prune(ctx)
+	if !errors.Is(err, ErrClockWrong) || res.Audit != 0 || count(t, raw(t, o.Dir), "audit") != 3 {
+		t.Fatalf("Prune = %+v, %v; want ErrClockWrong and the audit whole", res, err)
+	}
+}
+
+// RunPrune warns once when it starts to skip for the clock, and once when it
+// prunes again.
+func TestRunPruneWarnsWhenTheSkipStartsAndEnds(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	var mu sync.Mutex
+	var lines []string
+	o.Warn = func(l string) { mu.Lock(); lines = append(lines, l); mu.Unlock() }
+	s := open(t, o)
+	prune := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		before := s.LastPrune().At
+		go func() { defer close(done); s.RunPrune(ctx, time.Hour, nil) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for s.LastPrune().At.Equal(before) {
+			if time.Now().After(deadline) {
+				t.Fatal("no prune ran")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-done
+	}
+	clk.Set(t0.Add(48 * time.Hour)) // a jump: the skip starts
+	prune()
+	clk.Set(t0.Add(49 * time.Hour)) // still wrong: no new line
+	prune()
+	clk.Set(t0) // right again: pruning resumes
+	prune()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 2 || !strings.Contains(lines[0], "skipped, clock looks wrong") || !strings.Contains(lines[1], "resumed") {
+		t.Fatalf("warnings %q; want the skip, then the resume", lines)
 	}
 }

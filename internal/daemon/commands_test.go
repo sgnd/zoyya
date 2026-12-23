@@ -1154,3 +1154,12 @@ func TestDoctorShowsTheLastPrune(t *testing.T) {
 		t.Fatalf("log prune after a prune: %+v", c)
 	}
 }
+
+// A prune skipped for a wrong clock is a failed line that says so.
+func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
+	err := errors.Join(store.ErrClockWrong)
+	c := pruneCheck(store.PruneState{At: time.Now(), Err: err}, 30*24*time.Hour)
+	if c.Status != api.CheckFail || !strings.HasPrefix(c.Message, "skipped, clock looks wrong") {
+		t.Fatalf("log prune: %+v", c)
+	}
+}
