@@ -13,11 +13,11 @@ domains='{"data":{"groups":[{"key":"proxy.golang.org","count":4},{"key":"product
 {"key":"productionresultssa1x.blob.core.windows.net","count":1},{"key":"abcdefghijklmnopqrstuvwxyz.evil.example","count":1}]}}'
 rows='{"data":{"connections":[{"program":"/usr/local/go/bin/go","host":"proxy.golang.org","port":443,"direction":"out","account":"secretuser","parents":["bash -c x"]},
 {"program":"/usr/bin/curl","host":"deadbeefcafe1234.evil.example","port":443,"direction":"out","account":"1001"},
-{"program":"/usr/lib/systemd/systemd-resolved","host":"127.0.0.53","port":40001,"direction":"out","account":"1001"},
-{"program":"/usr/lib/systemd/systemd-resolved","host":"168.63.129.16","port":51234,"direction":"out","account":"1001"},
-{"program":"/usr/lib/systemd/systemd-resolved","host":"1.1.1.1","port":853,"direction":"out","account":"1001"},
-{"program":"/usr/bin/curl","host":"8.8.8.8","port":53,"direction":"out","account":"1001"},
-{"program":"/usr/local/go/bin/go","host":"127.0.0.53","port":53,"direction":"out","account":"1001"},
+{"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"127.0.0.53","port":40001,"direction":"out","account":"1001"},
+{"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"168.63.129.16","port":51234,"direction":"out","account":"1001"},
+{"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"1.1.1.1","port":853,"direction":"out","account":"1001"},
+{"program":"/usr/bin/curl","host":"","host_source":"unknown","ip":"8.8.8.8","port":53,"direction":"out","account":"1001"},
+{"program":"/usr/local/go/bin/go","host":"","host_source":"unknown","ip":"127.0.0.53","port":53,"direction":"out","account":"1001"},
 {"program":"/usr/bin/runner","host":"productionresultssa0.blob.core.windows.net","port":0,"direction":"out","account":"1001"},
 {"program":"/usr/bin/runner","host":"productionresultssa0.blob.core.windows.net","direction":"out","account":"1001"}]}}'
 empty='{"data":{}}'
@@ -38,11 +38,14 @@ case $out in *go-build2306337655*) fail "build folder digits kept" ;; esac
 # Only the runner's own result-storage accounts are expected, not any blob
 # account and not the bare domain.
 [ "$(jq -c '.unexpected' <<<"$out")" = '["blob.core.windows.net","evilstore.blob.core.windows.net","other","productionresultssa1x.blob.core.windows.net","productionresultssaevil.blob.core.windows.net"]' ] || fail "unexpected"
+# The rows below follow api.ConnectionRow: a DNS row has no host name
+# (host "", host_source "unknown") and the resolver in ip.
 # DNS replies come from random local ports: one row per program, port 53.
 [ "$(jq -c '[.host_ports[] | select(.port == 53 and .host == null) | [.program, .host, .count]]' <<<"$out")" = '[["/usr/lib/systemd/systemd-resolved",null,2],["/usr/local/go/bin/go",null,1]]' ] || fail "dns rows"
-# DNS to an outside server and DNS over TLS keep their own rows.
-[ "$(jq -c '[.host_ports[] | select(.host == "8.8.8.8") | [.program, .port]]' <<<"$out")" = '[["/usr/bin/curl",53]]' ] || fail "outside dns"
-[ "$(jq -c '[.host_ports[] | select(.host == "1.1.1.1") | [.program, .port]]' <<<"$out")" = '[["/usr/lib/systemd/systemd-resolved",853]]' ] || fail "dns over tls"
+# DNS to an outside server and DNS over TLS keep their own rows, without
+# the IP: a row with no host name shows host "other".
+[ "$(jq -c '[.host_ports[] | select(.host == "other" and .port != 443) | [.program, .port]]' <<<"$out")" = '[["/usr/bin/curl",53],["/usr/lib/systemd/systemd-resolved",853]]' ] || fail "outside dns"
+case $out in *8.8.8.8* | *1.1.1.1* | *127.0.0.53*) fail "output holds an IP" ;; esac
 # Port 0 and no port join the host's row as null.
 [ "$(jq -c '[.host_ports[] | select(.program == "/usr/bin/runner") | [.host, .port, .count]]' <<<"$out")" = '[["productionresultssa0.blob.core.windows.net",null,2]]' ] || fail "port 0 rows"
 [ "$(jq '.account_count' <<<"$out")" = 2 ] || fail "account_count"
