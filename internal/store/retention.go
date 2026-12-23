@@ -201,6 +201,7 @@ func (s *Store) RunPrune(ctx context.Context, interval time.Duration, retention 
 		if ctx.Err() != nil {
 			return
 		}
+		s.warnClock(err)
 		s.setLastPrune(PruneState{At: s.opts.Now(), Result: res, Err: errors.Join(setErr, err)})
 		select {
 		case <-ctx.Done():
@@ -208,6 +209,24 @@ func (s *Store) RunPrune(ctx context.Context, interval time.Duration, retention 
 		case <-t.C:
 		}
 	}
+}
+
+// warnClock writes one line when prunes start to skip for the clock, and
+// one when they prune again.
+func (s *Store) warnClock(err error) {
+	wrong := errors.Is(err, ErrClockWrong)
+	s.pmu.Lock()
+	changed := wrong != s.skipping
+	s.skipping = wrong
+	s.pmu.Unlock()
+	if !changed || s.opts.Warn == nil {
+		return
+	}
+	if wrong {
+		s.opts.Warn("log prune: " + err.Error() + "; nothing is removed by time until the clock is right and zoyyad restarts")
+		return
+	}
+	s.opts.Warn("log prune: resumed, the clock looks right again")
 }
 
 func (s *Store) setLastPrune(p PruneState) {

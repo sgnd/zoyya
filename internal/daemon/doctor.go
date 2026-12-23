@@ -108,7 +108,7 @@ func pruneCheck(p store.PruneState, retention time.Duration) api.Check {
 		return pass(name, keep+"; no prune ran yet")
 	case errors.Is(p.Err, store.ErrClockWrong):
 		return fail(name, fmt.Sprintf("%v; nothing was removed by time at %s", p.Err, p.At.UTC().Format(time.RFC3339)),
-			"set the clock of this machine right, then restart zoyyad with `zoyya service stop` and `zoyya service start`")
+			"set the clock of this machine right, then restart zoyyad with `sudo zoyya service stop` and `sudo zoyya service start`")
 	case p.Err != nil:
 		return fail(name, fmt.Sprintf("the prune at %s did not finish: %v", p.At.UTC().Format(time.RFC3339), p.Err),
 			"check the clock of this machine, then read the log with `zoyya service read`")

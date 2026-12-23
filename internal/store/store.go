@@ -76,6 +76,8 @@ type Options struct {
 	Anchor Anchor
 	// Now is the clock. nil means time.Now.
 	Now func() time.Time
+	// Warn writes one line to the daemon's log. nil writes nothing.
+	Warn func(string)
 
 	// For tests: the schema steps, a fault before a step of an audit write,
 	// a call before each batch of connection rows is written, the deadline of
@@ -157,8 +159,10 @@ type Store struct {
 	// wall clock should be now.
 	opened time.Time
 	folds  map[foldKey]foldRow // owned by flushLoop
-	pmu    sync.Mutex          // guards last
+	pmu    sync.Mutex          // guards last and skipping
 	last   PruneState
+	// skipping says the last prune skipped for the clock.
+	skipping bool
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context

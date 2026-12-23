@@ -87,7 +87,8 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 	defer signal.Stop(hup)
 	// Asked before the log opens, because opening makes it.
 	opts.RanBefore = store.Exists(opts.Paths.State)
-	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
+	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner,
+		Warn: func(l string) { fmt.Fprintln(os.Stderr, "zoyyad:", l) }})
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
 		return serve(ctx, path, opts, hup, nil, logErr, nil, sen, notify, who)

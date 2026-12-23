@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -252,5 +254,44 @@ func TestAnAuditRowFarAheadOfTheClockSkipsThePrune(t *testing.T) {
 	res, err := s.Prune(ctx)
 	if !errors.Is(err, ErrClockWrong) || res.Audit != 0 || count(t, raw(t, o.Dir), "audit") != 3 {
 		t.Fatalf("Prune = %+v, %v; want ErrClockWrong and the audit whole", res, err)
+	}
+}
+
+// RunPrune warns once when it starts to skip for the clock, and once when it
+// prunes again.
+func TestRunPruneWarnsWhenTheSkipStartsAndEnds(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	o.Now = clk.Now
+	var mu sync.Mutex
+	var lines []string
+	o.Warn = func(l string) { mu.Lock(); lines = append(lines, l); mu.Unlock() }
+	s := open(t, o)
+	prune := func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		before := s.LastPrune().At
+		go func() { defer close(done); s.RunPrune(ctx, time.Hour, nil) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for s.LastPrune().At.Equal(before) {
+			if time.Now().After(deadline) {
+				t.Fatal("no prune ran")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+		<-done
+	}
+	clk.Set(t0.Add(48 * time.Hour)) // a jump: the skip starts
+	prune()
+	clk.Set(t0.Add(49 * time.Hour)) // still wrong: no new line
+	prune()
+	clk.Set(t0) // right again: pruning resumes
+	prune()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 2 || !strings.Contains(lines[0], "skipped, clock looks wrong") || !strings.Contains(lines[1], "resumed") {
+		t.Fatalf("warnings %q; want the skip, then the resume", lines)
 	}
 }
