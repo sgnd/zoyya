@@ -43,3 +43,7 @@ ntp.ubuntu.com
 168.63.129.16
 # Cloud instance metadata service of the runner's virtual machine.
 169.254.169.254
+# Resolver of the second GitHub runner image (DNS).
+10.0.0.2
+# Time source of the second GitHub runner image (NTP).
+169.254.169.123
