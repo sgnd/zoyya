@@ -2,7 +2,41 @@
 
 All notable changes to zoyya are listed here.
 
+## v0.1.1
+
+**The same program, now with build provenance**
+
+v0.1.1 replaces v0.1.0 with the same program. Its packages, archives and `SHA256SUMS` now carry a build provenance attestation, so you can check that a download was built by this repository's release workflow.
+
+### ✨ New
+
+- **Build provenance:** each deb, rpm, archive and `SHA256SUMS` of a release is attested by the release workflow, after the workflow checked the files against `SHA256SUMS`.
+
+### Known issues
+
+- Only the mode `silent-allow` is built: nothing is blocked yet. `zoyya config set mode` answers `NOT_BUILT` for every other mode, with the release that brings it.
+- The packages are attested, not yet signed with a package key. Check the file you downloaded against `SHA256SUMS` and with `gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml`.
+- The arm64 packages are built and not yet walked on an arm64 machine.
+- A program that ended before `zoyyad` read it shows as `unknown (NAME)`, with the name the kernel gave.
+- When connections come faster than `zoyyad` reads them, those past the kernel's buffer get no row; `zoyya doctor` counts them.
+- The typed code is weaker than a password: a program that can type into your terminal can answer it. `zoyya status` names the check your machine has.
+- `connection list --group country` and `--denied` answer `NOT_BUILT`.
+
+### Install
+
+```
+sudo apt install ./zoyya_0.1.1_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.1.1-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo zoyya service install
+```
+
+### Rollback
+
+v0.1.1 is the first published release. To take it off: `sudo zoyya service uninstall`, then `sudo apt remove zoyya` or `sudo dnf remove zoyya`.
+
 ## v0.1.0
+
+Tagged, not published on its own: v0.1.1 carries the same program with build provenance.
 
 **See which program on your Linux machine talks to which host**
 
