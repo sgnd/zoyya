@@ -455,10 +455,11 @@ func TestZoyyadRecordsAHandEditInTheAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	rows, err := log.List(context.Background(), store.ListOptions{})
+	page, err := log.List(context.Background(), store.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	rows := page.Rows
 	if len(rows) != 1 {
 		t.Fatalf("rows %+v; want the hand edit", rows)
 	}

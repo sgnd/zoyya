@@ -1,6 +1,10 @@
 package api
 
-import "github.com/sgnd/zoyya/internal/config"
+import (
+	"encoding/json"
+
+	"github.com/sgnd/zoyya/internal/config"
+)
 
 // The data of the answers, as the command line reads them and `-o json`
 // prints them. Every key is snake_case. Inside one API version a field is
@@ -263,4 +267,69 @@ type ServerData struct {
 type HashData struct {
 	SHA256 string `json:"sha256"` // "": rows from before the file was hashed
 	Count  int64  `json:"count"`
+}
+
+// AuditListArgs are the arguments of `audit list`.
+type AuditListArgs struct {
+	// Who keeps the rows of one kind of author: person, agent, management,
+	// break-glass, daemon or file; "": every author.
+	Who   string `json:"who,omitempty"`
+	Since string `json:"since,omitempty"` // RFC 3339; "": from the first row
+	Until string `json:"until,omitempty"` // RFC 3339; "": to the last row
+	// Before keeps the rows below this row number, for the next page; 0:
+	// from the newest.
+	Before int64 `json:"before,omitempty"`
+	// Limit is the most rows of the answer, 1 to 10,000; 0 means 100. An
+	// answer also stops at about 4 MiB, and says More.
+	Limit int `json:"limit,omitempty"`
+}
+
+// AuditListData is the answer of `audit list`: one page of rows, the
+// newest first.
+type AuditListData struct {
+	Accounts string     `json:"accounts"` // AccountsAll or AccountsOwn
+	Entries  []AuditRow `json:"entries"`
+	// More says older rows match too: go on below the last row (Before).
+	More bool `json:"more"`
+}
+
+// AuditRow is one row of the audit: a change, its outcome, a refusal, an
+// answer of the person check, or an event of zoyyad. The store escapes and
+// bounds every text in it.
+type AuditRow struct {
+	Seq int64  `json:"seq"`
+	At  string `json:"at"` // UTC, RFC 3339
+	// Ref is the row this one gives the outcome of; 0 for none.
+	Ref       int64  `json:"ref,omitempty"`
+	Who       string `json:"who"`
+	Account   string `json:"account"` // the user id
+	PID       int32  `json:"pid"`
+	Program   string `json:"program"`
+	AgentName string `json:"agent_name,omitempty"`
+	Command   string `json:"command"`
+	// Args are the arguments as one JSON object of names and texts; a
+	// secret is kept as the first 8 hex digits of its SHA-256.
+	Args    json.RawMessage `json:"args"`
+	DryRun  bool            `json:"dry_run"`
+	Outcome string          `json:"outcome"` // "ok", "pending", "failed", "interrupted" or an error code
+	// StateBefore and StateAfter are hashes of the files before and after.
+	StateBefore string `json:"state_before,omitempty"`
+	StateAfter  string `json:"state_after,omitempty"`
+	Prev        string `json:"prev"` // the hash of the row before
+	Hash        string `json:"hash"`
+}
+
+// AuditHead is one end of the chain: a row number and its hash.
+type AuditHead struct {
+	Seq  int64  `json:"seq"`
+	Hash string `json:"hash"`
+}
+
+// AuditCheckData is the answer of an `audit check` that found the chain
+// whole: the rows it walked, from the last pruned row (row 0 when none
+// was pruned) to the head.
+type AuditCheckData struct {
+	Rows int64     `json:"rows"`
+	From AuditHead `json:"from"`
+	Head AuditHead `json:"head"`
 }

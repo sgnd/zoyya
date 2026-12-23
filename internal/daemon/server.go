@@ -20,9 +20,9 @@
 // person tier, yes or no, is written to the audit. Every other tier above
 // read is refused until it is checked.
 //
-// The reads of connections (connection.go) give a caller the rows of its
-// own account unless it runs as root, and a caller that may be an AI agent
-// none while agent-read is off.
+// The reads of connections (connection.go) and of the audit (audit.go) give
+// a caller the rows of its own account unless it runs as root, and a caller
+// that may be an AI agent none while agent-read is off.
 package daemon
 
 import (

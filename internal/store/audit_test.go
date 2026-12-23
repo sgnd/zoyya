@@ -70,7 +70,7 @@ func TestChainDetectsAnEditedRowWithItsHashRedone(t *testing.T) {
 	o := options(t)
 	s := open(t, o)
 	write(t, s, 5)
-	rows, err := s.List(context.Background(), ListOptions{})
+	rows, err := rowsOf(s.List(context.Background(), ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestChainDetectsAnInsertedRow(t *testing.T) {
 	o := options(t)
 	s := open(t, o)
 	write(t, s, 5)
-	rows, err := s.List(context.Background(), ListOptions{})
+	rows, err := rowsOf(s.List(context.Background(), ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestChangeRecordsBeforeItApplies(t *testing.T) {
 	var during []Row
 	err := s.Change(ctx, e, func(ctx context.Context) (string, error) {
 		var err error
-		during, err = s.List(ctx, ListOptions{})
+		during, err = rowsOf(s.List(ctx, ListOptions{}))
 		return "after", err
 	})
 	if err != nil {
@@ -240,7 +240,7 @@ func TestChangeRecordsBeforeItApplies(t *testing.T) {
 	if len(during) != 1 || during[0].Outcome != OutcomePending {
 		t.Fatalf("rows while applying: %+v; want one pending row", during)
 	}
-	rows, err := s.List(ctx, ListOptions{})
+	rows, err := rowsOf(s.List(ctx, ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestChangeRecordsBeforeItApplies(t *testing.T) {
 	if !errors.Is(err, stop) {
 		t.Fatalf("Change = %v; want the apply error", err)
 	}
-	rows, _ = s.List(ctx, ListOptions{Limit: 1})
+	rows, _ = rowsOf(s.List(ctx, ListOptions{Limit: 1}))
 	if rows[0].Ref != 3 || rows[0].Outcome != "RULE_INVALID" {
 		t.Fatalf("mark %+v; want RULE_INVALID for row 3", rows[0])
 	}
@@ -349,7 +349,7 @@ func TestALockedDatabaseRefusesChangesAndStillAnswersReads(t *testing.T) {
 	if !errors.Is(err, ErrLogFailed) || applied {
 		t.Fatalf("Change = %v, applied %v; want ErrLogFailed and nothing applied", err, applied)
 	}
-	if rows, err := s.List(ctx, ListOptions{}); err != nil || len(rows) != 2 {
+	if rows, err := rowsOf(s.List(ctx, ListOptions{})); err != nil || len(rows) != 2 {
 		t.Fatalf("List while locked: %d rows, %v; want 2", len(rows), err)
 	}
 	wantChecks(t, s, 2)
@@ -699,7 +699,7 @@ func TestOpenAndListNameARowWithAValueTheyCannotRead(t *testing.T) {
 	db = raw(t, o.Dir)
 	do(t, db, "DROP TRIGGER audit_rows_stay")
 	do(t, db, "UPDATE audit SET dry_run = 2 WHERE seq = 2")
-	if _, err := s.List(ctx, ListOptions{}); !errors.As(err, &ce) || ce.Seq != 2 {
+	if _, err := rowsOf(s.List(ctx, ListOptions{})); !errors.As(err, &ce) || ce.Seq != 2 {
 		t.Fatalf("List = %v; want a ChainError at row 2", err)
 	}
 }
@@ -745,7 +745,7 @@ func TestChangeRecordsTheOutcomeAfterTheCallerGaveUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Change = %v; want the outcome recorded", err)
 	}
-	rows, err := s.List(context.Background(), ListOptions{Limit: 1})
+	rows, err := rowsOf(s.List(context.Background(), ListOptions{Limit: 1}))
 	if err != nil || len(rows) != 1 || rows[0].Ref != 1 || rows[0].Outcome != OutcomeOK {
 		t.Fatalf("rows %+v %v; want the ok mark of row 1", rows, err)
 	}
@@ -787,7 +787,7 @@ func TestChangeRecordsAPanicAsInterrupted(t *testing.T) {
 		_ = s.Change(context.Background(), Entry{Who: WhoPerson, Account: "0", Command: "rule create"},
 			func(context.Context) (string, error) { panic("apply broke") })
 	}()
-	rows, err := s.List(context.Background(), ListOptions{})
+	rows, err := rowsOf(s.List(context.Background(), ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,7 +816,7 @@ func TestOpenMarksAChangeACrashLeftPendingAsInterrupted(t *testing.T) {
 	}
 	for range 2 {
 		s = open(t, o)
-		rows, err := s.List(ctx, ListOptions{})
+		rows, err := rowsOf(s.List(ctx, ListOptions{}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -845,3 +845,6 @@ func TestWriterSyncsEveryCommit(t *testing.T) {
 		t.Fatalf("synchronous = %d; want 2 (FULL)", mode)
 	}
 }
+
+// rowsOf is the rows of a page of List.
+func rowsOf(p AuditPage, err error) ([]Row, error) { return p.Rows, err }

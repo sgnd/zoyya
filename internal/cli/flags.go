@@ -70,7 +70,7 @@ var flagDefs = []Flag{
 	{"debug", "", "string", "a category of detailed log lines"},
 	{"format", "", "word", "zoyya, lsrules or lulu"},
 	{"allow", "", "list", "the hosts the command may reach"},
-	{"who", "", "word", "agent or person"},
+	{"who", "", "word", "who made it: person, agent, management, break-glass, daemon or file"},
 }
 
 func flagByName(name string) (Flag, bool) {

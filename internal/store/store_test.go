@@ -295,7 +295,7 @@ func TestPruneWritesWhatItRemovesIntoTheChain(t *testing.T) {
 	write(t, s, 2) // rows 1 and 2 at t0
 	clk.Set(t0.Add(400 * 24 * time.Hour))
 	write(t, s, 1) // row 3
-	before, err := s.List(ctx, ListOptions{})
+	before, err := rowsOf(s.List(ctx, ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestPruneWritesWhatItRemovesIntoTheChain(t *testing.T) {
 	if _, err := s.Prune(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.List(ctx, ListOptions{})
+	rows, err := rowsOf(s.List(ctx, ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestSecretsNeverReachTheDatabase(t *testing.T) {
 		Outcome: OutcomeOK}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.List(context.Background(), ListOptions{})
+	rows, err := rowsOf(s.List(context.Background(), ListOptions{}))
 	if err != nil {
 		t.Fatal(err)
 	}

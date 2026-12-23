@@ -33,25 +33,36 @@ const groupCountry = "country"
 // a person or a script without admin rights reads its own, or every
 // account's when show-other-users is on.
 func (s *Server) connectionReader(ctx context.Context, id Identity) (string, *out.Error) {
-	settings := config.Settings{} // the defaults, when no store is loaded
-	if snap := s.configSnapshot(ctx); snap != nil {
-		settings = snap.Settings()
-	}
-	on := func(key string) bool {
-		v, _ := settings.Get(key)
-		return v.Text == "on"
-	}
-	maybeAgent := id.Caller.Kind == caller.Agent || id.Caller.Kind == caller.Unknown
+	on := s.switches(ctx)
 	switch {
-	case maybeAgent && !on("agent-read"):
+	case maybeAgent(id) && !on("agent-read"):
 		return "", out.Errf(out.ServiceDenied, "a person can let AI agents read it: `zoyya config set agent-read on`",
 			"agent-read is off: an AI agent may not read the connections, and zoyyad cannot rule out that this caller is one")
 	case id.Admin:
 		return "", nil
-	case !maybeAgent && on("show-other-users"):
+	case !maybeAgent(id) && on("show-other-users"):
 		return "", nil
 	}
 	return strconv.FormatUint(uint64(id.UID), 10), nil
+}
+
+// maybeAgent reports whether id may be an AI agent: one was found, or the
+// look at its processes did not finish.
+func maybeAgent(id Identity) bool {
+	return id.Caller.Kind == caller.Agent || id.Caller.Kind == caller.Unknown
+}
+
+// switches reads the settings in force once, the defaults when no store is
+// loaded, and says of a switch whether it is on.
+func (s *Server) switches(ctx context.Context) func(key string) bool {
+	settings := config.Settings{}
+	if snap := s.configSnapshot(ctx); snap != nil {
+		settings = snap.Settings()
+	}
+	return func(key string) bool {
+		v, _ := settings.Get(key)
+		return v.Text == "on"
+	}
 }
 
 func accountsWord(account string) string {
