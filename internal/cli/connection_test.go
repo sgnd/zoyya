@@ -57,22 +57,20 @@ func pages(ps ...api.ConnectionListData) *daemonStub {
 }
 
 func TestConnectionListSendsTheFlagsAsArguments(t *testing.T) {
-	d := pages(api.ConnectionListData{Accounts: "all"})
-	before := time.Now()
-	r := runWith(t, d, false, caller.Person, "connection", "list", "--since", "2h", "--until", "2099-12-23T10:00:00+07:00",
-		"--direction", "outgoing", "--find", "Example", "--focus", "curl")
-	if r.code != 0 {
-		t.Fatalf("exit %d %s %s", r.code, r.stdout, r.stderr)
-	}
-	a := listArgsOf(t, d.reqs[0])
-	since, err := time.Parse(time.RFC3339, a.Since)
-	if err != nil || since.Location() != time.UTC || since.After(before.Add(-2*time.Hour+time.Second)) || since.Before(before.Add(-2*time.Hour-5*time.Second)) {
-		t.Fatalf("since %q", a.Since)
-	}
-	want := api.ConnectionListArgs{Since: a.Since, Until: "2099-12-23T03:00:00Z", Direction: "out", Find: "Example",
-		Focus: "curl", HideSelf: true, Limit: defaultListLimit}
-	if a != want {
-		t.Fatalf("args %+v\nwant %+v", a, want)
+	var d *daemonStub
+	for _, now := range clocks {
+		d = pages(api.ConnectionListData{Accounts: "all"})
+		until, sent := tomorrowAt10(now)
+		r := runAt(t, d, now, "connection", "list", "--since", "2h", "--until", until,
+			"--direction", "outgoing", "--find", "Example", "--focus", "curl")
+		if r.code != 0 {
+			t.Fatalf("at %v: exit %d %s %s", now, r.code, r.stdout, r.stderr)
+		}
+		want := api.ConnectionListArgs{Since: now.Add(-2 * time.Hour).Format(time.RFC3339), Until: sent,
+			Direction: "out", Find: "Example", Focus: "curl", HideSelf: true, Limit: defaultListLimit}
+		if a := listArgsOf(t, d.reqs[0]); a != want || !strings.HasSuffix(a.Until, "T03:00:00Z") {
+			t.Fatalf("at %v: args %+v\nwant %+v", now, a, want)
+		}
 	}
 	if d.reqs[0].Command != "connection list" || d.reqs[0].DryRun {
 		t.Fatalf("request %+v", d.reqs[0])

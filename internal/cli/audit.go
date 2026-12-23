@@ -74,7 +74,7 @@ func runAuditList(c call) (Result, *out.Error) {
 	if _, oe := c.names(0, 0, "no name"); oe != nil {
 		return Result{}, oe
 	}
-	args, limit, oe := c.auditArgs(time.Now())
+	args, limit, oe := c.auditArgs(c.env.now())
 	if oe != nil {
 		return Result{}, oe
 	}

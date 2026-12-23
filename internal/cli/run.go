@@ -46,6 +46,17 @@ type Env struct {
 	OpenKeys func() (Keys, error)
 	// Width is the width of the terminal in columns; nil or 0: not known.
 	Width func() int
+	// Now is the clock that --since and --until count back from. nil:
+	// time.Now.
+	Now func() time.Time
+}
+
+// now is Env.Now, or time.Now.
+func (e Env) now() time.Time {
+	if e.Now == nil {
+		return time.Now()
+	}
+	return e.Now()
 }
 
 // interrupt is Env.Interrupt, or a context that ends only by its cancel.

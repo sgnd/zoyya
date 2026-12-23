@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/config"
@@ -61,6 +62,35 @@ func runWith(t *testing.T, d *daemonStub, terminal bool, who caller.Kind, args .
 	}
 	code := Run(args, env)
 	return ran{code, o.String(), e.String()}
+}
+
+// runAt runs zoyya for a person, with no terminal, and its clock at now.
+func runAt(t *testing.T, d *daemonStub, now time.Time, args ...string) ran {
+	t.Helper()
+	var o, e bytes.Buffer
+	env := Env{Stdout: &o, Stderr: &e, Version: "9.9.9", Daemon: d.Do, Now: func() time.Time { return now },
+		Caller: func() caller.Caller { return caller.Caller{Kind: caller.Person} }}
+	code := Run(args, env)
+	return ran{code, o.String(), e.String()}
+}
+
+// clocks are the times the tests of --since and --until run at: a time
+// with a fraction of a second, the day two tests with a fixed --until
+// stopped passing (2026-12-23), and one far past any fixed time a test
+// might name. A test that passes at all three counts from its clock.
+var clocks = []time.Time{
+	time.Date(2026, 12, 23, 9, 30, 15, 500_000_000, time.UTC),
+	time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC),
+	time.Date(2150, 6, 1, 12, 0, 0, 0, time.UTC),
+}
+
+// tomorrowAt10 is 10:00 of the day after now, in UTC+7, as a person types
+// it, and the same time in UTC, as zoyyad gets it: always after now.
+func tomorrowAt10(now time.Time) (typed, sent string) {
+	zone := time.FixedZone("UTC+7", 7*3600)
+	d := now.In(zone).AddDate(0, 0, 1)
+	at := time.Date(d.Year(), d.Month(), d.Day(), 10, 0, 0, 0, zone)
+	return at.Format(time.RFC3339), at.UTC().Format(time.RFC3339)
 }
 
 func jsonOf(t *testing.T, r ran) envelope {
