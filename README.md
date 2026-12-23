@@ -2,7 +2,7 @@
 
 A per-program firewall and network monitor from the command line. Open source, for your own Mac, Linux or Windows machine, for people and AI agents.
 
-> **Status: design stage.** The command table and the first part of the daemon are in place, and no firewall command is built yet. The planned work is in the [issues](https://github.com/sgnd/zoyya/issues).
+> **Status: v0.1.0, Linux only.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks nothing yet. Rules, questions, the retention of the log, macOS and Windows come in later releases. The changes of each release are in the [changelog](CHANGELOG.md); the planned work is in the [issues](https://github.com/sgnd/zoyya/issues).
 
 ## What it will do
 

@@ -66,7 +66,7 @@ var help = []KeyHelp{
 		Choices: onOff("a person or script of any account sees every account's connections; an AI agent sees its own", "an account sees its own connections")},
 	{Key: "agent-read", About: "Let an AI agent read the connection list", Default: "on", Enumerated: true,
 		Choices: onOff("an agent may read it, its own account's unless it runs as root", "an agent may not read it")},
-	{Key: "retention", About: "How long zoyya keeps the connection log", Default: "30d",
+	{Key: "retention", About: "How long zoyya will keep the connection log; nothing is removed yet", Default: "30d",
 		Choices: []Choice{{"SPAN", "a span such as 30d, up to 366d"}}},
 	{Key: "dns.resolver", About: "The encrypted DNS resolver", Default: "off",
 		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},
