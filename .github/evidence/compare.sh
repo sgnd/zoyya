@@ -7,8 +7,8 @@
 #   compare.sh table ZOYYA.json CAPTURE.json >table.md
 #
 # tie does the part of the usual way that a script can do. SYNS.txt is
-# `tcpdump -nn -r CAP 'tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn'`, one
-# line per new outgoing TCP connection. DNS.txt is `tcpdump -nn -r CAP 'udp
+# `tcpdump -nn -r CAP` with a filter for a SYN without ACK, IPv4 and IPv6;
+# only lines marked "Out" and not to loopback count. DNS.txt is `tcpdump -nn -r CAP 'udp
 # src port 53'`, whose answers give a name to an address. SS.txt is the
 # output of `ss -tnpH` taken once a second during the build. A connection is
 # tied to a program when a snapshot shows the same local port and remote
@@ -24,11 +24,15 @@ tie() {
 	# Address and port in tcpdump text are a.b.c.d.port; in ss a.b.c.d:port.
 	awk '
 		FILENAME == ARGV[1] {
-			for (i = 1; i < NF; i++) if ($i == ">" && $(i - 1) ~ /^[0-9.]+$/) {
+			# Only SYNs the runner sends ("Out"), IPv4 and IPv6, not to
+			# loopback.
+			if ($0 !~ / Out +IP6? /) next
+			for (i = 1; i < NF; i++) if ($i == ">" && $(i - 1) ~ /^[0-9a-fA-F.:]+$/) {
 				src = $(i - 1); dst = $(i + 1); sub(/:$/, "", dst)
 				sp = src; sub(/.*\./, "", sp)
 				dp = dst; sub(/.*\./, "", dp)
 				da = dst; sub(/\.[0-9]+$/, "", da)
+				if (da ~ /^127\./ || da == "::1") break
 				k = sp " " da " " dp
 				if (!(k in seen)) { seen[k] = 1; conn[++n] = k; addr[k] = da }
 				break
@@ -40,15 +44,17 @@ tie() {
 			name = ""
 			for (i = 1; i < NF; i++) {
 				if ($i == "A?" || $i == "AAAA?") name = $(i + 1)
-				if ($i == "A" && name != "") { a = $(i + 1); sub(/[,]$/, "", a); named[a] = 1 }
+				if (($i == "A" || $i == "AAAA") && name != "") { a = $(i + 1); sub(/[,]$/, "", a); named[a] = 1 }
 			}
 			next
 		}
 		{
 			# ss -tnpH: state recv send local peer users:(("prog",pid=1,fd=3))
 			if (NF < 6) next
+			# IPv6 reads [2001:db8::1]:443.
 			lp = $4; sub(/.*:/, "", lp)
 			pa = $5; pp = pa; sub(/.*:/, "", pp); sub(/:[0-9]+$/, "", pa)
+			gsub(/[][]/, "", pa)
 			prog = $6; sub(/^users:\(\("/, "", prog); sub(/".*/, "", prog)
 			owner[lp " " pa " " pp] = prog
 		}
@@ -80,11 +86,14 @@ table() {
 		"|---|---|---|",
 		row("Tools, as the runner printed them"; $z.tools | tools; $c.tools | tools),
 		row("Steps a person types"; $z.steps | length; $c.steps | length),
-		row("Wall time to the answer, the build itself left out"; $z.seconds | min; $c.seconds | min),
-		row("The build itself"; $z.build_seconds | min; $c.build_seconds | min),
+		row("Setup: install and start, before the build"; $z.setup_seconds | min; $c.setup_seconds | min),
+		row("Build and test, the same span on both sides"; $z.build_seconds | min; $c.build_seconds | min),
+		row("Reading the answer after the build, scripted part only"; $z.read_seconds | min; $c.read_seconds | min),
 		row("Size of the tools on disk"; $z.tool_bytes | mib; $c.tool_bytes | mib),
 		row("Size of the data they keep"; $z.data_bytes | mib; $c.data_bytes | mib),
-		row("Outgoing connections seen"; "\($z.connections), TCP and UDP"; "\($c.connections), new TCP only"),
+		row("What is counted"; "rows zoyya records with direction out and protocol tcp, IPv4 and IPv6, not to loopback";
+			"SYN without ACK sent by the runner (tcpdump \"Out\"), IPv4 and IPv6, not to loopback; a repeated SYN counts once"),
+		row("Outgoing TCP connections seen"; $z.connections; $c.connections),
 		row("Names the program"; "yes, by full path (\($z.programs) programs)";
 			"by command name, for \($c.tied_to_program) of \($c.connections) connections (\($c.programs) programs); the rest needs a person"),
 		row("Names the host"; "yes (\($z.hosts) hosts)";
@@ -92,7 +101,8 @@ table() {
 		row("Names the AI agent"; $z.agent; $c.agent),
 		row("What a person must know beforehand"; $z.know | list; $c.know | list),
 		row("The steps"; $z.steps | list; $c.steps | list),
-		row("What it does not replace"; $z.not_replaced | list; $c.not_replaced | list)
+		row("What it does not replace"; $z.not_replaced | list; $c.not_replaced | list),
+		row("Also used, not measured here"; "connect-event tools that also name the program: auditd with a connect rule, bpftrace, bcc tcpconnect"; "")
 	'
 }
 
