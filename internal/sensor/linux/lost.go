@@ -30,7 +30,7 @@ const (
 func lostCheck(n uint64, err error) sensor.Check {
 	return lostLine("lost records", n, err,
 		fmt.Sprintf("%d connect(s) since zoyyad started are not in the log: the ring was full", n),
-		"no connect was lost since zoyyad started")
+		"no connect was lost at the kernel ring since zoyyad started; the log rows line says what the log kept")
 }
 
 // lostProcCheck is the doctor line of the exec and fork records lost.
@@ -48,7 +48,7 @@ func lostProcCheck(n uint64, err error) sensor.Check {
 func sendSkippedCheck(n uint64, err error) sensor.Check {
 	const name = "skipped send records"
 	if err != nil || n == 0 {
-		return lostLine(name, n, err, "", "no UDP send was left out of the log since zoyyad started")
+		return lostLine(name, n, err, "", "no UDP send was left off the kernel ring since zoyyad started")
 	}
 	return sensor.Check{Name: name, Status: sensor.OK, Message: fmt.Sprintf(
 		"%d UDP send(s) since zoyyad started are not in the log: the ring was over half full, "+

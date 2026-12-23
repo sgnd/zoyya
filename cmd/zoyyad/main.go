@@ -143,6 +143,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 		obs.Run(sctx)
 	}()
 	sensed := runSensor(sctx, sen, obs)
+	pruned := runPrune(sctx, log, cfg)
 	err = srv.Serve(ctx, ln)
 	// Said before the teardown, so a slow one is not taken for a missed
 	// watchdog ping, which systemd would restart.
@@ -152,7 +153,40 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	<-watched
 	<-sensed
 	<-observed
+	<-pruned
 	return err
+}
+
+// runPrune prunes log every store.PruneEvery, with the retention in force in
+// cfg, until ctx ends, and closes the channel it returns when it stopped.
+// With no log there is nothing to prune.
+func runPrune(ctx context.Context, log *store.Store, cfg *config.Store) <-chan struct{} {
+	done := make(chan struct{})
+	if log == nil {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		log.RunPrune(ctx, store.PruneEvery, retentionOf(cfg))
+	}()
+	return done
+}
+
+// retentionOf returns the retention in force in cfg at each call; 0, the
+// store's default, when it cannot be read.
+func retentionOf(cfg *config.Store) func() time.Duration {
+	return func() time.Duration {
+		v, ok := cfg.Current().Settings().Get("retention")
+		if !ok {
+			return 0
+		}
+		e, err := rules.ParseExpiry(v.Text)
+		if err != nil || e.Kind != rules.ExpiresAfter {
+			return 0
+		}
+		return e.Span
+	}
 }
 
 // rulesOf returns the rules in force in cfg, with the query of the active
