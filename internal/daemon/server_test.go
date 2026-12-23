@@ -431,7 +431,14 @@ func TestASlowClientIsCutOff(t *testing.T) {
 
 func TestConcurrentClients(t *testing.T) {
 	const n = 32
-	h := start(t, Config{Ancestors: noAgent, Limits: Limits{MaxConnsPerAccount: n, MaxConns: n, RateBurst: n}}, nil)
+	// The clients are not root, so the places kept for root are not theirs:
+	// size MaxConns from the same rootPlaces the server admits by.
+	lim := Limits{MaxConnsPerAccount: n, MaxConns: n, RateBurst: n}
+	lim.MaxConns += lim.rootPlaces()
+	if free := lim.MaxConns - lim.rootPlaces(); free < n {
+		t.Fatalf("%d places free to non-root clients, want %d", free, n)
+	}
+	h := start(t, Config{Ancestors: noAgent, Limits: lim}, nil)
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	for range n {
