@@ -119,13 +119,16 @@ PY
 # When zoyya prints "Type this code ...: CODE", it types the code (ANSWER
 # @code) or ANSWER; when polkit's pkttyagent asks to choose an identity, it
 # picks the account named in WALK_USER; when it asks for a password, it
-# types PASSWORD. It prints what the terminal showed (at most 3000 bytes,
+# types PASSWORD, or the value of WALK_PASSWORD for PASSWORD @walk, so the
+# walk's password never shows in the log. It prints what the terminal showed (at most 3000 bytes,
 # as the job log hides what follows a huge line) and exits with CMD's exit
 # code; after 90 seconds it stops CMD and exits 124.
 confirm_in_pty() {
 	python3 - "$@" <<'PY'
 import os, pty, re, select, signal, sys, time
 answer, password, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+if password == "@walk":
+    password = os.environ.get("WALK_PASSWORD", "")
 user = os.environ.get("WALK_USER", "")
 pid, fd = pty.fork()
 if pid == 0:
@@ -307,11 +310,12 @@ echo "the person check expected here: $([ $polkit_ok = yes ] && echo polkit || e
 # knows.
 WALK_USER=zoyyawalk
 export WALK_USER
-walk_password=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+WALK_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+export WALK_PASSWORD
 admin_group=wheel
 getent group wheel >/dev/null || admin_group=sudo
 expect 0 useradd -m -G "$admin_group" "$WALK_USER"
-printf '%s:%s\n' "$WALK_USER" "$walk_password" | chpasswd
+printf '%s:%s\n' "$WALK_USER" "$WALK_PASSWORD" | chpasswd
 ok "the walk's account $WALK_USER is in $admin_group, with a password"
 
 say "Edge: the package of another architecture is refused, and nothing is installed"
@@ -698,7 +702,7 @@ if active; then ok "zoyyad runs on after a wrong answer"; else fail "a wrong ans
 
 say "service stop confirmed by a person at a terminal"
 if [ "$want_kind" = polkit ]; then
-	expect 0 confirm_in_pty @code "$walk_password" "$zbin" service stop -o text
+	expect 0 confirm_in_pty @code @walk "$zbin" service stop -o text
 	has "AUTHENTICATION COMPLETE"
 else
 	expect 0 confirm_in_pty @code "" "$zbin" service stop -o text
@@ -712,14 +716,35 @@ until_ok 30 active
 pid=$(mainpid)
 
 say "The audit holds every answer of the person tier"
-expect 0 zoyya audit list -o json
-refused=$(json "sum(1 for r in e['data']['entries'] if r['command']=='service stop' and r['outcome']=='NEEDS_PERSON' and 'person-check' in r['args'])")
-confirmed=$(json "sum(1 for r in e['data']['entries'] if r['command']=='service stop' and r['outcome']=='ok' and r['who']=='person' and r['args'].get('person-check')=='$want_kind')")
-agents=$(json "sum(1 for r in e['data']['entries'] if r['command']=='service stop' and r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r.get('agent_name')=='An AI agent')")
+# zoyyad serves audit list and audit check; the command line has no
+# command for them yet (NOT_BUILT), so the walk reads the audit rows from
+# the log, read-only, and doctor checks the chain.
+audit_rows() {
+	python3 - <<'PY'
+import json, sqlite3
+db = sqlite3.connect("file:/var/lib/zoyya/zoyya.db?mode=ro", uri=True)
+rows = [dict(zip(("who", "agent_name", "command", "args", "outcome"), r)) for r in
+        db.execute("SELECT who, agent_name, command, args, outcome FROM audit WHERE command = 'service stop' ORDER BY seq")]
+for r in rows:
+    r["args"] = json.loads(r["args"])
+print(json.dumps({"data": {"entries": rows}}))
+PY
+}
+expect 0 audit_rows
+# Four refusals: no terminal, a code on standard input, the agent above
+# sudo, the wrong answer.
+refused=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and 'person-check' in r['args'])")
+confirmed=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='ok' and r['who']=='person' and r['args'].get('person-check')=='$want_kind')")
+agents=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r['agent_name']=='An AI agent')")
 if [ "$refused" -ge 4 ]; then ok "$refused refusals of service stop are written"; else fail "$refused refusals of service stop are written, want at least 4"; fi
 if [ "$confirmed" = 1 ]; then ok "the yes is written, by a person, with the $want_kind check"; else fail "$confirmed yeses with the $want_kind check are written, want 1"; fi
 if [ "$agents" -ge 1 ]; then ok "the refusal of the agent names it"; else fail "no refusal names the agent"; fi
-expect 0 zoyya audit check -o text
+expect 0 zoyya doctor -o json
+if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='audit chain'][0]")" = ok ]; then
+	ok "doctor: the audit chain checks with the rows of the person check"
+else
+	fail "doctor: the audit chain does not check"
+fi
 
 say "A killed zoyyad comes back (Restart=on-failure)"
 n=$(restarts)
@@ -801,7 +826,7 @@ if [ -d /var/lib/zoyya ]; then ok "the log is still there"; else fail "a refused
 
 say "service uninstall --keep-data confirmed by a person at a terminal"
 if [ "$want_kind" = polkit ]; then
-	expect 0 confirm_in_pty @code "$walk_password" "$zbin" service uninstall --keep-data -o text
+	expect 0 confirm_in_pty @code @walk "$zbin" service uninstall --keep-data -o text
 else
 	expect 0 confirm_in_pty @code "" "$zbin" service uninstall --keep-data -o text
 fi
