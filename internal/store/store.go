@@ -22,7 +22,8 @@ const FileName = "zoyya.db"
 // The defaults and bounds of Options.
 const (
 	DefaultRetention = 30 * 24 * time.Hour
-	MaxRetention     = 365 * 24 * time.Hour
+	// MaxRetention is the longest span the retention setting takes.
+	MaxRetention = 366 * 24 * time.Hour
 	// AuditKeep is how long audit rows are kept at least, whatever the
 	// retention of the rest.
 	AuditKeep        = 365 * 24 * time.Hour
@@ -51,8 +52,9 @@ type Options struct {
 	// Owner is the account that may own the files and folders besides root.
 	// zoyyad runs as root and leaves it 0.
 	Owner uint32
-	// Retention is how long connections and questions are kept: 0 means
-	// DefaultRetention; more than MaxRetention or less than 0 is refused.
+	// Retention is how long connections and questions are kept at first:
+	// 0 means DefaultRetention; more than MaxRetention or less than 0 is
+	// refused. SetRetention changes it while the store is open.
 	Retention time.Duration
 	// AuditKeep is how long audit rows are kept: 0 means AuditKeep; less is
 	// refused.
@@ -133,6 +135,11 @@ type Store struct {
 	quit    chan struct{}
 	flushed chan struct{}
 	stats   stats
+	// retention is how long Prune keeps connections and questions.
+	retention atomic.Int64
+	folds     map[foldKey]foldRow // owned by flushLoop
+	pmu       sync.Mutex          // guards last
+	last      PruneState
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context
@@ -143,7 +150,7 @@ type Store struct {
 }
 
 type stats struct {
-	dropped, invalid, failed, written atomic.Uint64
+	dropped, invalid, failed, written, folded, pruned atomic.Uint64
 }
 
 // Open opens the log in o.Dir, made when it is missing, and brings its
@@ -169,6 +176,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{opts: o, dir: dir, path: path}
+	s.retention.Store(int64(o.Retention))
 	if s.w, err = sql.Open("sqlite", dsn(path, false)); err != nil {
 		return nil, err
 	}

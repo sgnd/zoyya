@@ -49,12 +49,15 @@ type Stats struct {
 	Dropped uint64 `json:"dropped"` // the queue was full, or the log was closed
 	Invalid uint64 `json:"invalid"` // a field outside its list of values
 	Failed  uint64 `json:"failed"`  // the disk refused the batch
+	Folded  uint64 `json:"folded"`  // written as a repeat of a row before it
+	Pruned  uint64 `json:"pruned"`  // removed by Prune for age or size
 }
 
 // Stats returns the counts so far.
 func (s *Store) Stats() Stats {
 	return Stats{Written: s.stats.written.Load(), Dropped: s.stats.dropped.Load(),
-		Invalid: s.stats.invalid.Load(), Failed: s.stats.failed.Load()}
+		Invalid: s.stats.invalid.Load(), Failed: s.stats.failed.Load(),
+		Folded: s.stats.folded.Load(), Pruned: s.stats.pruned.Load()}
 }
 
 // Observe queues one connection row. It never blocks: when the queue is
@@ -134,11 +137,13 @@ func (s *Store) writeBatch(batch []Connection) {
 	if len(valid) == 0 {
 		return
 	}
-	if err := s.insertConnections(ctx, valid); err != nil {
+	folded, err := s.insertConnections(ctx, valid)
+	if err != nil {
 		s.stats.failed.Add(uint64(len(valid)))
 		return
 	}
 	s.stats.written.Add(uint64(len(valid)))
+	s.stats.folded.Add(uint64(folded))
 }
 
 func oneOf(v string, set ...string) bool {
@@ -175,46 +180,139 @@ func parentsJSON(ps []string) string {
 	return string(b)
 }
 
-// insertConnections writes one batch. Only flushLoop calls it, and the
-// database stays open until flushLoop ends.
-func (s *Store) insertConnections(ctx context.Context, batch []Connection) error {
+// FoldWindow is how long after a connection row the same connection again
+// is counted on that row (repeat_count, last_seen_at) instead of a row of
+// its own, so a program that connects over and over fills the log slowly.
+const FoldWindow = time.Minute
+
+// foldMax bounds the rows the writer remembers to fold into.
+const foldMax = 4096
+
+// foldKey is every field of a connection row but its times.
+type foldKey struct {
+	account, parents, direction, host, hostSource, ip, protocol, verdict, decidedBy, ruleOrigin, mode string
+	program, via                                                                                      int64 // via 0: none
+	port, rule                                                                                        int   // rule 0: none
+}
+
+// foldRow is a row the writer may fold into: its id and its first time.
+type foldRow struct {
+	id int64
+	at time.Time
+}
+
+// foldInto returns the row a connection of key seen at seen folds into.
+// Only flushLoop calls it.
+func (s *Store) foldInto(key foldKey, seen time.Time) (foldRow, bool) {
+	r, ok := s.folds[key]
+	if !ok || seen.Before(r.at) || seen.Sub(r.at) > FoldWindow {
+		return foldRow{}, false
+	}
+	return r, true
+}
+
+// remember keeps the row a connection of key was written to; when the
+// table is full it first forgets the rows that cannot take a fold any more
+// at seen, and all of them when that frees nothing.
+func (s *Store) remember(key foldKey, r foldRow) {
+	if s.folds == nil || len(s.folds) >= foldMax {
+		if s.folds == nil {
+			s.folds = make(map[foldKey]foldRow)
+		}
+		for k, old := range s.folds {
+			if r.at.Sub(old.at) > FoldWindow {
+				delete(s.folds, k)
+			}
+		}
+		if len(s.folds) >= foldMax {
+			clear(s.folds)
+		}
+	}
+	s.folds[key] = r
+}
+
+// insertConnections writes one batch and returns how many of its rows were
+// folded into a row before them. Only flushLoop calls it, and the database
+// stays open until flushLoop ends.
+func (s *Store) insertConnections(ctx context.Context, batch []Connection) (folded int, err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }() // after Commit it does nothing
+	defer func() {
+		_ = tx.Rollback() // after Commit it does nothing
+		if err != nil {
+			// The rows of this batch are not on disk: forget them all.
+			clear(s.folds)
+		}
+	}()
 	now := s.now()
 	for _, c := range batch {
 		pid, err := programID(ctx, tx, c.Program, now)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		var via, rule any
+		var via int64
 		if c.Via != nil && c.Via.Path != "" {
 			if via, err = programID(ctx, tx, *c.Via, now); err != nil {
-				return err
+				return 0, err
 			}
-		}
-		if c.RuleNumber > 0 {
-			rule = c.RuleNumber
 		}
 		seen := c.SeenAt
 		if seen.IsZero() {
 			seen = s.opts.Now()
 		}
-		at := seen.UTC().Format(timeFormat)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO connections (seen_at, last_seen_at, account,
+		seen = seen.UTC().Truncate(time.Second)
+		at := seen.Format(timeFormat)
+		k := foldKey{account: clean(c.Account, MaxShort), parents: parentsJSON(c.Parents), direction: c.Direction,
+			host: clean(c.Host, MaxHost), hostSource: c.HostSource, ip: clean(c.IP, MaxShort),
+			protocol: clean(c.Protocol, MaxShort), verdict: c.Verdict, decidedBy: c.DecidedBy,
+			ruleOrigin: clean(c.RuleOrigin, MaxShort), mode: clean(c.Mode, MaxShort),
+			program: pid, via: via, port: int(c.Port), rule: c.RuleNumber}
+		var viaArg, ruleArg any
+		if via != 0 {
+			viaArg = via
+		}
+		if k.rule > 0 {
+			ruleArg = k.rule
+		}
+		vals := []any{k.account, k.program, viaArg, k.parents, k.direction, k.host, k.hostSource, k.ip, k.port,
+			k.protocol, k.verdict, k.decidedBy, k.ruleOrigin, ruleArg, k.mode}
+		if r, ok := s.foldInto(k, seen); ok {
+			// Every field is compared again: the row may have been pruned,
+			// hidden, or its id taken by another row since.
+			res, err := tx.ExecContext(ctx, `UPDATE connections SET repeat_count = repeat_count + 1,
+				last_seen_at = max(last_seen_at, ?) WHERE id = ? AND seen_at = ? AND hidden = 0
+				AND account = ? AND program_id = ? AND via_program_id IS ? AND parents = ? AND direction = ?
+				AND host = ? AND host_source = ? AND ip = ? AND port = ? AND protocol = ?
+				AND verdict = ? AND decided_by = ? AND rule_origin = ? AND rule_number IS ? AND mode = ?`,
+				append([]any{at, r.id, r.at.Format(timeFormat)}, vals...)...)
+			if err != nil {
+				return 0, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			if n == 1 {
+				folded++
+				continue
+			}
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO connections (seen_at, last_seen_at, account,
 			program_id, via_program_id, parents, direction, host, host_source, ip, port, protocol,
 			verdict, decided_by, rule_origin, rule_number, mode)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			at, at, clean(c.Account, MaxShort), pid, via, parentsJSON(c.Parents), c.Direction,
-			clean(c.Host, MaxHost), c.HostSource, clean(c.IP, MaxShort), int(c.Port),
-			clean(c.Protocol, MaxShort), c.Verdict, c.DecidedBy, clean(c.RuleOrigin, MaxShort), rule,
-			clean(c.Mode, MaxShort)); err != nil {
-			return err
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			append([]any{at, at}, vals...)...).Scan(&id); err != nil {
+			return 0, err
 		}
+		s.remember(k, foldRow{id: id, at: seen})
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return folded, nil
 }
 
 // programID returns the id of a program identity, made when it is new.
@@ -514,9 +612,10 @@ type GroupPage struct {
 	More   bool // groups past this page match too
 }
 
-// ConnectionGroups counts the rows q chooses per program, domain or server,
+// ConnectionGroups counts the connections q chooses per program, domain or server,
 // the largest group first, then by key: the page after offset groups, at
-// most q.Limit of them and MaxPageBytes of keys. q.Follow, q.Before and
+// most q.Limit of them and MaxPageBytes of keys. A folded row counts as
+// its repeats, and its last repeat is its group's last time. q.Follow, q.Before and
 // q.After are not used.
 func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by string, offset int) (GroupPage, error) {
 	q.Follow, q.Before, q.After = false, 0, 0
@@ -534,7 +633,7 @@ func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by stri
 	var page GroupPage
 	err = s.readTx(ctx, func(tx *sql.Tx) error {
 		w, args := q.where()
-		rows, err := tx.QueryContext(ctx, "SELECT "+key+", count(*), min(c.seen_at), max(c.seen_at)"+
+		rows, err := tx.QueryContext(ctx, "SELECT "+key+", sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at)"+
 			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+
 			" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?", append(args, q.Limit+1, offset)...)
 		if err != nil {
@@ -649,7 +748,7 @@ func (s *Store) ProgramStats(ctx context.Context, path, account string) (st Prog
 	args := []any{path, account, account}
 	err = s.readTx(ctx, func(tx *sql.Tx) error {
 		var first, last sql.NullString
-		if err := tx.QueryRowContext(ctx, "SELECT count(*), min(c.seen_at), max(c.seen_at), count(DISTINCT c.account),"+
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(c.repeat_count), 0), min(c.seen_at), max(c.last_seen_at), count(DISTINCT c.account),"+
 			" count(DISTINCT lower(c.host) || ' ' || CASE WHEN c.host = '' THEN c.ip ELSE '' END || ' ' || c.port || ' ' || c.protocol)"+
 			from, args...).Scan(&st.Count, &first, &last, &st.Accounts, &st.Servers); err != nil {
 			return err
@@ -664,7 +763,7 @@ func (s *Store) ProgramStats(ctx context.Context, path, account string) (st Prog
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT lower(c.host), CASE WHEN c.host = '' THEN c.ip ELSE '' END, c.port, c.protocol,"+
-			" count(*), max(c.seen_at)"+from+" GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC, 6 DESC LIMIT ?", append(args, MaxServers)...)
+			" sum(c.repeat_count), max(c.last_seen_at)"+from+" GROUP BY 1, 2, 3, 4 ORDER BY 5 DESC, 6 DESC LIMIT ?", append(args, MaxServers)...)
 		if err != nil {
 			return err
 		}
@@ -679,7 +778,7 @@ func (s *Store) ProgramStats(ctx context.Context, path, account string) (st Prog
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		hrows, err := tx.QueryContext(ctx, "SELECT p.sha256, count(*)"+from+" GROUP BY 1 ORDER BY 2 DESC, 1", args...)
+		hrows, err := tx.QueryContext(ctx, "SELECT p.sha256, sum(c.repeat_count)"+from+" GROUP BY 1 ORDER BY 2 DESC, 1", args...)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
@@ -28,9 +29,14 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkConfigFile("rules file", config.RulesFile),
 		s.checkConfigFile("settings file", config.SettingsFile),
 		s.checkAudit(ctx),
+	}
+	if s.cfg.Audit != nil {
+		checks = append(checks, logRowsCheck(s.cfg.Audit.Stats()), pruneCheck(s.cfg.Audit.LastPrune(), s.cfg.Audit.Retention()))
+	}
+	checks = append(checks,
 		s.checkLastGood(),
 		s.checkPerson(ctx),
-	}
+	)
 	checks = append(checks, s.sensorChecks()...)
 	if s.cfg.Sensor != nil && s.cfg.Lookups != nil {
 		checks = append(checks, lookupsCheck(s.cfg.Lookups.Counts()))
@@ -73,6 +79,53 @@ func lookupsCheck(c names.Counts) api.Check {
 		"%d not confirmed because the resolver answered without the address, %d because the lookup timed out or failed; "+
 		"%d request(s) skipped because %d lookups ran already, %d because a process asked more than %d times in a second",
 		c.Started, c.Confirmed, c.Failed, c.Errors, c.Full, names.MaxLookups, c.TooOften, names.LookupsPerProcess))
+}
+
+// logRowsCheck is the doctor line of the connection rows the log did not
+// keep since zoyyad started: dropped at its queue, refused as invalid, or
+// refused by the disk. Any of them is a fault: a connect that happened is
+// not in the record. Folded and pruned rows are said, not faults.
+func logRowsCheck(st store.Stats) api.Check {
+	const name = "log rows"
+	kept := fmt.Sprintf("%d connection row(s) written since zoyyad started, %d of them counted as repeats of a row before them; "+
+		"%d removed by retention or the size cap", st.Written, st.Folded, st.Pruned)
+	lost := st.Dropped + st.Invalid + st.Failed
+	if lost == 0 {
+		return pass(name, kept+"; none lost")
+	}
+	return fail(name, fmt.Sprintf("%d connection row(s) since zoyyad started are not in the log: %d dropped because the queue was full "+
+		"or the log was closed, %d not valid, %d refused by the disk; %s", lost, st.Dropped, st.Invalid, st.Failed, kept),
+		"look for a flood of connects in `zoyya connection list --group program --since 1h`, and for disk faults with `zoyya service read`")
+}
+
+// pruneCheck is the doctor line of the last prune of the log. A prune that
+// failed, or left the audit whole because of the clock, is a fault.
+func pruneCheck(p store.PruneState, retention time.Duration) api.Check {
+	const name = "log prune"
+	keep := fmt.Sprintf("connections are kept %s", spanText(retention))
+	switch {
+	case p.At.IsZero():
+		return pass(name, keep+"; no prune ran yet")
+	case p.Err != nil:
+		return fail(name, fmt.Sprintf("the prune at %s did not finish: %v", p.At.UTC().Format(time.RFC3339), p.Err),
+			"check the clock of this machine, then read the log with `zoyya service read`")
+	}
+	r := p.Result
+	msg := fmt.Sprintf("%s; the prune at %s removed %d connection(s), %d question(s), %d traffic row(s) and %d audit row(s); the log holds %d bytes",
+		keep, p.At.UTC().Format(time.RFC3339), r.Connections, r.Requests, r.Traffic, r.Audit, r.Bytes)
+	if r.OverCap {
+		return fail(name, msg+", over the size cap even with no connection left",
+			"the audit and the kept data fill the cap: free disk space and read the log with `zoyya service read`")
+	}
+	return pass(name, msg)
+}
+
+// spanText is a retention as days, or hours under a day.
+func spanText(d time.Duration) string {
+	if d%(24*time.Hour) == 0 {
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	}
+	return d.String()
 }
 
 func fail(name, message, fix string) api.Check {
