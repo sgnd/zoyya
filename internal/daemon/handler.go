@@ -185,7 +185,8 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 	if id.Admin {
 		cd.Account = "admin"
 	}
-	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx)}
+	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx),
+		Person: s.personData(ctx)}
 	if snap := s.configSnapshot(ctx); snap != nil {
 		mode := snap.Mode()
 		sd.Mode, sd.FailAction = string(mode), config.FailAction(mode)

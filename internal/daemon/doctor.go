@@ -29,6 +29,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkConfigFile("settings file", config.SettingsFile),
 		s.checkAudit(ctx),
 		s.checkLastGood(),
+		s.checkPerson(ctx),
 	}
 	checks = append(checks, s.sensorChecks()...)
 	if s.cfg.Sensor != nil && s.cfg.Lookups != nil {
@@ -155,6 +156,29 @@ func (s *Server) checkAudit(ctx context.Context) api.Check {
 		return fail(name, "the log cannot be read", "read the log with `zoyya service read`")
 	}
 	return pass(name, fmt.Sprintf("%d rows check, up to row %d", res.Rows, res.Head.Seq))
+}
+
+// checkPerson says what the person check of this machine is, what it stops
+// and what it cannot stop. A typed code is weaker than a password, not a
+// fault of the install: it passes and says so. A system with no person
+// check built yet shows it as not installed; a check that can run nothing
+// fails.
+func (s *Server) checkPerson(ctx context.Context) api.Check {
+	const name = "person check"
+	if s.cfg.Person == nil {
+		return api.Check{Name: name, Status: api.CheckNotInstalled,
+			Message: "the person check of this system is not installed yet: no person-tier change can be confirmed until it is"}
+	}
+	p := s.personData(ctx)
+	msg := p.Kind + ": it stops " + p.Stops + "; it cannot stop " + p.CannotStop
+	switch p.Kind {
+	case "polkit":
+		return pass(name, msg)
+	case "terminal":
+		return pass(name, "terminal only, "+msg+" ("+p.Problem+")")
+	}
+	return fail(name, "none: "+p.Problem+", so no person-tier change can be confirmed",
+		"on Linux, install polkit 125 or newer, or run zoyya from a terminal; zoyyad asks there")
 }
 
 func (s *Server) checkLastGood() api.Check {

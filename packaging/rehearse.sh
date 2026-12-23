@@ -114,6 +114,64 @@ print("pty: widest line %d, bytes outside ASCII %d, redraws %d" % (
 sys.exit(os.waitstatus_to_exitcode(status) % 256)
 PY
 }
+# confirm_in_pty ANSWER PASSWORD CMD...: run CMD in a new pseudo-terminal,
+# as a person at a terminal runs it, and answer the person check there.
+# When zoyya prints "Type this code ...: CODE", it types the code (ANSWER
+# @code) or ANSWER; when polkit's pkttyagent asks to choose an identity, it
+# picks the account named in WALK_USER; when it asks for a password, it
+# types PASSWORD, or the value of WALK_PASSWORD for PASSWORD @walk, so the
+# walk's password never shows in the log. It prints what the terminal showed (at most 3000 bytes,
+# as the job log hides what follows a huge line) and exits with CMD's exit
+# code; after 90 seconds it stops CMD and exits 124.
+confirm_in_pty() {
+	python3 - "$@" <<'PY'
+import os, pty, re, select, signal, sys, time
+answer, password, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+if password == "@walk":
+    password = os.environ.get("WALK_PASSWORD", "")
+user = os.environ.get("WALK_USER", "")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out, seen_code, seen_choose, seen_pass = b"", False, False, False
+deadline = time.time() + 90
+while True:
+    if time.time() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        print(out[:3000].decode("latin-1"))
+        sys.exit(124)
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            data = b""
+        if not data:
+            break
+        out += data
+    m = re.search(rb"press Enter: ([a-z0-9]+)", out)
+    if m and not seen_code:
+        seen_code = True
+        time.sleep(0.3)
+        typed = m.group(1) if answer == "@code" else answer.encode()
+        os.write(fd, typed + b"\n")
+    if not seen_choose and b"Choose identity" in out:
+        seen_choose = True
+        pick = b"1"
+        for n, line in re.findall(rb"\n\s*(\d+)\.\s*([^\n]*)", out):
+            if user and user.encode() in line:
+                pick = n
+        time.sleep(0.3)
+        os.write(fd, pick + b"\n")
+    if not seen_pass and re.search(rb"Password: *$", out):
+        seen_pass = True
+        time.sleep(0.3)
+        os.write(fd, password.encode() + b"\n")
+_, status = os.waitpid(pid, 0)
+print(out.replace(b"\r\n", b"\n")[:3000].decode("latin-1").replace("\r", "<CR>"))
+sys.exit(os.waitstatus_to_exitcode(status) % 256)
+PY
+}
 # widest_at_most N: the widest line in_pty saw is N columns or fewer.
 widest_at_most() {
 	local w
@@ -227,6 +285,38 @@ localbin_mode=$(stat -c %a /usr/local/bin)
 printf '$ %s\n' "stat of the install's folders"
 stat -c '%a %U %n' / /usr /usr/local /usr/local/bin /usr/local/libexec /etc /etc/systemd /etc/systemd/system 2>&1
 expect 0 chmod 0755 /usr/local/bin
+# The same for the folder of the polkit action an archive install writes.
+localshare_mode=$(stat -c %a /usr/local/share)
+stat -c '%a %U %n' /usr/local/share /usr/share/polkit-1/actions /usr/local/share/polkit-1 2>&1
+expect 0 chmod 0755 /usr/local/share
+local_policy=/usr/local/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy
+
+say "polkit on this machine, and the account whose password the walk types"
+# The rpm walk runs in a Fedora VM; its cloud image may come without
+# polkit, which a person's machine has.
+if [ "$kind" = rpm ] && ! [ -x /usr/bin/pkttyagent ]; then
+	expect 0 dnf install -y polkit
+fi
+polkit_version=$(busctl --system --json=short get-property org.freedesktop.PolicyKit1 /org/freedesktop/PolicyKit1/Authority \
+	org.freedesktop.PolicyKit1.Authority BackendVersion 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"])' 2>/dev/null)
+echo "polkit: ${polkit_version:-not on this machine}; pkttyagent: $(command -v pkttyagent || echo none)"
+polkit_ok=no
+if [ -n "$polkit_version" ] && [ "${polkit_version%%.*}" -ge 125 ] 2>/dev/null && [ -x /usr/bin/pkttyagent ]; then
+	polkit_ok=yes
+fi
+echo "the person check expected here: $([ $polkit_ok = yes ] && echo polkit || echo 'a typed code')"
+# An admin of polkit: a member of the group its default rule names (wheel
+# on Fedora, sudo on Debian and Ubuntu), with a password only the walk
+# knows.
+WALK_USER=zoyyawalk
+export WALK_USER
+WALK_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
+export WALK_PASSWORD
+admin_group=wheel
+getent group wheel >/dev/null || admin_group=sudo
+expect 0 useradd -m -G "$admin_group" "$WALK_USER"
+printf '%s:%s\n' "$WALK_USER" "$WALK_PASSWORD" | chpasswd
+ok "the walk's account $WALK_USER is in $admin_group, with a password"
 
 say "Edge: the package of another architecture is refused, and nothing is installed"
 case $kind in
@@ -569,11 +659,109 @@ expect 0 as_user zoyya service read -o text
 expect 2 zoyya service read --since soon
 expect 1 zoyya service read --debug dns
 
-say "service stop is for a person: with no person check yet, zoyyad refuses it and runs on"
+say "The person check of this machine"
+expect 0 zoyya status -o json
+person_kind=$(json "e['data']['person']['kind']")
+ok "status names the person check: $person_kind"
+expect 0 zoyya status -o text
+has "person check:"
+expect 0 zoyya doctor -o text
+has "person check"
+# polkit asks an admin's password each time where it is 125 or newer and
+# its terminal agent is there; elsewhere zoyyad asks for a typed code.
+want_kind=terminal
+if [ "$polkit_ok" = yes ]; then want_kind=polkit; fi
+if [ "$person_kind" = "$want_kind" ]; then ok "the person check is $want_kind here"; else fail "the person check is $person_kind, want $want_kind"; fi
+
+say "service stop is for a person: refused for a caller with no terminal, an AI agent above the caller, and sudo from it"
+zbin=$(command -v zoyya)
 expect 6 zoyya service stop
 has NEEDS_PERSON
-if active; then ok "zoyyad runs on after the refused stop"; else fail "a refused stop stopped zoyyad"; fi
+# A code on standard input is never read: the code comes from the terminal.
+expect 6 bash -c "echo abcdef | $zbin service stop"
+has NEEDS_PERSON
+# The agent's mark is on a process above the caller; sudo clears the
+# variable for zoyya itself, not for the processes above it.
+expect 6 env ZOYYA_AGENT=1 bash -c "sudo -n $zbin service stop"
+has NEEDS_PERSON
+has "could not rule out an AI agent"
+if active; then ok "zoyyad runs on after the refused stops"; else fail "a refused stop stopped zoyyad"; fi
 expect 0 zoyya service stop --dry-run -o text
+has "a person's yes at the person check"
+
+say "service stop with the wrong answer at the person check is refused"
+if [ "$want_kind" = polkit ]; then
+	expect 6 confirm_in_pty @code "not-the-password" "$zbin" service stop -o text
+	has "AUTHENTICATING FOR io.github.sgnd.zoyya.confirm"
+else
+	expect 6 confirm_in_pty zzzzzz "" "$zbin" service stop -o text
+	has "Type this code on this terminal"
+fi
+has NEEDS_PERSON
+if active; then ok "zoyyad runs on after a wrong answer"; else fail "a wrong answer stopped zoyyad"; fi
+
+say "A code piped to zoyya at a terminal is not taken: zoyyad reads only the terminal"
+# zoyya runs in a pseudo-terminal with its standard input from a pipe: no
+# prompt is shown, the piped text is never read as an answer, and the stop
+# is refused.
+expect 6 confirm_in_pty zzzzzz "" bash -c "echo zzzzzz | $zbin service stop -o text"
+has NEEDS_PERSON
+lacks "zoyyad stopped"
+if active; then ok "zoyyad runs on after a piped code"; else fail "a piped code stopped zoyyad"; fi
+
+say "service stop confirmed by a person at a terminal"
+if [ "$want_kind" = polkit ]; then
+	expect 0 confirm_in_pty @code @walk "$zbin" service stop -o text
+	has "AUTHENTICATION COMPLETE"
+else
+	expect 0 confirm_in_pty @code "" "$zbin" service stop -o text
+	has "Type this code on this terminal"
+fi
+has "zoyyad stopped"
+until_ok 20 sh -c "! systemctl is-active --quiet $unit"
+if [ "$(prop Result)" = success ]; then ok "the confirmed stop is a clean exit"; else fail "Result is $(prop Result) after the confirmed stop"; fi
+expect 0 zoyya service start -o text
+until_ok 30 active
+pid=$(mainpid)
+
+say "The audit holds every answer of the person tier"
+# zoyyad serves audit list and audit check; the command line has no
+# command for them yet (NOT_BUILT), so the walk reads the audit rows from
+# the log, read-only, and doctor checks the chain.
+audit_rows() {
+	python3 - <<'PY'
+import json, sqlite3
+db = sqlite3.connect("file:/var/lib/zoyya/zoyya.db?mode=ro", uri=True)
+rows = [dict(zip(("who", "agent_name", "command", "args", "outcome"), r)) for r in
+        db.execute("SELECT who, agent_name, command, args, outcome FROM audit WHERE command = 'service stop' ORDER BY seq")]
+for r in rows:
+    r["args"] = json.loads(r["args"])
+print(json.dumps({"data": {"entries": rows}}))
+PY
+}
+expect 0 audit_rows
+# Five refusals of three kinds: no check could run (no terminal, a code on
+# standard input, a piped code at a terminal), the agent above sudo, the
+# wrong answer. Repeats of a kind within a minute fold into one row, so
+# three rows when the walk takes under a minute, at most five, and every
+# kind has its row; the wrong answer is written with the kind of check
+# asked.
+refused=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and 'person-check' in r['args'])")
+kinds=$(json "' '.join(sorted(set(r['args'].get('refusal','') for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON')))")
+said_no=$(json "[r['args'].get('person-check') for r in e['data']['entries'] if r['args'].get('refusal')=='said-no']")
+if [ "$kinds" = "agent check-not-run said-no" ]; then ok "the refusals are written by kind: $kinds"; else fail "refusal kinds $kinds, want agent check-not-run said-no"; fi
+if [ "$said_no" = "['$want_kind']" ]; then ok "the wrong answer is written as the $want_kind check"; else fail "the wrong answer is written as $said_no, want $want_kind"; fi
+confirmed=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='ok' and r['who']=='person' and r['args'].get('person-check')=='$want_kind')")
+agents=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r['agent_name']=='An AI agent')")
+if [ "$refused" -ge 3 ] && [ "$refused" -le 5 ]; then ok "$refused rows hold the 5 refusals of service stop"; else fail "$refused rows of refusals of service stop, want 3 to 5"; fi
+if [ "$confirmed" = 1 ]; then ok "the yes is written, by a person, with the $want_kind check"; else fail "$confirmed yeses with the $want_kind check are written, want 1"; fi
+if [ "$agents" -ge 1 ]; then ok "the refusal of the agent names it"; else fail "no refusal names the agent"; fi
+expect 0 zoyya doctor -o json
+if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='audit chain'][0]")" = ok ]; then
+	ok "doctor: the audit chain checks with the rows of the person check"
+else
+	fail "doctor: the audit chain does not check"
+fi
 
 say "A killed zoyyad comes back (Restart=on-failure)"
 n=$(restarts)
@@ -642,15 +830,28 @@ has 60d
 expect 0 zoyya doctor -o json
 if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy after the upgrade"; else fail "doctor finds a fault after the upgrade"; fi
 
-say "service uninstall is for a person: with no person check yet, zoyyad refuses it, and nothing is removed"
+say "service uninstall is for a person: refused for a caller with no terminal and for an AI agent, and nothing is removed"
+zbin=$(command -v zoyya)
 expect 6 zoyya service uninstall
 has NEEDS_PERSON
 expect 6 zoyya service uninstall --keep-data
+expect 6 env ZOYYA_AGENT=1 bash -c "sudo -n $zbin service uninstall --keep-data"
+has "could not rule out an AI agent"
 expect 0 zoyya service uninstall --dry-run -o text
 if active; then ok "zoyyad runs on after the refused uninstall"; else fail "a refused uninstall stopped zoyyad"; fi
 if [ -d /var/lib/zoyya ]; then ok "the log is still there"; else fail "a refused uninstall removed the log"; fi
 
-say "Remove zoyya the way root can without the person check"
+say "service uninstall --keep-data confirmed by a person at a terminal"
+if [ "$want_kind" = polkit ]; then
+	expect 0 confirm_in_pty @code @walk "$zbin" service uninstall --keep-data -o text
+else
+	expect 0 confirm_in_pty @code "" "$zbin" service uninstall --keep-data -o text
+fi
+has "zoyyad is stopped and off the boot"
+if active; then fail "zoyyad runs after the confirmed uninstall"; else ok "zoyyad is stopped"; fi
+if [ -d /var/lib/zoyya ]; then ok "--keep-data kept the log"; else fail "--keep-data removed the log"; fi
+
+say "Remove what the uninstall leaves"
 case $kind in
 deb) expect 0 apt-get purge -y zoyya ;;
 rpm)
@@ -662,9 +863,11 @@ rpm)
 	expect 0 rm -rf /etc/zoyya /var/lib/zoyya /sys/fs/bpf/zoyya
 	;;
 archive)
-	expect 0 systemctl disable --now "$unit"
-	expect 0 rm -rf /etc/systemd/system/zoyyad.service /usr/local/bin/zoyya /usr/local/libexec/zoyya \
-		/etc/zoyya /var/lib/zoyya /sys/fs/bpf/zoyya
+	# The uninstall took the archive's files away; the data stayed.
+	for p in /etc/systemd/system/zoyyad.service /usr/local/bin/zoyya /usr/local/libexec/zoyya/zoyyad "$local_policy"; do
+		if [ -e "$p" ]; then fail "the uninstall left $p"; else ok "the uninstall removed $p"; fi
+	done
+	expect 0 rm -rf /etc/zoyya /var/lib/zoyya /sys/fs/bpf/zoyya
 	expect 0 systemctl daemon-reload
 	rm -rf "/tmp/zoyya_$prev" "/tmp/zoyya_$cand"
 	;;
@@ -673,8 +876,11 @@ esac
 say "The machine is left as it was found"
 expect 0 chmod "$localbin_mode" /usr/local/bin
 if [ "$(stat -c %a /usr/local/bin)" = "$localbin_mode" ]; then ok "/usr/local/bin has its mode $localbin_mode again"; else fail "/usr/local/bin is not back to $localbin_mode"; fi
+expect 0 chmod "$localshare_mode" /usr/local/share
+expect 0 userdel -r "$WALK_USER"
 for p in /usr/bin/zoyya /usr/libexec/zoyya /usr/lib/systemd/system/zoyyad.service /etc/systemd/system/zoyyad.service \
 	/etc/systemd/system/multi-user.target.wants/zoyyad.service /usr/local/bin/zoyya /usr/local/libexec/zoyya \
+	/usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy "$local_policy" \
 	/etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya; do
 	if [ -e "$p" ]; then fail "$p is left"; else ok "$p is gone"; fi
 done

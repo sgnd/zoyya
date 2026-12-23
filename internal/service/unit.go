@@ -6,7 +6,11 @@
 // platform code.
 package service
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sgnd/zoyya/internal/presence"
+)
 
 // UnitName is the name of zoyyad's unit.
 const UnitName = "zoyyad.service"
@@ -20,6 +24,11 @@ const (
 	LocalUnit      = "/etc/systemd/system/" + UnitName
 	LocalDaemon    = "/usr/local/libexec/zoyya/zoyyad"
 	LocalCommand   = "/usr/local/bin/zoyya"
+	// The polkit action of the person check (internal/presence): a package
+	// puts it where every polkit reads actions; an install from an archive
+	// puts it in the local folder, which polkit reads from version 126.
+	PackagedPolicy = "/usr/share/polkit-1/actions/" + presence.PolicyFile
+	LocalPolicy    = "/usr/local/share/polkit-1/actions/" + presence.PolicyFile
 )
 
 // The folders of zoyyad's data: the config, the state (log, last good

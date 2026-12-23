@@ -67,8 +67,29 @@ func statusText(cliVersion string, d api.StatusData) string {
 	if d.Log != nil {
 		w.line("log", logText(*d.Log))
 	}
+	if d.Person != nil {
+		w.line("person", personText(*d.Person))
+		w.more("  stops: " + plain(d.Person.Stops))
+		w.more("  cannot stop: " + plain(d.Person.CannotStop))
+		if d.Person.Problem != "" {
+			w.more("  why: " + plain(d.Person.Problem))
+		}
+	}
 	w.line("caller", plain(d.Caller.Account)+", "+plain(d.Caller.Kind))
 	return w.b.String()
+}
+
+// personText names the person check of the machine.
+func personText(p api.PersonData) string {
+	switch p.Kind {
+	case "polkit":
+		return "person check: polkit (an admin's password each time)"
+	case "terminal":
+		return "person check: terminal only (a typed code, not a password)"
+	case "none":
+		return "person check: none (no person-tier change can be confirmed)"
+	}
+	return "person check: " + plain(p.Kind)
 }
 
 func failActionText(a string) string {

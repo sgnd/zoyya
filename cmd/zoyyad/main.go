@@ -3,7 +3,9 @@
 // local socket and answers `status`, `doctor`, `config show`, `config get`,
 // `config set`, `audit list`, `audit check`, `service stop` and `service
 // uninstall`; on Linux it runs the sensor, which records each outgoing
-// connect and blocks nothing. It runs as root, under systemd on Linux: it
+// connect and blocks nothing, looks at the processes above each caller for
+// an AI agent, and runs the person check (polkit, or a typed code on the
+// caller's terminal). It runs as root, under systemd on Linux: it
 // says when it is ready, pings the watchdog, and exits with status 0 on
 // SIGTERM and after a confirmed `service stop`, which systemd does not
 // restart.
@@ -27,6 +29,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
@@ -46,7 +49,7 @@ func main() {
 	}
 	if err == nil {
 		notify := service.NotifierFromEnv(os.LookupEnv, os.Getpid())
-		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, sen, notify)
+		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, sen, notify, platformCallers())
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
@@ -77,8 +80,8 @@ func exitCode(err error) int {
 // and whether zoyyad confirmed it.
 //
 // notify tells systemd when zoyyad is ready and when it stops, and pings the
-// watchdog while it serves.
-func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor, notify service.Notifier) error {
+// watchdog while it serves. who is how zoyyad tells who calls it.
+func run(ctx context.Context, path string, opts config.Options, sen sensor.Sensor, notify service.Notifier, who callers) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -87,9 +90,18 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 	log, logErr := store.Open(ctx, store.Options{Dir: opts.Paths.State, Owner: opts.Owner})
 	if logErr != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad: the log is not open:", logErr)
-		return serve(ctx, path, opts, hup, nil, logErr, nil, sen, notify)
+		return serve(ctx, path, opts, hup, nil, logErr, nil, sen, notify, who)
 	}
-	return serve(ctx, path, opts, hup, log, nil, log, sen, notify)
+	return serve(ctx, path, opts, hup, log, nil, log, sen, notify, who)
+}
+
+// callers is how zoyyad tells who calls it: the look at the processes
+// above a caller for an AI agent, and the person check. A zero callers
+// looks at nothing, so every caller is unknown and never a person, and has
+// no person check.
+type callers struct {
+	ancestors func(pid int32) (agent string, done bool)
+	person    presence.Checker
 }
 
 // serve serves with the log, or with logErr, why it did not open, until ctx
@@ -97,7 +109,7 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 // sensor sen runs until the server stops; it starts after the socket is
 // bound, because listen changes the umask. A confirmed `service stop` ends
 // the serving as ctx does.
-func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer, sen sensor.Sensor, notify service.Notifier) (err error) {
+func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.Signal, log *store.Store, logErr error, closer io.Closer, sen sensor.Sensor, notify service.Notifier, who callers) (err error) {
 	if closer != nil {
 		defer func() { err = errors.Join(err, closeLog(closer)) }()
 	}
@@ -106,7 +118,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// The lookups that confirm host names use Go's own resolver, which
 	// reads /etc/resolv.conf: the machine's configured resolvers.
 	lookups := names.NewPool(&net.Resolver{PreferGo: true})
-	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen, lookups, stopSelf)
+	ln, srv, cfg, err := listen(ctx, path, opts, log, logErr, sen, lookups, stopSelf, who)
 	if err != nil {
 		return err
 	}
@@ -207,8 +219,9 @@ func recordIn(log *store.Store, logErr error) config.Recorder {
 // file meanwhile: the log's only goroutine writes rows into files that are
 // there already.
 //
-// stop ends the serving once a person confirmed `service stop`.
-func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor, lookups *names.Pool, stop func()) (*transport.Listener, *daemon.Server, *config.Store, error) {
+// stop ends the serving once a person confirmed `service stop`; who tells
+// who calls.
+func listen(ctx context.Context, path string, opts config.Options, log *store.Store, logErr error, sen sensor.Sensor, lookups *names.Pool, stop func(), who callers) (*transport.Listener, *daemon.Server, *config.Store, error) {
 	if path == "" {
 		return nil, nil, nil, out.Errf(out.PlatformUnsupported, "zoyyad runs on Linux and macOS for now",
 			"zoyyad does not run on this system yet")
@@ -225,13 +238,13 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// No look at the callers' process tree is wired yet, so every caller is
-	// unknown, which is never a person (Config.Ancestors). zoyyad's own path
-	// is the one its connections show, so `connection list --hide-self`
-	// leaves them out; when the system does not give it, none are.
+	// zoyyad's own path is the one its connections show, so `connection
+	// list --hide-self` leaves them out; when the system does not give it,
+	// none are.
 	self, _ := os.Executable()
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self})
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self,
+		Ancestors: who.ancestors, Person: who.person})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

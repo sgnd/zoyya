@@ -448,13 +448,17 @@ func TestTheRequestCarriesWhoCallsAndWhatWasTyped(t *testing.T) {
 		if !req.Approve.Yes || req.Approve.AllowDangerous {
 			t.Errorf("approve %+v; want yes only", req.Approve)
 		}
+		// Only a person is shown the prompt of the person check.
+		if req.Caller.Prompt != (c.who == caller.Person) {
+			t.Errorf("caller %v: prompt %v", c.who, req.Caller.Prompt)
+		}
 	}
 	// Nobody was detected: no claim is made, the daemon decides.
 	d := okData(api.ConfigSetData{Key: "allow-dns", Changed: true})
 	var o, e bytes.Buffer
 	Run([]string{"config", "set", "allow-dns", "off"}, Env{Stdout: &o, Stderr: &e, Daemon: d.Do})
-	if d.reqs[0].Caller.Agent {
-		t.Error("an agent claim with nobody detected")
+	if d.reqs[0].Caller.Agent || d.reqs[0].Caller.Prompt {
+		t.Error("an agent claim or a prompt with nobody detected")
 	}
 }
 
