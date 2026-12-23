@@ -359,6 +359,15 @@ func TestObserverGoesOnWhileTheResolverIsSilent(t *testing.T) {
 	if took := time.Since(start); took < names.LookupTime {
 		t.Fatalf("the waiting row was written after %v, before its lookup's time", took)
 	}
+	// The row's deadline and the lookup's are the same instant, so the row
+	// may be written before Run applies the timed-out result; until then a
+	// new row joins the lookup that still runs. Wait for the result.
+	for o.Lookups.Counts().Errors != 1 {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the timed-out lookup was never applied")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	o.Observe(named(1, name))
 	if n := pendingRows(o); n != 0 {
 		t.Fatalf("%d rows wait for a pair whose timeout is kept", n)
