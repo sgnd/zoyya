@@ -16,6 +16,7 @@ rows='{"data":{"connections":[{"program":"/usr/local/go/bin/go","host":"proxy.go
 {"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"127.0.0.53","port":40001,"direction":"out","account":"1001"},
 {"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"168.63.129.16","port":51234,"direction":"out","account":"1001"},
 {"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"1.1.1.1","port":853,"direction":"out","account":"1001"},
+{"program":"/usr/lib/systemd/systemd-resolved","host":"","host_source":"unknown","ip":"168.63.129.16","port":853,"direction":"out","account":"1001"},
 {"program":"/usr/bin/curl","host":"","host_source":"unknown","ip":"8.8.8.8","port":53,"direction":"out","account":"1001"},
 {"program":"/usr/local/go/bin/go","host":"","host_source":"unknown","ip":"127.0.0.53","port":53,"direction":"out","account":"1001"},
 {"program":"/usr/bin/runner","host":"productionresultssa0.blob.core.windows.net","port":0,"direction":"out","account":"1001"},
@@ -45,6 +46,7 @@ case $out in *go-build2306337655*) fail "build folder digits kept" ;; esac
 # DNS to an outside server and DNS over TLS keep their own rows, without
 # the IP: a row with no host name shows host "other".
 [ "$(jq -c '[.host_ports[] | select(.host == "other" and .port != 443) | [.program, .port]]' <<<"$out")" = '[["/usr/bin/curl",53],["/usr/lib/systemd/systemd-resolved",853]]' ] || fail "outside dns"
+[ "$(jq -c '[.host_ports[] | select(.program == "/usr/lib/systemd/systemd-resolved" and .port == 853) | .count] | add' <<<"$out")" = 2 ] || fail "dns over tls to the runner resolver keeps port 853"
 case $out in *8.8.8.8* | *1.1.1.1* | *127.0.0.53*) fail "output holds an IP" ;; esac
 # Port 0 and no port join the host's row as null.
 [ "$(jq -c '[.host_ports[] | select(.program == "/usr/bin/runner") | [.host, .port, .count]]' <<<"$out")" = '[["productionresultssa0.blob.core.windows.net",null,2]]' ] || fail "port 0 rows"

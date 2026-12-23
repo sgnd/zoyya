@@ -50,7 +50,7 @@ jq -n \
 		host_ports: [$rows[] | {program: (.program | path), ip, host: (.host | host), port: (.port | tonumber? // null)}
 			| if .port == 0 then .port = null end
 			| if (.ip | IN("127.0.0.53", "127.0.0.1", "168.63.129.16"))
-				and (.port == 53 or (.program | endswith("/systemd-resolved")))
+				and (.port == 53 or ((.program | endswith("/systemd-resolved")) and (.port == null or .port > 1023)))
 				then .host = null | .port = 53 end
 			| del(.ip)]
 			| group_by([.program, .host, .port]) | map(.[0] + {count: length}),
