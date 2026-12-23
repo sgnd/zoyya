@@ -59,6 +59,9 @@ func TestParseCheck(t *testing.T) {
 		`{"type":"(bba{ss})","data":[[true]]}`,
 		`{"type":"(bba{ss})","data":[["yes",false,{}]]}`,
 		`{"type":"(bba{ss})","data":[[true,false,{}],[true,false,{}]]}`,
+		`{"type":"(bb)","data":[[true,false,{}]]}`,           // another type
+		`{"type":"(bba{ss})","data":[[true,false]]}`,         // two parts
+		`{"type":"(bba{ss})","data":[[true,false,{},true]]}`, // four parts
 	} {
 		if a, err := parseCheck([]byte(bad)); err == nil {
 			t.Errorf("%q read as %+v", bad, a)

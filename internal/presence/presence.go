@@ -8,12 +8,13 @@
 // needs an admin's password every time (auth_admin, never auth_admin_keep).
 // polkit asks through the desktop's agent or the pkttyagent the command line
 // starts on its terminal. polkit older than 125 answers yes for root without
-// asking, so zoyyad does not use it there. When polkit is not usable, or no
-// agent of polkit answers in the caller's session, the check falls back to a
+// asking, so zoyyad does not use it there. Where polkit is usable it is the
+// only check: no agent of polkit for the caller is a refusal. Only where
+// polkit is absent, older than 125 or without zoyya's action, the check is a
 // typed code on the caller's controlling terminal, which zoyyad reads from
-// the terminal device itself, never from standard input. The fallback is
-// weaker: a program that can type into that terminal can answer it, and
-// Describe says so for `status` and `doctor`.
+// the terminal device itself, never from standard input. That is weaker: a
+// program that can type into that terminal can answer it, and Describe says
+// so for `status` and `doctor`.
 //
 // The package has no platform code but tty_linux.go; the parts of the
 // system it reads come in through interfaces, so a test stands in for them.
@@ -101,7 +102,7 @@ type Checker interface {
 
 // Texts of Info, the same for every machine of a kind.
 const (
-	polkitStops      = "an AI agent, or a script, that cannot type an admin's password into polkit's prompt"
+	polkitStops      = "an AI agent, or a script, that cannot type an admin's password into polkit's prompt; with no polkit agent for the caller the change is refused, and no typed code is asked"
 	polkitCannotStop = "a program that knows an admin's password and can answer polkit's prompt"
 	terminalStops    = "a caller with an AI agent above it, and a caller with no terminal"
 	terminalCannot   = "a program that can type into the caller's terminal: here the check is a typed code, not a password"

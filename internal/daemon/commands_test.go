@@ -340,8 +340,10 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 			t.Errorf("%s %s: a refused change wrote a file", c.key, c.value)
 		}
 	}
-	// Each refusal is written, as a refusal by an agent; no change is.
-	wantRefusals(t, f.rows(), 6, store.WhoAgent)
+	// The first refusal is written, as a refusal by an agent; the other
+	// five within the minute are folded into the next row's count. No
+	// change is written.
+	wantRefusals(t, f.rows(), 1, store.WhoAgent)
 }
 
 // The hint is pasted into a terminal: a value is quoted so that it cannot

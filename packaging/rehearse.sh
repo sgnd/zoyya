@@ -700,6 +700,15 @@ fi
 has NEEDS_PERSON
 if active; then ok "zoyyad runs on after a wrong answer"; else fail "a wrong answer stopped zoyyad"; fi
 
+say "A code piped to zoyya at a terminal is not taken: zoyyad reads only the terminal"
+# zoyya runs in a pseudo-terminal with its standard input from a pipe: no
+# prompt is shown, the piped text is never read as an answer, and the stop
+# is refused.
+expect 6 confirm_in_pty zzzzzz "" bash -c "echo zzzzzz | $zbin service stop -o text"
+has NEEDS_PERSON
+lacks "zoyyad stopped"
+if active; then ok "zoyyad runs on after a piped code"; else fail "a piped code stopped zoyyad"; fi
+
 say "service stop confirmed by a person at a terminal"
 if [ "$want_kind" = polkit ]; then
 	expect 0 confirm_in_pty @code @walk "$zbin" service stop -o text
@@ -731,12 +740,20 @@ print(json.dumps({"data": {"entries": rows}}))
 PY
 }
 expect 0 audit_rows
-# Four refusals: no terminal, a code on standard input, the agent above
-# sudo, the wrong answer.
+# Five refusals of three kinds: no check could run (no terminal, a code on
+# standard input, a piped code at a terminal), the agent above sudo, the
+# wrong answer. Repeats of a kind within a minute fold into one row, so
+# three rows when the walk takes under a minute, at most five, and every
+# kind has its row; the wrong answer is written with the kind of check
+# asked.
 refused=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and 'person-check' in r['args'])")
+kinds=$(json "' '.join(sorted(set(r['args'].get('refusal','') for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON')))")
+said_no=$(json "[r['args'].get('person-check') for r in e['data']['entries'] if r['args'].get('refusal')=='said-no']")
+if [ "$kinds" = "agent check-not-run said-no" ]; then ok "the refusals are written by kind: $kinds"; else fail "refusal kinds $kinds, want agent check-not-run said-no"; fi
+if [ "$said_no" = "['$want_kind']" ]; then ok "the wrong answer is written as the $want_kind check"; else fail "the wrong answer is written as $said_no, want $want_kind"; fi
 confirmed=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='ok' and r['who']=='person' and r['args'].get('person-check')=='$want_kind')")
 agents=$(json "sum(1 for r in e['data']['entries'] if r['outcome']=='NEEDS_PERSON' and r['who']=='agent' and r['agent_name']=='An AI agent')")
-if [ "$refused" -ge 4 ]; then ok "$refused refusals of service stop are written"; else fail "$refused refusals of service stop are written, want at least 4"; fi
+if [ "$refused" -ge 3 ] && [ "$refused" -le 5 ]; then ok "$refused rows hold the 5 refusals of service stop"; else fail "$refused rows of refusals of service stop, want 3 to 5"; fi
 if [ "$confirmed" = 1 ]; then ok "the yes is written, by a person, with the $want_kind check"; else fail "$confirmed yeses with the $want_kind check are written, want 1"; fi
 if [ "$agents" -ge 1 ]; then ok "the refusal of the agent names it"; else fail "no refusal names the agent"; fi
 expect 0 zoyya doctor -o json

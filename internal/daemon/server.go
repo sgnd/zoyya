@@ -161,6 +161,7 @@ type Server struct {
 	// approvals holds the yeses of the person check until their call
 	// takes them; clock is their clock, nil: time.Now (a test moves it).
 	approvals approvals
+	refusals  refusals
 	clock     func() time.Time
 
 	mu       sync.Mutex

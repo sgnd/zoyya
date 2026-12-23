@@ -175,13 +175,29 @@ func TestPolkit125IsAsked(t *testing.T) {
 	}
 }
 
-func TestPolkitNoIsARefusalWithoutTheTypedCode(t *testing.T) {
-	r := newRig(&fakeBus{version: "126", answer: Answer{}}, "", nil)
-	if _, err := r.confirm(t); !errors.Is(err, ErrRefused) {
-		t.Fatalf("err %v", err)
-	}
-	if len(r.opened) != 0 || len(r.prompts) != 0 {
-		t.Fatal("a polkit no fell back to the typed code")
+// Where polkit is usable it is the only check: its no, no agent of polkit
+// for the caller, a failed call or an answer that cannot be read is a
+// refusal, written as polkit's, and no typed code is asked.
+func TestWherePolkitIsUsableThereIsNoTypedCode(t *testing.T) {
+	for name, c := range map[string]struct {
+		bus  *fakeBus
+		want error
+	}{
+		"polkit says no":          {&fakeBus{version: "126", answer: Answer{}}, ErrRefused},
+		"no agent of polkit":      {&fakeBus{version: "126", answer: Answer{Challenge: true}}, ErrNoCheck},
+		"polkit fails the call":   {&fakeBus{version: "126", err: errors.New("busctl failed")}, ErrNoCheck},
+		"polkit answers nonsense": {&fakeBus{version: "127", err: errors.New("polkit's answer cannot be read")}, ErrNoCheck},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := echoRig(c.bus)
+			kind, err := r.confirm(t)
+			if !errors.Is(err, c.want) || kind != Polkit {
+				t.Fatalf("kind %q, err %v; want polkit, %v", kind, err, c.want)
+			}
+			if len(r.opened) != 0 || len(r.prompts) != 0 {
+				t.Fatal("the typed code was asked where polkit is usable")
+			}
+		})
 	}
 }
 
@@ -195,13 +211,14 @@ func TestTheTypedCodeIsAskedWhenPolkitCannotAnswer(t *testing.T) {
 		"polkit 124.9":               {version: "124.9", answer: Answer{Authorized: true}},
 		"polkit 0.105":               {version: "0.105", answer: Answer{Authorized: true}},
 		"polkit does not answer":     {verErr: errors.New("no bus")},
-		"no agent of polkit":         {version: "126", answer: Answer{Challenge: true}},
 		"polkit does not know us":    {version: "126", err: ErrActionUnknown},
-		"polkit fails the call":      {version: "126", err: errors.New("busctl failed")},
-		"polkit answers nonsense ok": {version: "127", err: errors.New("polkit's answer cannot be read")},
+		"the action file is missing": {version: "126", answer: Answer{Authorized: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := echoRig(bus)
+			if name == "the action file is missing" {
+				r.l.HasAction = func() bool { return false }
+			}
 			kind, err := r.confirm(t)
 			if err != nil || kind != Terminal {
 				t.Fatalf("kind %q, err %v", kind, err)
@@ -209,8 +226,8 @@ func TestTheTypedCodeIsAskedWhenPolkitCannotAnswer(t *testing.T) {
 			if strings.Join(r.events, ",") != "flush,prompt,read" || len(r.opened) != 1 || r.opened[0] != "/dev/pts/0" {
 				t.Fatalf("events %v, opened %v", r.events, r.opened)
 			}
-			if bus != nil && polkitVersion(bus.version) < MinPolkit && len(bus.checks) != 0 {
-				t.Fatal("polkit older than 125 was asked")
+			if bus != nil && (polkitVersion(bus.version) < MinPolkit || name == "the action file is missing") && len(bus.checks) != 0 {
+				t.Fatal("polkit was asked where it cannot be used")
 			}
 		})
 	}
@@ -229,8 +246,9 @@ func TestTheTypedCodeRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(nil, c.line, c.err)
-			if _, err := r.confirm(t); !errors.Is(err, c.want) {
-				t.Fatalf("err %v; want %v", err, c.want)
+			kind, err := r.confirm(t)
+			if !errors.Is(err, c.want) || kind != Terminal {
+				t.Fatalf("kind %q, err %v; want terminal, %v", kind, err, c.want)
 			}
 		})
 	}
@@ -246,12 +264,12 @@ func TestNoTypedCodeWithoutATerminalOrAPrompt(t *testing.T) {
 		"no terminal reader":      func(r *rig, _ *Challenge) { r.l.OpenTTY = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newRig(&fakeBus{version: "126", answer: Answer{Challenge: true}}, "", nil)
+			r := newRig(nil, "", nil)
 			c := r.challenge()
 			set(r, &c)
-			_, err := r.l.Confirm(context.Background(), c)
-			if !errors.Is(err, ErrNoCheck) || !strings.Contains(err.Error(), "no agent of polkit answered") {
-				t.Fatalf("err %v", err)
+			kind, err := r.l.Confirm(context.Background(), c)
+			if !errors.Is(err, ErrNoCheck) || kind != None || !strings.Contains(err.Error(), "polkit is not on this system") {
+				t.Fatalf("kind %q, err %v", kind, err)
 			}
 			if name == "no terminal" && !strings.Contains(err.Error(), "has no terminal") {
 				t.Fatalf("err %v; want it to say the caller has no terminal", err)
@@ -292,8 +310,8 @@ func TestPolkitThatDoesNotAnswerInTimeIsNoAnswer(t *testing.T) {
 	r := newRig(&fakeBus{version: "126", block: true}, "", nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := r.l.Confirm(ctx, r.challenge()); !errors.Is(err, ErrNoAnswer) {
-		t.Fatalf("err %v", err)
+	if kind, err := r.l.Confirm(ctx, r.challenge()); !errors.Is(err, ErrNoAnswer) || kind != Polkit {
+		t.Fatalf("kind %q, err %v", kind, err)
 	}
 	if len(r.opened) != 0 {
 		t.Fatal("a timeout fell back to the typed code")
@@ -351,8 +369,8 @@ func TestDescribeSaysWhatTheCheckStops(t *testing.T) {
 			if c.kind != Polkit && i.Problem == "" {
 				t.Fatalf("info %+v: a weaker check names why", i)
 			}
-			if c.kind == Polkit && !strings.Contains(i.CannotStop, "type into the caller's terminal") {
-				t.Fatalf("info %+v: polkit's fallback is not said", i)
+			if c.kind == Polkit && (!strings.Contains(i.Stops, "no typed code is asked") || strings.Contains(i.CannotStop, "terminal")) {
+				t.Fatalf("info %+v: where polkit is usable it is the only check, and status must say so", i)
 			}
 		})
 	}

@@ -123,13 +123,13 @@ func (s *Server) confirmPerson(ctx context.Context, id Identity, req api.Request
 	if s.cfg.Person == nil {
 		oe := out.Errf(out.NeedsPerson, "there is no person check on this system, so "+run+" cannot be confirmed here; no flag lifts this stop",
 			"%s is for a person only, and this zoyyad has no person check", req.Command)
-		return s.personRefused(ctx, id, req, presence.None, "no person check", oe)
+		return s.personRefused(ctx, id, req, presence.None, "no-check", "no person check", oe)
 	}
 	digest := requestDigest(req)
 	if !s.approvals.begin(req.ID, s.now()) {
 		oe := out.Errf(out.NeedsPerson, again,
 			"%s was not confirmed: its request id reached the person check before, or too many checks ran in the last minutes", req.Command)
-		return s.personRefused(ctx, id, req, presence.None, "request id used before", oe)
+		return s.personRefused(ctx, id, req, presence.None, "id-used", "request id used before", oe)
 	}
 	pctx, cancel := context.WithTimeout(ctx, personTimeout)
 	defer cancel()
@@ -138,19 +138,19 @@ func (s *Server) confirmPerson(ctx context.Context, id Identity, req api.Request
 		PID: id.PID, UID: id.UID, Accepted: ex.accepted, Prompt: ex.prompt,
 	})
 	if err != nil {
-		why := "no person confirmed it"
+		why, class := "no person confirmed it", "failed"
 		switch {
 		case errors.Is(err, presence.ErrNoAnswer):
-			why = "no person answered within 60 seconds"
+			why, class = "no person answered within 60 seconds", "no-answer"
 		case errors.Is(err, presence.ErrCallerGone):
-			why = "the calling process ended or changed during the check"
+			why, class = "the calling process ended or changed during the check", "caller-gone"
 		case errors.Is(err, presence.ErrNoCheck):
-			why = "no person check could run for this caller (" + err.Error() + ")"
+			why, class = "no person check could run for this caller ("+err.Error()+")", "check-not-run"
 		case errors.Is(err, presence.ErrRefused):
-			why = "the person check said no"
+			why, class = "the person check said no", "said-no"
 		}
 		oe := out.Errf(out.NeedsPerson, again, "%s is for a person only, and %s", req.Command, why)
-		return s.personRefused(ctx, id, req, kind, err.Error(), oe)
+		return s.personRefused(ctx, id, req, kind, class, err.Error(), oe)
 	}
 	if oe := s.recordPerson(ctx, id, req, digest, kind, "confirmed", store.OutcomeOK); oe != nil {
 		return oe
@@ -167,10 +167,61 @@ func (s *Server) now() time.Time {
 	return time.Now()
 }
 
+// refusalWindow is the time in which the refusals of one account, command
+// and class share one audit row.
+const refusalWindow = time.Minute
+
+// refusals folds repeated refusals of the person tier: the first refusal of
+// each account, command and class in a window gets its row, the others in
+// that window are counted, and the count goes into the next row of that
+// key. Only callers with admin rights reach it, and its keys come from the
+// tier table and a fixed set of classes, so it stays small.
+type refusals struct {
+	mu   sync.Mutex
+	seen map[string]*foldedRefusals
+}
+
+type foldedRefusals struct {
+	since time.Time // when the last row of this key was written
+	count int       // refusals since then that got no row
+}
+
+// note says whether a refusal with key at now gets its own row, and how
+// many refusals of that key were folded since its last row.
+func (r *refusals) note(key string, now time.Time) (write bool, folded int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]*foldedRefusals{}
+	}
+	e := r.seen[key]
+	if e != nil && now.Sub(e.since) < refusalWindow {
+		e.count++
+		return false, 0
+	}
+	if e != nil {
+		folded = e.count
+	}
+	r.seen[key] = &foldedRefusals{since: now}
+	return true, folded
+}
+
 // personRefused writes the refusal oe of a person-tier call to the audit
-// and returns oe. A refusal that cannot be recorded is still a refusal.
-func (s *Server) personRefused(ctx context.Context, id Identity, req api.Request, kind presence.Kind, reason string, oe *out.Error) *out.Error {
-	if s.recordPerson(ctx, id, req, requestDigest(req), kind, reason, oe.Code) != nil {
+// and returns oe: kind is the check that was asked, class the kind of
+// refusal. Repeats of the same account, command and class within a minute
+// are folded into the next row's count. A refusal that cannot be recorded
+// is still a refusal.
+func (s *Server) personRefused(ctx context.Context, id Identity, req api.Request, kind presence.Kind, class, reason string, oe *out.Error) *out.Error {
+	key := strconv.FormatUint(uint64(id.UID), 10) + "\x00" + req.Command + "\x00" + class
+	write, folded := s.refusals.note(key, s.now())
+	if !write {
+		return oe
+	}
+	extra := []store.Arg{{Name: "refusal", Value: class}}
+	if folded > 0 {
+		extra = append(extra, store.Arg{Name: "folded", Value: strconv.Itoa(folded)})
+	}
+	if s.recordPerson(ctx, id, req, requestDigest(req), kind, reason, oe.Code, extra...) != nil {
 		s.cfg.Log.Error("zoyyad could not record a refused person check", "command", req.Command)
 	}
 	return oe
@@ -178,8 +229,8 @@ func (s *Server) personRefused(ctx context.Context, id Identity, req api.Request
 
 // recordPerson writes one final audit row for an answer of the person
 // tier: who asked, the command, the kind of check, the request's digest and
-// why. The author is a person only on a yes.
-func (s *Server) recordPerson(ctx context.Context, id Identity, req api.Request, digest string, kind presence.Kind, reason, outcome string) *out.Error {
+// why, and extra. The author is a person only on a yes.
+func (s *Server) recordPerson(ctx context.Context, id Identity, req api.Request, digest string, kind presence.Kind, reason, outcome string, extra ...store.Arg) *out.Error {
 	if s.cfg.Audit == nil {
 		return logRefused()
 	}
@@ -190,11 +241,11 @@ func (s *Server) recordPerson(ctx context.Context, id Identity, req api.Request,
 	_, err := s.cfg.Audit.Audit(ctx, store.Entry{
 		Who: who, Account: strconv.FormatUint(uint64(id.UID), 10), PID: id.PID, AgentName: name,
 		Command: req.Command, Outcome: outcome,
-		Args: []store.Arg{
+		Args: append([]store.Arg{
 			{Name: "person-check", Value: string(kind)},
 			{Name: "request", Value: digest[:16]},
 			{Name: "reason", Value: reason},
-		},
+		}, extra...),
 	})
 	if err != nil {
 		return logRefused()

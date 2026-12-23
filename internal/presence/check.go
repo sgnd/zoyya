@@ -48,6 +48,15 @@ type Linux struct {
 }
 
 // Confirm runs the person check for c. See the package text for the order.
+// The kind it returns is the check that was asked, also with a refusal;
+// None when none was asked.
+//
+// Where polkit is usable (125 or newer, zoyya's action installed), it is the
+// only check: when no agent of polkit answers for the caller, or the call
+// fails, the call is refused and no typed code is asked. A person at a
+// terminal gets polkit's terminal agent from zoyya, and a desktop has its
+// own. The typed code is asked only where polkit is absent, too old or
+// without zoyya's action.
 func (l *Linux) Confirm(ctx context.Context, c Challenge) (Kind, error) {
 	if !l.busy.TryLock() {
 		return None, fmt.Errorf("%w: another person check is waiting for its answer", ErrNoCheck)
@@ -57,29 +66,24 @@ func (l *Linux) Confirm(ctx context.Context, c Challenge) (Kind, error) {
 	if err != nil {
 		return None, err
 	}
-	why := "polkit is not on this system"
-	if l.Bus != nil {
-		var ok bool
-		ok, why = l.polkitUsable(ctx)
-		if ok {
-			a, err := l.Bus.Check(ctx, Subject{PID: c.PID, Start: p.Start, UID: c.UID}, plainText(c.Text), c.ID)
-			switch {
-			case ctx.Err() != nil:
-				return None, ErrNoAnswer
-			case errors.Is(err, ErrActionUnknown):
-				why = "polkit does not know zoyya's action " + ActionID
-			case err != nil:
-				why = "polkit did not answer"
-			case a.Authorized:
-				return Polkit, l.still(c, p)
-			case a.Challenge:
-				why = "no agent of polkit answered for the caller"
-			default:
-				return None, fmt.Errorf("%w: polkit refused it", ErrRefused)
-			}
-		}
+	ok, why := l.polkitUsable(ctx)
+	if !ok {
+		return l.typed(ctx, c, p, why)
 	}
-	return l.typed(ctx, c, p, why)
+	a, err := l.Bus.Check(ctx, Subject{PID: c.PID, Start: p.Start, UID: c.UID}, plainText(c.Text), c.ID)
+	switch {
+	case ctx.Err() != nil:
+		return Polkit, ErrNoAnswer
+	case errors.Is(err, ErrActionUnknown):
+		return l.typed(ctx, c, p, "polkit does not know zoyya's action "+ActionID)
+	case err != nil:
+		return Polkit, fmt.Errorf("%w: polkit did not answer", ErrNoCheck)
+	case a.Authorized:
+		return Polkit, l.still(c, p)
+	case a.Challenge:
+		return Polkit, fmt.Errorf("%w: no agent of polkit answered for the caller; run the command with sudo at a terminal, where zoyya starts polkit's agent", ErrNoCheck)
+	}
+	return Polkit, fmt.Errorf("%w: polkit refused it", ErrRefused)
 }
 
 // caller reads the caller's process and checks it is the one that
@@ -113,14 +117,20 @@ func (l *Linux) still(c Challenge, p Proc) error {
 	return nil
 }
 
-// polkitUsable says whether polkit may be asked, or why not.
+// polkitUsable says whether polkit may be asked, or why not: it answers
+// on the system bus, is 125 or newer, and has zoyya's action.
 func (l *Linux) polkitUsable(ctx context.Context) (bool, string) {
+	if l.Bus == nil {
+		return false, "polkit is not on this system"
+	}
 	v, err := l.Bus.Version(ctx)
 	switch {
 	case err != nil:
 		return false, "polkit does not answer on the system bus"
 	case polkitVersion(v) < MinPolkit:
 		return false, fmt.Sprintf("polkit %s is older than %d, which asks no password of root", plainText(v), MinPolkit)
+	case l.HasAction != nil && !l.HasAction():
+		return false, "polkit does not know zoyya's action: " + PolicyFile + " is not installed where polkit reads actions"
 	}
 	return true, ""
 }
@@ -150,7 +160,7 @@ func (l *Linux) typed(ctx context.Context, c Challenge, p Proc, why string) (Kin
 		return None, fmt.Errorf("%w: no code could be made", ErrNoCheck)
 	}
 	if err := c.Prompt(Prompt{Text: plainText(c.Text), Code: code}); err != nil {
-		return None, ErrCallerGone
+		return Terminal, ErrCallerGone
 	}
 	deadline := time.Now().Add(time.Minute)
 	if dl, ok := ctx.Deadline(); ok {
@@ -159,12 +169,12 @@ func (l *Linux) typed(ctx context.Context, c Challenge, p Proc, why string) (Kin
 	line, err := t.ReadLine(deadline)
 	switch {
 	case ctx.Err() != nil, errors.Is(err, ErrDeadline):
-		return None, ErrNoAnswer
+		return Terminal, ErrNoAnswer
 	case err != nil:
-		return None, fmt.Errorf("%w: the caller's terminal closed", ErrRefused)
+		return Terminal, fmt.Errorf("%w: the caller's terminal closed", ErrRefused)
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(line)), []byte(code)) != 1 {
-		return None, fmt.Errorf("%w: the typed code is not the one shown", ErrRefused)
+		return Terminal, fmt.Errorf("%w: the typed code is not the one shown", ErrRefused)
 	}
 	return Terminal, l.still(c, p)
 }
@@ -212,19 +222,11 @@ func utf8RuneStart(b byte) bool { return b&0xc0 != 0x80 }
 
 // Describe says what the person check of this machine is now.
 func (l *Linux) Describe(ctx context.Context) Info {
-	why := "polkit is not on this system"
-	if l.Bus != nil {
-		var ok bool
-		ok, why = l.polkitUsable(ctx)
-		if ok && l.HasAction != nil && !l.HasAction() {
-			ok, why = false, "polkit does not know zoyya's action: "+PolicyFile+" is not installed where polkit reads actions"
-		}
-		if ok {
-			return Info{Kind: Polkit, Stops: polkitStops,
-				CannotStop: polkitCannotStop + "; where no agent of polkit answers for the caller, the typed code on its terminal is asked instead, and that does not stop " + terminalCannot}
-		}
-	}
-	if l.OpenTTY == nil {
+	ok, why := l.polkitUsable(ctx)
+	switch {
+	case ok:
+		return Info{Kind: Polkit, Stops: polkitStops, CannotStop: polkitCannotStop}
+	case l.OpenTTY == nil:
 		return Info{Kind: None, Stops: "every person-tier change: none can be confirmed", CannotStop: "nothing", Problem: why}
 	}
 	return Info{Kind: Terminal, Stops: terminalStops, CannotStop: terminalCannot, Problem: why}

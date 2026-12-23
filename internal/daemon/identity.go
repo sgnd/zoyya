@@ -83,7 +83,12 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 		oe := out.Errf(out.NeedsPerson,
 			"stop and ask the person to run "+run+" in their own terminal; no flag lifts this stop",
 			"%s is for a person only, and zoyyad could not rule out an AI agent as the caller", req.Command)
-		return s.personRefused(ctx, id, req, presence.None, "an AI agent may be the caller", oe)
+		// Only a caller with admin rights gets an audit row here: any account
+		// may send this request, and its refusal changes nothing.
+		if !id.Admin {
+			return oe
+		}
+		return s.personRefused(ctx, id, req, presence.None, "agent", "an AI agent may be the caller", oe)
 	case tier.AdminOf(k) && !id.Admin:
 		return out.Errf(out.AdminRequired, "run it again with sudo",
 			"%s changes the firewall and needs admin rights", req.Command)

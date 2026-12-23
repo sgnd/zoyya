@@ -268,3 +268,77 @@ func TestACallWhoseYesExpiredDoesNotRun(t *testing.T) {
 		t.Fatal("a call whose yes expired was applied")
 	}
 }
+
+// A caller without admin rights cannot grow the audit: its refusals at the
+// person tier, agent-marked or not, write no row.
+func TestARefusalOfACallerWithoutAdminRightsWritesNoRow(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(func(c *Config) {
+		c.Person = &fakePerson{yes: true}
+		c.PeerOf = asUID(me() + 1000)
+	}), nil)
+	for range 15 {
+		wantCode(t, h.mustCall(request("service uninstall", true)), out.NeedsPerson)
+		wantCode(t, h.mustCall(request("service uninstall", false)), out.AdminRequired)
+	}
+	if rows := f.rows(); len(rows) != 0 {
+		t.Fatalf("%d audit rows from an account without admin rights", len(rows))
+	}
+}
+
+// Repeated refusals of one account, command and kind share a row per
+// minute: the first is written, the rest are counted, and the count goes
+// into the next row of that kind. Each kind keeps its own first row.
+func TestRepeatedRefusalsAreFoldedWithACount(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	var mu sync.Mutex
+	now := time.Now()
+	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{} }), func(s *Server) {
+		s.clock = func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+	})
+	for range 30 {
+		wantCode(t, h.mustCall(request("service uninstall", true)), out.NeedsPerson)
+	}
+	// Another kind of refusal (the check said no) gets its own first row.
+	wantCode(t, h.mustCall(request("service uninstall", false)), out.NeedsPerson)
+	rows := f.rows()
+	wantRefusals(t, rows, 2, "")
+	if !strings.Contains(string(rows[0].Args), `"refusal":"agent"`) || strings.Contains(string(rows[0].Args), "folded") ||
+		!strings.Contains(string(rows[1].Args), `"refusal":"said-no"`) {
+		t.Fatalf("rows %+v", rows)
+	}
+	mu.Lock()
+	now = now.Add(refusalWindow)
+	mu.Unlock()
+	wantCode(t, h.mustCall(request("service uninstall", true)), out.NeedsPerson)
+	rows = f.rows()
+	if len(rows) != 3 || !strings.Contains(string(rows[2].Args), `"folded":"29"`) {
+		t.Fatalf("rows %+v; want a third row that counts the 29 folded refusals", rows)
+	}
+}
+
+func TestRefusalsNote(t *testing.T) {
+	var r refusals
+	now := time.Now()
+	if w, n := r.note("a", now); !w || n != 0 {
+		t.Fatalf("first: %v %d", w, n)
+	}
+	for range 5 {
+		if w, _ := r.note("a", now.Add(time.Second)); w {
+			t.Fatal("a repeat within the window got a row")
+		}
+	}
+	if w, _ := r.note("b", now); !w {
+		t.Fatal("another key shares a row")
+	}
+	if w, n := r.note("a", now.Add(refusalWindow)); !w || n != 5 {
+		t.Fatalf("after the window: %v %d; want a row with 5 folded", w, n)
+	}
+	if w, n := r.note("a", now.Add(2*refusalWindow)); !w || n != 0 {
+		t.Fatalf("the count is not reset: %v %d", w, n)
+	}
+}
