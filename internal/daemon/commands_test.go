@@ -189,8 +189,8 @@ func TestStatusSaysModeProfileRulesGenerationFilesAndTheLastAuditRow(t *testing.
 	h := start(t, f.config(nil), nil)
 	resp := h.mustCall(request("status", false))
 	sd := decodeData[api.StatusData](t, resp)
-	if sd.Mode != "ask" || sd.FailAction != "open" || sd.Profile != "office" {
-		t.Fatalf("mode %q, fail action %q, profile %q", sd.Mode, sd.FailAction, sd.Profile)
+	if sd.Mode != "silent-allow" || sd.ModeSet != "ask" || sd.FailAction != "open" || sd.Profile != "office" {
+		t.Fatalf("mode %q, set %q, fail action %q, profile %q", sd.Mode, sd.ModeSet, sd.FailAction, sd.Profile)
 	}
 	if sd.RuleCount != 1 || sd.Generation == 0 {
 		t.Fatalf("rule count %d, generation %d", sd.RuleCount, sd.Generation)
@@ -212,15 +212,18 @@ func TestStatusSaysModeProfileRulesGenerationFilesAndTheLastAuditRow(t *testing.
 	checkSnakeKeys(t, generic)
 }
 
-func TestStatusOfEveryModeSaysTheFailAction(t *testing.T) {
-	for mode, want := range map[string]string{
-		"silent-allow": "open", "ask": "open", "silent-deny": "closed", "block-all": "closed",
+// The sensor of this release holds and blocks nothing: whatever mode the
+// files name, status shows silent-allow in force, fail open, and names the
+// mode the files set when it is not built yet.
+func TestStatusShowsOnlyTheModeInForce(t *testing.T) {
+	for mode, set := range map[string]string{
+		"silent-allow": "", "ask": "ask", "silent-deny": "silent-deny", "block-all": "block-all",
 	} {
 		f := newFx(t, fxOpts{rules: "mode = \"" + mode + "\"\n"})
 		h := start(t, f.config(nil), nil)
 		sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
-		if sd.Mode != mode || sd.FailAction != want {
-			t.Errorf("%s: mode %q, fail action %q; want %q", mode, sd.Mode, sd.FailAction, want)
+		if sd.Mode != "silent-allow" || sd.FailAction != "open" || sd.ModeSet != set {
+			t.Errorf("%s: mode %q, fail action %q, set %q; want silent-allow, open, %q", mode, sd.Mode, sd.FailAction, sd.ModeSet, set)
 		}
 	}
 }
@@ -233,8 +236,8 @@ func TestStatusNamesTheImportCommandWhenPartsAreHeld(t *testing.T) {
 	f.cfg.Reload(context.Background())
 	h := start(t, f.config(nil), nil)
 	sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
-	if sd.Mode != "silent-deny" {
-		t.Fatalf("mode %q; the loosening edit must not be in force", sd.Mode)
+	if sd.ModeSet != "silent-deny" {
+		t.Fatalf("mode set %q; the loosening edit must not be in force", sd.ModeSet)
 	}
 	var rf config.FileState
 	for _, fs := range sd.Files {
@@ -325,7 +328,6 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 	h := start(t, f.config(nil), nil)
 	for _, c := range []struct{ key, value, file string }{
 		{"mode", "silent-allow", config.RulesFile},
-		{"mode", "ask", config.RulesFile},
 		{"allow-platform", "on", config.SettingsFile},
 		{"agent-read", "on", config.SettingsFile},
 		{"profile", "work", config.SettingsFile},
@@ -342,7 +344,7 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 		}
 	}
 	// The first refusal is written, as a refusal by an agent; the other
-	// five within the minute are folded into the next row's count. No
+	// four within the minute are folded into the next row's count. No
 	// change is written.
 	wantRefusals(t, f.rows(), 1, store.WhoAgent)
 }
@@ -417,24 +419,27 @@ type anchorFunc func(store.Head)
 
 func (a anchorFunc) Anchor(h store.Head) { a(h) }
 
+// The mode lives in rules.toml: a change of it keeps the rules and leaves
+// config.toml alone. silent-allow is the one mode a command can set in this
+// release; from a hand-written silent-deny it loosens the file, so a person
+// confirms it.
 func TestConfigSetModeWritesRulesToml(t *testing.T) {
-	f := newFx(t, fxOpts{rules: "[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n"})
-	h := start(t, f.config(nil), nil)
-	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
-	if !d.Changed || d.OldValue != "silent-allow" || d.Value != "silent-deny" {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n\n[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n"})
+	yes := &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-allow", false)))
+	if !d.Changed || d.OldValue != "silent-deny" || d.Value != "silent-allow" {
 		t.Fatalf("answer %+v", d)
 	}
 	got := f.read(config.RulesFile)
-	if !strings.Contains(got, `mode = "silent-deny"`) || !strings.Contains(got, `/usr/bin/curl`) {
+	if !strings.Contains(got, `mode = "silent-allow"`) || !strings.Contains(got, `/usr/bin/curl`) {
 		t.Fatalf("rules.toml = %q", got)
 	}
 	if f.read(config.SettingsFile) != "" {
 		t.Fatal("config.toml was written for a change of mode")
 	}
-	// No agent was found above the caller, and no person confirmed the
-	// call: the row says it was a script, never a person.
 	rows := f.rows()
-	if len(rows) != 2 || rows[0].Who != store.WhoAgent || rows[0].AgentName != "script" || rows[0].Account != "0" {
+	if ch := changeRows(rows); len(ch) != 2 || ch[0].Who != store.WhoPerson || ch[0].Account != "0" {
 		t.Fatalf("rows %+v", rows)
 	}
 }
@@ -455,15 +460,16 @@ func TestConfigSetIsRefusedWhenTheAuditCannotBeWritten(t *testing.T) {
 	}
 	for name, mk := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newFx(t, fxOpts{settings: "profile = \"work\"\n", rules: "mode = \"ask\"\n"})
+			f := newFx(t, fxOpts{settings: "profile = \"work\"\n", rules: "mode = \"silent-deny\"\n"})
 			cfg := mk(f)
+			cfg.Person = &fakePerson{yes: true}
 			h := start(t, cfg, nil)
 			gen := f.cfg.Current().Generation()
 			for _, key := range []string{"allow-dns", "mode"} {
-				value := map[string]string{"allow-dns": "off", "mode": "silent-deny"}[key]
+				value := map[string]string{"allow-dns": "off", "mode": "silent-allow"}[key]
 				wantCode(t, h.mustCall(setReq(key, value, false)), out.LogFailed)
 			}
-			if f.read(config.SettingsFile) != "profile = \"work\"\n" || f.read(config.RulesFile) != "mode = \"ask\"\n" {
+			if f.read(config.SettingsFile) != "profile = \"work\"\n" || f.read(config.RulesFile) != "mode = \"silent-deny\"\n" {
 				t.Fatal("a change that could not be audited was written")
 			}
 			if f.cfg.Current().Generation() != gen {
@@ -588,24 +594,34 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 	}
 }
 
-// block-all goes back after 60 seconds unless confirmed; that is not built,
-// so no person check lets it be written.
-func TestConfigSetBlockAllIsNotBuiltEvenForAPerson(t *testing.T) {
-	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n"})
-	yes := &fakePerson{yes: true}
-	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
-	wantCode(t, h.mustCall(setReq("mode", "block-all", false)), out.NotBuilt)
-	if f.read(config.RulesFile) != "mode = \"silent-deny\"\n" || len(f.rows()) != 0 {
-		t.Fatal("block-all was written or recorded")
+// The sensor of this release holds and blocks nothing, so every mode but
+// silent-allow answers NOT_BUILT with the release that brings it, also the
+// mode the file already names: no person check lets one be written, and
+// none is asked.
+func TestConfigSetOfAModeThatIsNotBuiltIsRefusedEvenForAPerson(t *testing.T) {
+	for mode, release := range map[string]string{"silent-deny": "v0.2.0", "block-all": "v0.2.0", "ask": "v0.3.0"} {
+		for _, file := range []string{"", "mode = \"" + mode + "\"\n"} {
+			f := newFx(t, fxOpts{rules: file})
+			yes := &fakePerson{yes: true}
+			h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
+			resp := h.mustCall(setReq("mode", mode, false))
+			wantCode(t, resp, out.NotBuilt)
+			if !strings.Contains(resp.Error.Message, mode) || !strings.Contains(resp.Error.Hint, mode+" comes in "+release) {
+				t.Errorf("%s from %q: %q, hint %q; want the mode and its release", mode, file, resp.Error.Message, resp.Error.Hint)
+			}
+			if f.read(config.RulesFile) != file || len(f.rows()) != 0 {
+				t.Errorf("%s from %q: written or recorded", mode, file)
+			}
+			if len(yes.calls) != 0 {
+				t.Errorf("%s from %q: a person was asked to confirm a change that is refused anyway", mode, file)
+			}
+			// An agent hears the same, and a dry run says so too.
+			wantCode(t, h.mustCall(setReq("mode", mode, true)), out.NotBuilt)
+			req := setReq("mode", mode, false)
+			req.DryRun = true
+			wantCode(t, h.mustCall(req), out.NotBuilt)
+		}
 	}
-	if len(yes.calls) != 0 {
-		t.Fatal("a person was asked to confirm a change that is refused anyway")
-	}
-	// An agent hears the same, and a dry run says so too.
-	wantCode(t, h.mustCall(setReq("mode", "block-all", true)), out.NotBuilt)
-	req := setReq("mode", "block-all", false)
-	req.DryRun = true
-	wantCode(t, h.mustCall(req), out.NotBuilt)
 }
 
 // slowPerson answers the person check only when it is told to.

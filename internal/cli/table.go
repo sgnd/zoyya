@@ -60,7 +60,7 @@ var rows = []row{
 	{"config get", v010, "KEY", "Show the value of one setting", nil,
 		[]string{"zoyya config get mode", "zoyya config get retention"}},
 	{"config set", v010, "KEY [VALUE]", "Change one setting", nil,
-		[]string{"zoyya config set mode ask", "zoyya config set retention 30d --dry-run", "zoyya config set mode  # print the choices"}},
+		[]string{"zoyya config set agent-read off", "zoyya config set retention 30d --dry-run", "zoyya config set mode  # print the choices"}},
 	{"run", v040, "-- COMMAND...", "Run a command that may reach only the hosts you name", []string{"allow"},
 		[]string{"zoyya run --allow github.com -- npm install", "zoyya run --allow example.com,*.github.com --dry-run -- curl example.com"}},
 	{"export", v020, "FILE", "Write the configuration to a file", []string{"only", "kind"},
@@ -239,13 +239,15 @@ var topGroups = []struct {
 	{"About zoyya", []string{"agent", "audit", "doctor"}},
 }
 
-// startHere are the five commands of the first use, in order. Each is built
-// (a test pins it), and each is a choice of the picker.
+// startHere are the five commands of the first use, in order, as a person
+// types them: sudo in front of the one that needs admin rights. Each is
+// built (a test pins it), each is a choice of the picker, and none sets a
+// mode until the modes that hold back or ask are built.
 var startHere = []string{
-	"zoyya service install",
+	"sudo zoyya service install",
 	"zoyya status",
 	"zoyya connection list --follow",
-	"zoyya config set mode",
+	"zoyya connection list --group program",
 	"zoyya doctor",
 }
 

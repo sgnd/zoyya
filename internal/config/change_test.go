@@ -278,6 +278,37 @@ func TestHelpCoversModeAndEveryKey(t *testing.T) {
 	}
 }
 
+// The sensor of this release holds and blocks nothing: silent-allow is in
+// force whatever mode the files name, every other mode names the release
+// that brings it, and its help says so instead of offering it.
+func TestOnlySilentAllowIsInForceUntilBlockingShips(t *testing.T) {
+	for m, release := range map[rules.Mode]string{
+		rules.ModeSilentAllow: "", "": "",
+		rules.ModeSilentDeny: "v0.2.0", rules.ModeBlockAll: "v0.2.0", rules.ModeAsk: "v0.3.0",
+	} {
+		if got := ModeRelease(m); got != release {
+			t.Errorf("release of %q: %q; want %q", m, got, release)
+		}
+		want := rules.ModeSilentAllow
+		if m == "" {
+			want = ""
+		}
+		if got := ModeInForce(m); got != want {
+			t.Errorf("in force when the files name %q: %q; want %q", m, got, want)
+		}
+	}
+	h, _ := Help("mode")
+	for _, c := range h.Choices {
+		release := ModeRelease(rules.Mode(c.Value))
+		if release != "" && !strings.Contains(c.Meaning, "comes in "+release) {
+			t.Errorf("mode %s: meaning %q; want it to say it comes in %s", c.Value, c.Meaning, release)
+		}
+		if release == "" && strings.Contains(c.Meaning, "comes in") {
+			t.Errorf("mode %s is built and its meaning %q says it comes later", c.Value, c.Meaning)
+		}
+	}
+}
+
 func TestFailActionOfEveryMode(t *testing.T) {
 	for m, want := range map[rules.Mode]string{
 		rules.ModeSilentAllow: "open", rules.ModeAsk: "open",

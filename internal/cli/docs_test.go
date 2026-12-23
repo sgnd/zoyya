@@ -1,12 +1,19 @@
 package cli
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/zoyya/internal/tier"
 )
 
 var (
@@ -251,4 +258,91 @@ func TestReadmeNamesEverySynonym(t *testing.T) {
 			t.Errorf("the README line on synonyms names `%s`, which is no synonym", s)
 		}
 	}
+}
+
+// adminSpans returns every code span in the string literals of the Go
+// files under dir that names a command needing admin rights without sudo
+// in front: a hint a person follows must work as typed.
+func adminSpans(t *testing.T, dir string) []string {
+	t.Helper()
+	var bad []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			text, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for _, m := range inlineSpan.FindAllStringSubmatch(text, -1) {
+				if args, sudo := startArgs(m[1]); args != nil && !sudo {
+					// config set with a setting and no value prints the
+					// values it takes, here, and needs no rights.
+					if len(args) <= 3 && slices.Equal(args[:min(2, len(args))], []string{"config", "set"}) {
+						continue
+					}
+					if s := root.scan(args); s.leaf != nil && tier.AdminOf(s.leaf.Key) {
+						bad = append(bad, path+": "+m[1])
+					}
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bad
+}
+
+// Every hint, fix and message in the code that names a command needing
+// admin rights writes sudo in front of it.
+func TestHintsWriteSudoForAdminCommands(t *testing.T) {
+	for _, dir := range []string{"../../cmd", "../../internal"} {
+		for _, b := range adminSpans(t, dir) {
+			t.Errorf("%s needs admin rights: write it with sudo", b)
+		}
+	}
+}
+
+func TestStartArgsReadsSudo(t *testing.T) {
+	for in, want := range map[string]struct {
+		args string
+		sudo bool
+		ok   bool
+	}{
+		"zoyya status":               {"status", false, true},
+		"sudo zoyya service install": {"service install", true, true},
+		"sudo service install":       {"", false, false},
+		"zoyya":                      {"", false, true},
+		"status":                     {"", false, false},
+	} {
+		args, sudo := startArgs(in)
+		if (args != nil) != want.ok || strings.Join(args, " ") != want.args || sudo != want.sudo {
+			t.Errorf("%q: %q, sudo %v", in, args, sudo)
+		}
+	}
+}
+
+// startArgs reads a command as a person types it: the words after zoyya,
+// and whether sudo comes first. args is nil when it is no zoyya command.
+func startArgs(line string) (args []string, sudo bool) {
+	f := strings.Fields(line)
+	if len(f) > 0 && f[0] == "sudo" {
+		sudo, f = true, f[1:]
+	}
+	if len(f) == 0 || f[0] != "zoyya" {
+		return nil, false
+	}
+	return f[1:], sudo
 }
