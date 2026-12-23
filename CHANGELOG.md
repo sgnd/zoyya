@@ -26,7 +26,7 @@ The first release of zoyya. Its daemon, `zoyyad`, records each outgoing connecti
 
 ### Known issues
 
-- Nothing is blocked in any mode. `zoyya config set mode silent-deny` is accepted and `zoyya status` shows it, but every connection passes, and its log row says `silent-allow`. Workaround: none yet.
+- Only the mode `silent-allow` is built: nothing is blocked yet. `zoyya config set mode` answers `NOT_BUILT` for every other mode, with the release that brings it.
 - The log is not pruned yet. The `retention` setting is stored, but no row is removed, so the log grows with use. Workaround: none yet.
 - The packages are not signed. Check the file you downloaded against `SHA256SUMS`.
 - The arm64 packages are built and not yet walked on an arm64 machine.
