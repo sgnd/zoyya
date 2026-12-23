@@ -1,5 +1,7 @@
 # The test gate. CI runs exactly this target.
-.PHONY: gate fmt-check vet test build notices notices-check ebpf
+.PHONY: gate fmt-check vet test build notices notices-check security ebpf
+
+GOVULNCHECK := v1.10.0
 
 gate: fmt-check vet test build notices-check
 
@@ -14,6 +16,13 @@ test:
 
 build:
 	go build -mod=readonly -o bin/zoyya ./cmd/zoyya
+
+# Known vulnerabilities that zoyya's code reaches, in the standard library of
+# the Go that runs it and in the modules go.mod requires. It reads the Go
+# vulnerability database over the network, so CI runs it as its own job,
+# beside the gate.
+security:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK) ./...
 
 # THIRD_PARTY_NOTICES and the licence check, over the modules linked into zoyya and zoyyad
 # on Linux, macOS and Windows. The tool reads the module cache only and downloads nothing:
