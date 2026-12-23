@@ -15,6 +15,8 @@ The first release of zoyya. Its daemon, `zoyyad`, records each outgoing connecti
 - **Host names:** taken from DNS answers, and marked `dns` once `zoyyad` confirmed the name with a lookup of its own, `unconfirmed` until then.
 - **`connection list` and `connection show`:** filter by time, text, program, host or direction, group by program, domain or server, and follow new connections until Ctrl-C. Root sees every account; any other account sees its own.
 - **The record of changes:** `audit list` and `audit check` read a hash-chained audit of every change, every answer of the person check, and the reads by AI agents, with repeats within a minute counted into one row.
+- **Log upkeep:** `zoyyad` prunes the log at start and every 5 minutes by the `retention` setting (default 30 days) and a 1 GiB cap, keeps the audit at least a year and its newest 1,000 rows always, skips the prune when the clock looks wrong, and counts the same connection again within a minute on one row. `doctor` shows the last prune.
+- **Per-account limits:** the places on the local socket are shared per person, with a few kept for root.
 - **The person check:** `service stop`, `service uninstall` and a setting that loosens need a person's yes, through polkit with an admin's password, or a code typed at the terminal where polkit cannot ask. A caller with an AI agent above it is refused.
 - **First use:** `zoyya` alone opens a short menu for a person. `status`, `doctor`, `config show`, `config get` and `config set`, `service install`, `start`, `stop`, `uninstall` and `read`, `version` and `schema` are built.
 
@@ -27,7 +29,6 @@ The first release of zoyya. Its daemon, `zoyyad`, records each outgoing connecti
 ### Known issues
 
 - Only the mode `silent-allow` is built: nothing is blocked yet. `zoyya config set mode` answers `NOT_BUILT` for every other mode, with the release that brings it.
-- The log is not pruned yet. The `retention` setting is stored, but no row is removed, so the log grows with use. Workaround: none yet.
 - The packages are not signed. Check the file you downloaded against `SHA256SUMS`.
 - The arm64 packages are built and not yet walked on an arm64 machine.
 - A program that ended before `zoyyad` read it shows as `unknown (NAME)`, with the name the kernel gave.
