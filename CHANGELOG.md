@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to zoyya are listed here.
+
+## v0.1.0
+
+**See which program on your Linux machine talks to which host**
+
+The first release of zoyya. Its daemon, `zoyyad`, records each outgoing connection on Linux with the program that made it, and `zoyya` lists and explains them, for a person at a terminal and for an AI agent in JSON. It blocks nothing yet: rules, questions, macOS and Windows come in later releases.
+
+### ✨ New
+
+- **Linux packages:** a deb and an rpm for amd64 and arm64, an archive of `zoyya` and `zoyyad`, and `SHA256SUMS`. `sudo zoyya service install` runs `zoyyad` under systemd, as root with five capabilities and a read-only file system outside its own folders.
+- **Connection log:** each outgoing TCP or UDP connect over IPv4 and IPv6, and each UDP send with an address, with the account, the program, its parents and the SHA-256 of its file. Needs Linux 5.9 or later with kernel BTF and cgroup v2; tested on 5.15, 6.1, 6.6, 6.12 and 6.18.
+- **Host names:** taken from DNS answers, and marked `dns` once `zoyyad` confirmed the name with a lookup of its own, `unconfirmed` until then.
+- **`connection list` and `connection show`:** filter by time, text, program, host or direction, group by program, domain or server, and follow new connections until Ctrl-C. Root sees every account; any other account sees its own.
+- **The record of changes:** `audit list` and `audit check` read a hash-chained audit of every change, every answer of the person check, and the reads by AI agents, with repeats within a minute counted into one row.
+- **The person check:** `service stop`, `service uninstall` and a setting that loosens need a person's yes, through polkit with an admin's password, or a code typed at the terminal where polkit cannot ask. A caller with an AI agent above it is refused.
+- **First use:** `zoyya` alone opens a short menu for a person. `status`, `doctor`, `config show`, `config get` and `config set`, `service install`, `start`, `stop`, `uninstall` and `read`, `version` and `schema` are built.
+
+### Coming soon
+
+- Blocking: rules, the modes that hold back or ask, questions, profiles, host lists and encrypted DNS.
+- macOS and Windows.
+- `update`, `agent skill install`, `connection traffic list`, `audit show`, `export` and `import`.
+
+### Known issues
+
+- Nothing is blocked in any mode. `zoyya config set mode silent-deny` is accepted and `zoyya status` shows it, but every connection passes, and its log row says `silent-allow`. Workaround: none yet.
+- The log is not pruned yet. The `retention` setting is stored, but no row is removed, so the log grows with use. Workaround: none yet.
+- The packages are not signed. Check the file you downloaded against `SHA256SUMS`.
+- The arm64 packages are built and not yet walked on an arm64 machine.
+- A program that ended before `zoyyad` read it shows as `unknown (NAME)`, with the name the kernel gave.
+- When connections come faster than `zoyyad` reads them, those past the kernel's buffer get no row; `zoyya doctor` counts them.
+- The typed code is weaker than a password: a program that can type into your terminal can answer it. `zoyya status` names the check your machine has.
+- `connection list --group country` and `--denied` answer `NOT_BUILT`.
+
+### Install
+
+```
+sudo apt install ./zoyya_0.1.0_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.1.0-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo zoyya service install
+```
+
+### Rollback
+
+Rollback: `sudo apt purge zoyya` on Debian and Ubuntu, or `sudo dnf remove zoyya` then `sudo rm -rf /etc/zoyya /var/lib/zoyya /sys/fs/bpf/zoyya` on Fedora; from an archive, `sudo zoyya service uninstall` at a terminal. This is the first release, so there is no earlier version to go back to; each of these stops `zoyyad`, removes it from the boot and deletes its rules, settings and log, and nothing outside zoyya's own files changes.
