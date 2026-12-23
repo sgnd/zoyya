@@ -1,0 +1,136 @@
+name: evidence
+
+# Evidence from real use: the latest published zoyya watches a real build of
+# zoyya on a GitHub-hosted Ubuntu runner and records which program talks to
+# which host. It is not a check: it runs by hand and once a week, never on a
+# pull request, and nothing depends on it.
+#
+# The repository and its artifacts are public, so only a reduced file leaves
+# the runner (.github/evidence/reduce.sh): program path, host name and port,
+# counts. A secret scan of that file must pass before it is uploaded.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  evidence:
+    # A fork's schedule does nothing; a fork may still run it by hand.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'sgnd/zoyya'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      SIGNER: sgnd/zoyya/.github/workflows/release.yml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download the latest release's deb and its sums
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo sgnd/zoyya --json tagName --jq .tagName)
+          [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "latest tag is not vX.Y.Z" >&2; exit 1; }
+          version=${tag#v}
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          gh release download "$tag" --repo sgnd/zoyya --dir rel \
+            --pattern SHA256SUMS --pattern "zoyya_${version}_amd64.deb"
+      - name: Check the sum and the build provenance
+        working-directory: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          deb="zoyya_${VERSION}_amd64.deb"
+          grep -q "  $deb\$" SHA256SUMS || { echo "SHA256SUMS has no line for $deb" >&2; exit 1; }
+          sha256sum -c --strict --ignore-missing SHA256SUMS
+          gh attestation verify "$deb" --repo sgnd/zoyya --signer-workflow "$SIGNER"
+      - name: Install zoyya and its service
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          sudo apt-get install -y "./rel/zoyya_${VERSION}_amd64.deb"
+          sudo zoyya service install -o text
+          zoyya version -o text
+
+      - name: Mark the start of the build window
+        id: window
+        run: echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
+      - name: go mod download
+        run: go mod download
+      - name: go build
+        run: go build ./...
+      - name: go test
+        run: go test ./...
+      - name: govulncheck
+        continue-on-error: true
+        run: make security
+
+      - name: Record zoyya's lists of the window
+        env:
+          SINCE: ${{ steps.window.outputs.since }}
+        run: |
+          # As root, so every account's connections are seen; the files
+          # stay the runner's.
+          list() { sudo zoyya connection list --since "$SINCE" --limit 0 -o json "$@"; }
+          mkdir raw
+          list --group program >raw/programs.json
+          list --group domain >raw/domains.json
+          list --direction outgoing >raw/rows.json
+      - name: Reduce to what may be public
+        run: |
+          .github/evidence/reduce_test.sh
+          .github/evidence/reduce.sh raw/programs.json raw/domains.json raw/rows.json .github/evidence/hosts.txt >evidence.json
+      - name: Secret scan of the reduced file
+        id: scan
+        continue-on-error: true
+        run: |
+          # A token prefix, a key block, a cloud key id, user:pass@, or a
+          # long run of key-like characters fails this step; the job goes on
+          # and the upload is skipped.
+          if grep -nEi 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|glpat-|xox[abpr]-|AKIA[0-9A-Z]{16}|-----BEGIN|[A-Za-z0-9._%-]+:[^@/ "]+@|[A-Za-z0-9+/_=-]{40,}' evidence.json; then
+            echo "::error::the reduced file looks like it holds a secret; it is not uploaded"
+            exit 1
+          fi
+      - name: Job summary
+        if: steps.scan.outcome == 'success'
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          {
+            echo "## zoyya $VERSION watched a build of zoyya"
+            echo
+            echo "### Programs"
+            jq -r '.programs[] | "- `\(.program)`: \(.count)"' evidence.json
+            echo
+            echo "### Hosts"
+            jq -r '.hosts[] | "- `\(.host)`: \(.count)"' evidence.json
+            echo
+            echo "### Unexpected (not in .github/evidence/hosts.txt)"
+            jq -r 'if (.unexpected | length) == 0 then "none" else .unexpected[] | "- `\(.)`" end' evidence.json
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.scan.outcome == 'success'
+        with:
+          name: evidence
+          path: evidence.json
+          retention-days: 7
+          if-no-files-found: error
+
+      # `zoyya service uninstall` asks the person check, which no one can
+      # answer in CI; apt removes the package and its service instead.
+      - name: Remove zoyya with apt
+        if: always()
+        run: sudo apt-get purge -y zoyya || true
