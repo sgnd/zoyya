@@ -328,7 +328,7 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 	h := start(t, f.config(nil), nil)
 	for _, c := range []struct{ key, value, file string }{
 		{"mode", "silent-allow", config.RulesFile},
-		{"allow-platform", "on", config.SettingsFile},
+		{"show-other-users", "on", config.SettingsFile},
 		{"agent-read", "on", config.SettingsFile},
 		{"profile", "work", config.SettingsFile},
 		{"retention", "7d", config.SettingsFile},
@@ -352,18 +352,17 @@ func TestConfigSetLooseningByAnAgentIsNeedsPerson(t *testing.T) {
 // The hint is pasted into a terminal: a value is quoted so that it cannot
 // run anything.
 func TestConfigSetHintQuotesTheValue(t *testing.T) {
-	f := newFx(t, fxOpts{})
-	h := start(t, f.config(nil), nil)
-	resp := h.mustCall(setReq("dns.resolver", "https://dns.example/q?a=1;touch$IFS/x", true))
-	wantCode(t, resp, out.NeedsPerson)
-	want := "sudo zoyya config set dns.resolver 'https://dns.example/q?a=1;touch$IFS/x'"
-	if !strings.Contains(resp.Error.Hint, want) {
-		t.Fatalf("hint %q; want it to hold %s", resp.Error.Hint, want)
+	// No key built in this release takes a value that needs quotes, so the
+	// quoting of the hint is checked on its own.
+	if got, want := shellQuote("https://dns.example/q?a=1;touch$IFS/x"), "'https://dns.example/q?a=1;touch$IFS/x'"; got != want {
+		t.Errorf("shellQuote = %s; want %s", got, want)
 	}
 	// A value with a quote in it cannot break out either.
-	resp = h.mustCall(setReq("dns.resolver", "a'b", true))
-	if !strings.Contains(resp.Error.Hint, `'a'\''b'`) {
-		t.Fatalf("hint %q; want the quote escaped", resp.Error.Hint)
+	if got := shellQuote("a'b"); got != `'a'\''b'` {
+		t.Errorf("shellQuote = %s; want the quote escaped", got)
+	}
+	if got := shellQuote("work"); got != "work" {
+		t.Errorf("shellQuote = %s; want a plain word left as it is", got)
 	}
 }
 
@@ -382,13 +381,13 @@ func TestConfigSetTighteningWritesTheAuditRowThenTheConfig(t *testing.T) {
 	})
 	f = newFx(t, fxOpts{settings: "profile = \"work\"\n", anchor: anchor})
 	h := start(t, f.config(nil), nil)
-	resp := h.mustCall(setReq("allow-dns", "off", true))
+	resp := h.mustCall(setReq("agent-read", "off", true))
 	d := decodeData[api.ConfigSetData](t, resp)
-	if !d.Changed || d.Key != "allow-dns" || d.Value != "off" || d.OldValue != "on" {
+	if !d.Changed || d.Key != "agent-read" || d.Value != "off" || d.OldValue != "on" {
 		t.Fatalf("answer %+v", d)
 	}
 	const before = "profile = \"work\"\n"
-	const after = "profile = \"work\"\nallow-dns = \"off\"\n"
+	const after = "profile = \"work\"\nagent-read = \"off\"\n"
 	if got := f.read(config.SettingsFile); got != after {
 		t.Fatalf("config.toml = %q", got)
 	}
@@ -407,7 +406,7 @@ func TestConfigSetTighteningWritesTheAuditRowThenTheConfig(t *testing.T) {
 	if len(rows) != 2 || rows[0].Outcome != store.OutcomePending || rows[1].Outcome != store.OutcomeOK || rows[1].Ref != rows[0].Seq {
 		t.Fatalf("rows %+v", rows)
 	}
-	if rows[0].Command != "config set" || rows[0].Who != store.WhoAgent || string(rows[0].Args) != `{"key":"allow-dns","value":"off"}` {
+	if rows[0].Command != "config set" || rows[0].Who != store.WhoAgent || string(rows[0].Args) != `{"key":"agent-read","value":"off"}` {
 		t.Fatalf("row %+v", rows[0])
 	}
 	if rows[0].StateBefore != sha(before) || rows[1].StateAfter != sha(after) {
@@ -465,8 +464,8 @@ func TestConfigSetIsRefusedWhenTheAuditCannotBeWritten(t *testing.T) {
 			cfg.Person = &fakePerson{yes: true}
 			h := start(t, cfg, nil)
 			gen := f.cfg.Current().Generation()
-			for _, key := range []string{"allow-dns", "mode"} {
-				value := map[string]string{"allow-dns": "off", "mode": "silent-allow"}[key]
+			for _, key := range []string{"agent-read", "mode"} {
+				value := map[string]string{"agent-read": "off", "mode": "silent-allow"}[key]
 				wantCode(t, h.mustCall(setReq(key, value, false)), out.LogFailed)
 			}
 			if f.read(config.SettingsFile) != "profile = \"work\"\n" || f.read(config.RulesFile) != "mode = \"silent-deny\"\n" {
@@ -483,7 +482,7 @@ func TestConfigSetByAUserNeedsAdminAndChangesNothing(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.PeerOf = asUID(me() + 1000) }), nil)
 	for _, agent := range []bool{false, true} {
-		wantCode(t, h.mustCall(setReq("allow-dns", "off", agent)), out.AdminRequired)
+		wantCode(t, h.mustCall(setReq("agent-read", "off", agent)), out.AdminRequired)
 	}
 	if f.read(config.SettingsFile) != "" || len(f.rows()) != 0 {
 		t.Fatal("a refused change left a trace")
@@ -494,7 +493,7 @@ func TestConfigSetRefusesABadKeyOrValueBeforeTheTier(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(nil), nil)
 	for _, c := range []struct{ key, value string }{
-		{"nope", "on"}, {"mode", "loud"}, {"allow-dns", "maybe"}, {"retention", "forever"},
+		{"nope", "on"}, {"mode", "loud"}, {"agent-read", "maybe"}, {"retention", "forever"},
 	} {
 		for _, agent := range []bool{false, true} {
 			resp := h.mustCall(setReq(c.key, c.value, agent))
@@ -515,7 +514,7 @@ func TestConfigSetRefusesABadKeyOrValueBeforeTheTier(t *testing.T) {
 func TestConfigSetOfTheValueInForceWritesAndRecordsNothing(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(nil), nil)
-	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("allow-dns", "on", false)))
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("agent-read", "on", false)))
 	if d.Changed {
 		t.Fatalf("answer %+v; the value was in force", d)
 	}
@@ -550,9 +549,9 @@ func (p *fakePerson) Confirm(_ context.Context, c presence.Challenge) (presence.
 func TestConfigSetLooseningByAPersonWithoutACheckIsNeedsPerson(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(nil), nil)
-	resp := h.mustCall(setReq("allow-platform", "on", false))
+	resp := h.mustCall(setReq("show-other-users", "on", false))
 	wantCode(t, resp, out.NeedsPerson)
-	if !strings.Contains(resp.Error.Hint, "zoyya config set allow-platform on") {
+	if !strings.Contains(resp.Error.Hint, "zoyya config set show-other-users on") {
 		t.Fatalf("hint %q", resp.Error.Hint)
 	}
 	if f.read(config.SettingsFile) != "" {
@@ -565,8 +564,8 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 	no, yes := &fakePerson{}, &fakePerson{yes: true}
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.Person = no }), nil)
-	wantCode(t, h.mustCall(setReq("allow-platform", "on", false)), out.NeedsPerson)
-	if len(no.calls) != 1 || !strings.Contains(no.calls[0].Text, "allow-platform") {
+	wantCode(t, h.mustCall(setReq("show-other-users", "on", false)), out.NeedsPerson)
+	if len(no.calls) != 1 || !strings.Contains(no.calls[0].Text, "show-other-users") {
 		t.Fatalf("challenges %+v; want one that says the change", no.calls)
 	}
 	if f.read(config.SettingsFile) != "" {
@@ -575,8 +574,8 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 
 	f2 := newFx(t, fxOpts{})
 	h2 := start(t, f2.config(func(c *Config) { c.Person = yes }), nil)
-	d := decodeData[api.ConfigSetData](t, h2.mustCall(setReq("allow-platform", "on", false)))
-	if !d.Changed || f2.read(config.SettingsFile) != "allow-platform = \"on\"\n" {
+	d := decodeData[api.ConfigSetData](t, h2.mustCall(setReq("show-other-users", "on", false)))
+	if !d.Changed || f2.read(config.SettingsFile) != "show-other-users = \"on\"\n" {
 		t.Fatalf("answer %+v, config.toml %q", d, f2.read(config.SettingsFile))
 	}
 	rows := f2.rows()
@@ -588,7 +587,7 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 	}
 	// An agent never reaches the person check.
 	yes.calls = nil
-	wantCode(t, h2.mustCall(setReq("allow-installed", "on", true)), out.NeedsPerson)
+	wantCode(t, h2.mustCall(setReq("retention", "7d", true)), out.NeedsPerson)
 	if len(yes.calls) != 0 {
 		t.Fatal("the person check was asked for an agent's change")
 	}
@@ -651,7 +650,7 @@ func TestConfigSetDoesNotHoldTheWriterWhileThePersonDecides(t *testing.T) {
 	h := start(t, f.config(func(c *Config) { c.Person = p }), nil)
 	first := make(chan api.Response, 1)
 	go func() {
-		resp, err := h.call(setReq("allow-platform", "on", false))
+		resp, err := h.call(setReq("show-other-users", "on", false))
 		if err != nil {
 			t.Error(err)
 		}
@@ -660,7 +659,7 @@ func TestConfigSetDoesNotHoldTheWriterWhileThePersonDecides(t *testing.T) {
 	<-p.asked
 	second := make(chan api.Response, 1)
 	go func() {
-		resp, err := h.call(setReq("allow-dns", "off", false))
+		resp, err := h.call(setReq("agent-read", "off", false))
 		if err != nil {
 			t.Error(err)
 		}
@@ -675,7 +674,7 @@ func TestConfigSetDoesNotHoldTheWriterWhileThePersonDecides(t *testing.T) {
 	}
 	close(p.release)
 	wantCode(t, <-first, out.RuleChanged)
-	if got := f.read(config.SettingsFile); got != "allow-dns = \"off\"\n" {
+	if got := f.read(config.SettingsFile); got != "agent-read = \"off\"\n" {
 		t.Fatalf("config.toml = %q; want only the change that was not refused", got)
 	}
 }
@@ -690,10 +689,10 @@ func TestConfigSetDryRunChangesNothingAndListsTheApprovals(t *testing.T) {
 		value string
 		need  []string
 	}{
-		{"a tightening by an admin", 0, false, "allow-dns", "off", nil},
-		{"a tightening by a user", me() + 1000, false, "allow-dns", "off", []string{"admin rights"}},
-		{"a loosening by an admin", 0, false, "allow-platform", "on", []string{"a person's yes at the person check"}},
-		{"a loosening by a user", me() + 1000, false, "allow-platform", "on", []string{"admin rights", "a person's yes at the person check"}},
+		{"a tightening by an admin", 0, false, "agent-read", "off", nil},
+		{"a tightening by a user", me() + 1000, false, "agent-read", "off", []string{"admin rights"}},
+		{"a loosening by an admin", 0, false, "show-other-users", "on", []string{"a person's yes at the person check"}},
+		{"a loosening by a user", me() + 1000, false, "show-other-users", "on", []string{"admin rights", "a person's yes at the person check"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := start(t, f.config(func(cfg *Config) { cfg.PeerOf = asUID(c.uid) }), nil)
@@ -714,7 +713,7 @@ func TestConfigSetDryRunChangesNothingAndListsTheApprovals(t *testing.T) {
 	}
 	// A dry run of a value that is not valid is still refused.
 	h := start(t, f.config(nil), nil)
-	req := setReq("allow-dns", "maybe", false)
+	req := setReq("agent-read", "maybe", false)
 	req.DryRun = true
 	wantCode(t, h.mustCall(req), out.CodeUsage)
 }
@@ -732,9 +731,9 @@ func TestConfigSetSaysWhenTheOutcomeRowWasNotWritten(t *testing.T) {
 	})
 	f = newFx(t, fxOpts{anchor: anchor})
 	h := start(t, f.config(nil), nil)
-	resp := h.mustCall(setReq("allow-dns", "off", false))
+	resp := h.mustCall(setReq("agent-read", "off", false))
 	d := decodeData[api.ConfigSetData](t, resp)
-	if !d.Changed || f.read(config.SettingsFile) != "allow-dns = \"off\"\n" {
+	if !d.Changed || f.read(config.SettingsFile) != "agent-read = \"off\"\n" {
 		t.Fatalf("answer %+v, config %q", d, f.read(config.SettingsFile))
 	}
 	if len(resp.Meta.Warnings) == 0 || !strings.Contains(resp.Meta.Warnings[0], "outcome") {
@@ -874,7 +873,7 @@ func TestConfigSetIsRefusedWhenTheManagedPolicyMovedAfterTheYes(t *testing.T) {
 		f.cfg.Reload(context.Background())
 	})
 	h := start(t, f.config(func(c *Config) { c.Person = person }), nil)
-	wantCode(t, h.mustCall(setReq("allow-platform", "on", false)), out.RuleChanged)
+	wantCode(t, h.mustCall(setReq("show-other-users", "on", false)), out.RuleChanged)
 	if f.read(config.SettingsFile) != "" || len(changeRows(f.rows())) != 0 {
 		t.Fatal("a change confirmed against another managed policy left a trace")
 	}
@@ -883,10 +882,10 @@ func TestConfigSetIsRefusedWhenTheManagedPolicyMovedAfterTheYes(t *testing.T) {
 // Two changes at once are done one after the other: the second is judged
 // against the state the first left.
 func TestConfigSetRunsOneAfterTheOther(t *testing.T) {
-	f := newFx(t, fxOpts{})
+	f := newFx(t, fxOpts{settings: "show-other-users = \"on\"\n"})
 	h := start(t, f.config(nil), nil)
 	var wg sync.WaitGroup
-	changes := map[string]string{"allow-dns": "off", "allow-localhost": "off", "agent-read": "off", "retention": "60d"}
+	changes := map[string]string{"show-other-users": "off", "agent-read": "off", "retention": "60d"}
 	for k, v := range changes {
 		wg.Add(1)
 		go func() {

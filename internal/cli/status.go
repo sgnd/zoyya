@@ -60,6 +60,9 @@ func statusText(cliVersion string, d api.StatusData) string {
 			w.more("  set: " + plain(d.ModeSet) + modeLaterText(d.ModeSet))
 		}
 		w.line("profile", plain(d.Profile))
+		if len(d.NotInForce) > 0 {
+			w.more("  settings " + plainJoin(d.NotInForce) + ": " + config.NotInForceText)
+		}
 		w.line("rules", fmt.Sprintf("%d in force, generation %d", d.RuleCount, d.Generation))
 	}
 	for i, f := range d.Files {

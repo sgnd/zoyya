@@ -47,6 +47,33 @@ var modeReleases = map[rules.Mode]string{
 // mode that is built.
 func ModeRelease(m rules.Mode) string { return modeReleases[m] }
 
+// keysNotBuilt are the keys of config.toml whose behaviour this release does
+// not carry: the sensor holds and asks nothing, and no encrypted resolver
+// runs. The store keeps their values, so a hand edit is not lost, but nothing
+// reads them: `config set` refuses them and every answer says they are not
+// in force.
+var keysNotBuilt = map[string]bool{
+	"ask-scope":        true,
+	"allow-platform":   true,
+	"allow-installed":  true,
+	"allow-dns":        true,
+	"allow-localhost":  true,
+	"allow-simulators": true,
+	"make-rules":       true,
+	"unknown-network":  true,
+	"dns.resolver":     true,
+	"dns.fallback":     true,
+	"dns.except":       true,
+}
+
+// NotInForceText is how every answer marks a stored value that nothing
+// applies yet.
+const NotInForceText = "stored, not in force: Coming soon"
+
+// KeyInForce reports whether this release applies the setting key. mode is
+// in force when the mode the files name is built.
+func KeyInForce(key string) bool { return !keysNotBuilt[key] }
+
 // ModeInForce is the mode that decides connections when the files name m:
 // m itself when it is built, else silent-allow. The empty mode stays empty.
 func ModeInForce(m rules.Mode) rules.Mode {

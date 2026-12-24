@@ -132,9 +132,9 @@ func TestARequestIDReachesThePersonCheckOnce(t *testing.T) {
 	yes := &fakePerson{yes: true}
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
-	req := setReq("allow-platform", "on", false)
+	req := setReq("show-other-users", "on", false)
 	wantCode(t, h.mustCall(req), "")
-	again := setReq("allow-installed", "on", false)
+	again := setReq("retention", "7d", false)
 	again.ID = req.ID
 	wantCode(t, h.mustCall(again), out.NeedsPerson)
 	if len(yes.calls) != 1 {
@@ -154,7 +154,7 @@ func TestThePersonCheckGetsTheCallerAndTheBinding(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
 	before := time.Now()
-	req := setReq("allow-platform", "on", false)
+	req := setReq("show-other-users", "on", false)
 	wantCode(t, h.mustCall(req), "")
 	c := yes.calls[0]
 	if c.ID != req.ID || c.Digest != requestDigest(req) || c.Command != "config set" || c.PID <= 0 || c.UID != 0 {
@@ -197,10 +197,10 @@ func TestThePromptReachesTheCallerBeforeTheAnswer(t *testing.T) {
 		shown = append(shown, p)
 		return nil
 	}
-	req := setReq("allow-platform", "on", false)
+	req := setReq("show-other-users", "on", false)
 	req.Caller.Prompt = true
 	wantCode(t, h.mustCall(req), "")
-	if len(shown) != 1 || shown[0].Code != "abc234" || !strings.Contains(shown[0].Text, "allow-platform") {
+	if len(shown) != 1 || shown[0].Code != "abc234" || !strings.Contains(shown[0].Text, "show-other-users") {
 		t.Fatalf("prompts %+v", shown)
 	}
 	if rows := f.rows(); !strings.Contains(string(rows[0].Args), `"person-check":"terminal"`) {
@@ -213,7 +213,7 @@ func TestThePromptReachesTheCallerBeforeTheAnswer(t *testing.T) {
 func TestExchangeRefusesAPromptItCannotShow(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.Person = promptingPerson{} }), nil)
-	req := setReq("allow-platform", "on", false)
+	req := setReq("show-other-users", "on", false)
 	req.Caller.Prompt = true
 	if _, err := h.call(req); err == nil || !strings.Contains(err.Error(), "prompt") {
 		t.Fatalf("err %v; want the prompt refused", err)
@@ -226,7 +226,7 @@ func TestARefusedPersonCheckIsWrittenWithWhy(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h := start(t, f.config(func(c *Config) { c.Person = promptingPerson{err: presence.ErrRefused} }), nil)
 	h.show = func(api.Prompt) error { return nil }
-	req := setReq("allow-platform", "on", false)
+	req := setReq("show-other-users", "on", false)
 	req.Caller.Prompt = true
 	resp := h.mustCall(req)
 	wantCode(t, resp, out.NeedsPerson)
@@ -259,7 +259,7 @@ func TestACallWhoseYesExpiredDoesNotRun(t *testing.T) {
 			return base
 		}
 	})
-	resp := h.mustCall(setReq("allow-platform", "on", false))
+	resp := h.mustCall(setReq("show-other-users", "on", false))
 	wantCode(t, resp, out.NeedsPerson)
 	if !strings.Contains(resp.Error.Message, "older than 60 seconds") {
 		t.Fatalf("message %q", resp.Error.Message)

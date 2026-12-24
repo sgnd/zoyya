@@ -28,6 +28,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkStateFolder(),
 		s.checkConfigFile("rules file", config.RulesFile),
 		s.checkConfigFile("settings file", config.SettingsFile),
+		s.checkInForce(ctx),
 		s.checkAudit(ctx),
 	}
 	if s.cfg.Audit != nil {
@@ -129,6 +130,23 @@ func spanText(d time.Duration) string {
 		return fmt.Sprintf("%dd", d/(24*time.Hour))
 	}
 	return d.String()
+}
+
+// checkInForce names the settings the files set that this release does not
+// apply. They are kept, not a fault: they apply in the release that builds
+// them.
+func (s *Server) checkInForce(ctx context.Context) api.Check {
+	const name = "settings in force"
+	snap := s.configSnapshot(ctx)
+	if snap == nil {
+		return api.Check{Name: name, Status: api.CheckNotInstalled, Message: "zoyyad has no configuration loaded"}
+	}
+	names := snap.NotInForce()
+	if len(names) == 0 {
+		return pass(name, "every setting the files set is in force")
+	}
+	return api.Check{Name: name, Status: api.CheckNotInstalled,
+		Message: strings.Join(names, ", ") + ": " + config.NotInForceText + "; until then every connection passes and is logged"}
 }
 
 func fail(name, message, fix string) api.Check {

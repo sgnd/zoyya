@@ -63,6 +63,9 @@ func showText(d config.ShowData) string {
 		case s.Set:
 			source = "set"
 		}
+		if s.NotInForce {
+			source += "; " + config.NotInForceText
+		}
 		fmt.Fprintf(&b, "%-*s  %-*s  %s\n", kw, plain(s.Key), vw, valueText(s.Value), source)
 	}
 	for _, f := range d.Files {
@@ -93,7 +96,11 @@ func runConfigGet(c call) (Result, *out.Error) {
 	if oe := decodeData(a.resp, &d); oe != nil {
 		return Result{}, oe
 	}
-	return Result{Data: a.resp.Data, Text: valueText(d.Value) + "\n"}, nil
+	text := valueText(d.Value) + "\n"
+	if d.NotInForce {
+		text = valueText(d.Value) + " (" + config.NotInForceText + ")\n"
+	}
+	return Result{Data: a.resp.Data, Text: text}, nil
 }
 
 // runConfigSet changes one setting. With no value it prints the values the

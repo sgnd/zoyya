@@ -35,6 +35,10 @@ func onOff(on, off string) []Choice {
 	return []Choice{{"on", on}, {"off", off}}
 }
 
+// later marks the help of a key that is not built: what it will do, Coming
+// soon.
+func later(about string) string { return about + " (Coming soon: not in force yet)" }
+
 // help is the text of every key, in the order of the spec's table: mode
 // first, then the keys of config.toml.
 var help = []KeyHelp{
@@ -47,26 +51,26 @@ var help = []KeyHelp{
 		}},
 	{Key: "profile", About: "The rule set that is active", Default: "default",
 		Choices: []Choice{{"NAME", "the name of a profile: letters, digits, hyphens, underscores and dots"}}},
-	{Key: "ask-scope", About: "What an answer to a question covers", Default: "domain", Enumerated: true,
+	{Key: "ask-scope", About: later("What an answer to a question covers"), Default: "domain", Enumerated: true,
 		Choices: []Choice{
 			{"program", "every connection of the program"},
 			{"domain", "the program and the domain"},
 			{"host", "the program and the host"},
 			{"port", "the program, the host and the port"},
 		}},
-	{Key: "allow-platform", About: "Let programs signed by the platform vendor connect", Default: "off", Enumerated: true,
+	{Key: "allow-platform", About: later("Let programs signed by the platform vendor connect"), Default: "off", Enumerated: true,
 		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
-	{Key: "allow-installed", About: "Let programs that were installed at setup connect", Default: "off", Enumerated: true,
+	{Key: "allow-installed", About: later("Let programs that were installed at setup connect"), Default: "off", Enumerated: true,
 		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
-	{Key: "allow-dns", About: "Let name lookups through", Default: "on", Enumerated: true,
+	{Key: "allow-dns", About: later("Let name lookups through"), Default: "on", Enumerated: true,
 		Choices: onOff("lookups pass", "lookups follow the rules")},
-	{Key: "allow-localhost", About: "Let connections to this computer itself through", Default: "on", Enumerated: true,
+	{Key: "allow-localhost", About: later("Let connections to this computer itself through"), Default: "on", Enumerated: true,
 		Choices: onOff("they pass", "they follow the rules")},
-	{Key: "allow-simulators", About: "Let simulator programs connect (macOS)", Default: "off", Enumerated: true,
+	{Key: "allow-simulators", About: later("Let simulator programs connect (macOS)"), Default: "off", Enumerated: true,
 		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
-	{Key: "make-rules", About: "Let a silent mode also write the rules it applies", Default: "off", Enumerated: true,
+	{Key: "make-rules", About: later("Let a silent mode also write the rules it applies"), Default: "off", Enumerated: true,
 		Choices: onOff("each silent decision becomes a rule", "a silent decision writes no rule")},
-	{Key: "unknown-network", About: "What to do on a network zoyya has not seen", Default: "nothing", Enumerated: true,
+	{Key: "unknown-network", About: later("What to do on a network zoyya has not seen"), Default: "nothing", Enumerated: true,
 		Choices: []Choice{
 			{"ask", "ask which profile to use"},
 			{"default", "use the default profile"},
@@ -78,11 +82,11 @@ var help = []KeyHelp{
 		Choices: onOff("an agent may read it, its own account's unless it runs as root", "an agent may not read it")},
 	{Key: "retention", About: "How long zoyya keeps the connection log", Default: "30d",
 		Choices: []Choice{{"SPAN", "a span such as 30d, up to 366d"}}},
-	{Key: "dns.resolver", About: "The encrypted DNS resolver", Default: "off",
+	{Key: "dns.resolver", About: later("The encrypted DNS resolver"), Default: "off",
 		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},
-	{Key: "dns.fallback", About: "The resolver to use when the first one fails", Default: "off",
+	{Key: "dns.fallback", About: later("The resolver to use when the first one fails"), Default: "off",
 		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},
-	{Key: "dns.except", About: "Names that keep the system resolver", Default: "",
+	{Key: "dns.except", About: later("Names that keep the system resolver"), Default: "",
 		Choices: []Choice{{"NAMES", "host names separated by commas; an empty value clears the list"}}},
 }
 
