@@ -97,7 +97,7 @@ type Config struct {
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
-// named beside it; a negative one is refused by New.
+// named beside it; a negative one, or a MaxConns of 1, is refused by New.
 type Limits struct {
 	MaxConns           int           // open connections in all: 64
 	MaxConnsPerAccount int           // open connections of one account: 8
@@ -131,6 +131,9 @@ func (l Limits) withDefaults() (Limits, error) {
 	defDur(&l.HandlerTimeout, 10*time.Second)
 	defDur(&l.WriteTimeout, 10*time.Second)
 	defDur(&l.ShutdownGrace, 5*time.Second)
+	if l.MaxConns < 2 {
+		return Limits{}, errors.New("MaxConns must be 2 or more: one place is kept for root")
+	}
 	if l.RatePerSecond == 0 {
 		l.RatePerSecond = 20
 	}
@@ -562,8 +565,9 @@ func (s *Server) refuseBusy(conn net.Conn) {
 }
 
 // rootPlaces is how many of all open connections only root may take, so
-// root can still reach zoyyad when other accounts fill the rest.
-func (l Limits) rootPlaces() int { return min(l.MaxConnsPerAccount, l.MaxConns/8) }
+// root can still reach zoyyad when other accounts fill the rest. It is at
+// least 1: New refuses a MaxConns below 2.
+func (l Limits) rootPlaces() int { return max(1, min(l.MaxConnsPerAccount, l.MaxConns/8)) }
 
 func (s *Server) admit(a account) bool {
 	s.mu.Lock()
