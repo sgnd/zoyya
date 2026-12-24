@@ -20,6 +20,7 @@ Semver level: MINOR, because `config set` newly refuses settings, JSON gains a `
 - **Stored settings that are not in force are marked:** `config show`, `config get` and `status` mark such a mode or key "stored, not in force: Coming soon". JSON adds `"not_in_force"`. A key set by hand in the file is kept and marked.
 - **Root always keeps a place on the local socket:** other accounts can no longer take every place.
 - **"Coming soon" in place of release numbers:** help, `status` and every `NOT_BUILT` message say "Coming soon" for parts not built, and `zoyya schema` in text no longer prints a release column. The JSON `release` field of `zoyya schema` and the `NOT_BUILT` code and exit status stay the same.
+- **`zoyya schema` names v0.3.0 for every part not built:** the JSON `release` field keeps its shape; its value for `rule`, `export`, `import`, `update`, `connection traffic list`, `agent skill`, `audit show`, `silent-deny` and `block-all` is now v0.3.0, so it never names a release that lacks the part.
 
 The release workflow and CI also gained evidence, comparison and overhead measurements; they do not change the program.
 

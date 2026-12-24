@@ -284,7 +284,7 @@ func TestHelpCoversModeAndEveryKey(t *testing.T) {
 func TestOnlySilentAllowIsInForceUntilBlockingShips(t *testing.T) {
 	for m, release := range map[rules.Mode]string{
 		rules.ModeSilentAllow: "", "": "",
-		rules.ModeSilentDeny: "v0.2.0", rules.ModeBlockAll: "v0.2.0", rules.ModeAsk: "v0.3.0",
+		rules.ModeSilentDeny: "v0.3.0", rules.ModeBlockAll: "v0.3.0", rules.ModeAsk: "v0.3.0",
 	} {
 		if got := ModeRelease(m); got != release {
 			t.Errorf("release of %q: %q; want %q", m, got, release)

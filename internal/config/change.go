@@ -38,8 +38,8 @@ func ModeLoosens(old, next rules.Mode) bool {
 // or ask. The sensor of this release holds and blocks nothing, so until
 // then silent-allow decides every connection, whatever mode the files name.
 var modeReleases = map[rules.Mode]string{
-	rules.ModeSilentDeny: "v0.2.0",
-	rules.ModeBlockAll:   "v0.2.0",
+	rules.ModeSilentDeny: "v0.3.0",
+	rules.ModeBlockAll:   "v0.3.0",
 	rules.ModeAsk:        "v0.3.0",
 }
 
