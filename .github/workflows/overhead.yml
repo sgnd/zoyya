@@ -1,0 +1,142 @@
+name: overhead
+
+# What zoyyad costs a build, measured on ONE runner. compare.yml times the
+# build with zoyyad and with a packet capture on two different runners, so
+# its difference mixes runner noise with zoyyad's cost. Here the same build
+# and test run N times without zoyyad and N times with it, alternating
+# (without, with, without, with ...) so runner drift falls on both sides.
+# The Go module and build caches are warmed once, unmeasured; each timed
+# run starts with `go clean -cache` and keeps the module cache.
+#
+# zoyyad is stopped for each run without it and started for each run with
+# it, so a run with it includes the daemon's first seconds. Its CPU time and
+# memory peak come from its systemd cgroup. Only the numbers are uploaded,
+# after the secret scan of .github/evidence/scan.sh. It runs by hand only,
+# never on a pull request, and nothing depends on it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Timed runs per side (1 to 20)
+        required: false
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  overhead:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      SIGNER: sgnd/zoyya/.github/workflows/release.yml
+      RUNS: ${{ inputs.runs }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check the input and test the number script
+        run: |
+          [[ $RUNS =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "runs must be 1 to 20" >&2; exit 1; }
+          .github/evidence/overhead_test.sh
+
+      - name: Download the latest release's deb and check it
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo sgnd/zoyya --json tagName --jq .tagName)
+          [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "latest tag is not vX.Y.Z" >&2; exit 1; }
+          version=${tag#v}
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          gh release download "$tag" --repo sgnd/zoyya --dir rel \
+            --pattern SHA256SUMS --pattern "zoyya_${version}_amd64.deb"
+          cd rel
+          deb="zoyya_${version}_amd64.deb"
+          grep -q "  $deb\$" SHA256SUMS || { echo "SHA256SUMS has no line for $deb" >&2; exit 1; }
+          sha256sum -c --strict --ignore-missing SHA256SUMS
+          gh attestation verify "$deb" --repo sgnd/zoyya --signer-workflow "$SIGNER"
+      - name: Install zoyya and its service, then stop it
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          sudo apt-get install -y "./rel/zoyya_${VERSION}_amd64.deb"
+          sudo zoyya service install -o text
+          systemctl is-active zoyyad
+          sudo systemctl stop zoyyad
+
+      - name: Warm the module and build caches, not timed
+        run: |
+          go mod download
+          go build ./...
+          go test ./...
+
+      - name: Timed runs, alternating without and with zoyyad
+        run: |
+          cg=/sys/fs/cgroup/system.slice/zoyyad.service
+          : >times.txt
+          cpu_us=0
+          peak=0
+          timed() {
+            go clean -cache
+            local s e
+            s=$(date +%s.%N)
+            go build ./...
+            go test ./... >/dev/null
+            e=$(date +%s.%N)
+            awk -v s="$s" -v e="$e" 'BEGIN { printf "%.2f\n", e - s }'
+          }
+          for i in $(seq "$RUNS"); do
+            echo "without $(timed)" >>times.txt
+            sudo systemctl start zoyyad
+            systemctl is-active zoyyad
+            before=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
+            echo "with $(timed)" >>times.txt
+            after=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
+            cpu_us=$((cpu_us + after - before))
+            # A new cgroup per start: memory.peak is per start, keep the highest.
+            p=$(cat "$cg/memory.peak" 2>/dev/null || echo 0)
+            [ "$p" -gt "$peak" ] && peak=$p
+            sudo systemctl stop zoyyad
+            echo "pair $i done"
+          done
+          cat times.txt
+          [ "$peak" -gt 0 ] || peak=
+          .github/evidence/overhead.sh summary times.txt "$((cpu_us * 1000))" "$peak" >overhead.json
+          cat overhead.json
+
+      - name: Secret scan of the numbers
+        run: .github/evidence/scan.sh overhead.json
+      - name: Write the table
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          .github/evidence/overhead.sh table overhead.json >table.md
+          .github/evidence/scan.sh table.md
+          {
+            echo "## What zoyyad costs a build: $RUNS runs per side on one runner"
+            echo
+            cat table.md
+            echo
+            echo "Runner: GitHub-hosted ubuntu-24.04, one runner for both sides. zoyya $VERSION. Each run: go clean -cache, then go build ./... and go test ./...; the module cache stays. Runs alternate without and with zoyyad. Spread is max minus min: a difference of the medians smaller than the spread is not a clear cost."
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: overhead
+          path: |
+            overhead.json
+            table.md
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove zoyya with apt
+        if: always()
+        run: sudo apt-get purge -y zoyya || true
