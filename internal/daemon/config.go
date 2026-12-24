@@ -122,7 +122,7 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		// mode ParseMode accepted.
 		m := ch.New.Text
 		return Need{}, out.Errf(out.NotBuilt,
-			m+": Coming soon. Until then every connection passes and is logged: see them with `zoyya connection list`",
+			"until then every connection passes and is logged: see them with `zoyya connection list`",
 			"mode %s: Coming soon", m)
 	}
 	need := Need{

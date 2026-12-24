@@ -606,8 +606,9 @@ func TestConfigSetOfAModeThatIsNotBuiltIsRefusedEvenForAPerson(t *testing.T) {
 			h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
 			resp := h.mustCall(setReq("mode", mode, false))
 			wantCode(t, resp, out.NotBuilt)
-			if !strings.Contains(resp.Error.Message, mode) || !strings.Contains(resp.Error.Hint, mode+": Coming soon") {
-				t.Errorf("%s from %q: %q, hint %q; want the mode and Coming soon", mode, file, resp.Error.Message, resp.Error.Hint)
+			// The message says Coming soon; the hint says what happens until then, once.
+			if resp.Error.Message != "mode "+mode+": Coming soon" || strings.Contains(resp.Error.Hint, "Coming soon") {
+				t.Errorf("%s from %q: %q, hint %q; want Coming soon in the message only", mode, file, resp.Error.Message, resp.Error.Hint)
 			}
 			if f.read(config.RulesFile) != file || len(f.rows()) != 0 {
 				t.Errorf("%s from %q: written or recorded", mode, file)
@@ -1161,5 +1162,26 @@ func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
 	c := pruneCheck(store.PruneState{At: time.Now(), Err: err}, 30*24*time.Hour)
 	if c.Status != api.CheckFail || !strings.HasPrefix(c.Message, "skipped, clock looks wrong") {
 		t.Fatalf("log prune: %+v", c)
+	}
+}
+
+// The NOT_BUILT answers the daemon builds at run time name no release:
+// a person reads their message and hint. Work not built says Coming soon.
+func TestNotBuiltAnswersNameNoRelease(t *testing.T) {
+	release := regexp.MustCompile(`v[0-9]+\.[0-9]|later release|comes in v`)
+	var answers []*out.Error
+	for _, mode := range []string{"silent-deny", "block-all", "ask"} {
+		h := start(t, newFx(t, fxOpts{}).config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
+		answers = append(answers, h.mustCall(setReq("mode", mode, false)).Error)
+	}
+	h := start(t, sampleLog(t, "").config(nil), nil)
+	answers = append(answers, h.mustCall(listReq(api.ConnectionListArgs{Group: "country"}, false)).Error)
+	for _, e := range answers {
+		if e == nil || e.Code != string(out.NotBuilt) {
+			t.Fatalf("want NOT_BUILT, got %+v", e)
+		}
+		if m := release.FindString(e.Message + " " + e.Hint); m != "" {
+			t.Errorf("%q / %q names a release (%q)", e.Message, e.Hint, m)
+		}
 	}
 }
