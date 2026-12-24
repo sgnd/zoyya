@@ -31,12 +31,19 @@ const deletedSuffix = " (deleted)"
 // apply. The cache lives in memory: after a restart of zoyyad, a program
 // running a replaced file is unknown until it restarts.
 //
+// It also names a program that ended before /proc could be read
+// (exited): see exited.
+//
 // It is safe for use by several goroutines. A nil *Proofs keeps nothing.
 type Proofs struct {
 	max int
+	// now is the time since boot in ns, on the clock of a process's start
+	// time (CLOCK_BOOTTIME); nil proves no program that ended.
+	now func() uint64
 
 	mu        sync.Mutex
 	files     map[proofKey]*list.Element // of *proofEntry
+	byFile    map[FileID][]*list.Element // the same entries, by device and inode
 	order     list.List                  // the most recently used at the front
 	notProven uint64                     // replaced files that were not proven before
 	noBirth   uint64                     // replaced files with no birth time
@@ -50,11 +57,16 @@ type proofKey struct {
 type proofEntry struct {
 	key   proofKey
 	paths []string // the most recent last
+	// proven is a time, in ns since boot, at which this file existed: read
+	// after its first proof. 0 when now is nil.
+	proven uint64
 }
 
-// NewProofs makes a cache of at most max files.
-func NewProofs(max int) *Proofs {
-	return &Proofs{max: max, files: map[proofKey]*list.Element{}}
+// NewProofs makes a cache of at most max files. now is the time since boot
+// in ns (CLOCK_BOOTTIME), the clock of process start times; nil keeps the
+// cache from proving programs that ended.
+func NewProofs(max int, now func() uint64) *Proofs {
+	return &Proofs{max: max, now: now, files: map[proofKey]*list.Element{}, byFile: map[FileID][]*list.Element{}}
 }
 
 func proofKeyOf(exe Exe) proofKey {
@@ -80,12 +92,70 @@ func (p *Proofs) add(exe Exe, path string) {
 		p.order.MoveToFront(el)
 		return
 	}
-	p.files[k] = p.order.PushFront(&proofEntry{key: k, paths: []string{path}})
+	e := &proofEntry{key: k, paths: []string{path}}
+	if p.now != nil {
+		e.proven = p.now()
+	}
+	el := p.order.PushFront(e)
+	p.files[k] = el
+	p.byFile[k.file] = append(p.byFile[k.file], el)
 	if p.order.Len() > p.max {
 		last := p.order.Back()
-		delete(p.files, last.Value.(*proofEntry).key)
+		lk := last.Value.(*proofEntry).key
+		delete(p.files, lk)
+		p.byFile[lk.file] = slices.DeleteFunc(p.byFile[lk.file], func(x *list.Element) bool { return x == last })
+		if len(p.byFile[lk.file]) == 0 {
+			delete(p.byFile, lk.file)
+		}
 		p.order.Remove(last)
 	}
+}
+
+// exited is the path of the file the kernel recorded for a process that
+// /proc can no longer show (it ended, ran exec again, or its PID is
+// another process's), or "" when it cannot be proven. It needs no /proc:
+//
+//   - the kernel recorded the file the process ran (file), on the clock of
+//     its start (start, ns since boot), and its exec came after its start;
+//   - an entry of this cache proved a file with that device and inode at a
+//     host path, and the file existed at a time no later than that start;
+//   - a path of that entry, looked up now (look), is still a file with that
+//     device, inode, size and birth time.
+//
+// A file with one birth time is one inode for its whole life, so the
+// inode the kernel recorded at the exec, between the proof and now, is
+// that file: an inode number freed and given to a new file before the
+// proof gives the new file another birth time, and one freed after the
+// proof cannot be, since the file is at the path now. Without a birth time
+// nothing is proven.
+func (p *Proofs) exited(file FileID, start uint64, look func(string) (HostFile, error)) string {
+	if p == nil || p.now == nil {
+		return ""
+	}
+	type candidate struct {
+		key  proofKey
+		path string
+	}
+	var cands []candidate
+	p.mu.Lock()
+	for _, el := range p.byFile[file] {
+		e := el.Value.(*proofEntry)
+		if e.proven == 0 || e.proven > start {
+			continue
+		}
+		for _, path := range e.paths {
+			cands = append(cands, candidate{e.key, path})
+		}
+	}
+	p.mu.Unlock()
+	// The look-ups run outside the lock: they touch the file system.
+	for _, c := range cands {
+		f, err := look(c.path)
+		if err == nil && f.HasBirth && f.File == c.key.file && f.Size == c.key.size && f.Birth == c.key.birth {
+			return c.path
+		}
+	}
+	return ""
 }
 
 // replaced is the path at which exe was proven before its name came to

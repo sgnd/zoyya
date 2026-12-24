@@ -60,6 +60,11 @@ func (p fakeProcs) Exe(pid uint32) (sensor.Exe, error) {
 	return *pr.exe, nil
 }
 
+func (p fakeProcs) LookUp(path string) (sensor.HostFile, error) {
+	f, err := p.InRoot(path)
+	return sensor.HostFile{File: f}, err
+}
+
 func (p fakeProcs) InRoot(path string) (sensor.FileID, error) {
 	f, ok := p.files[path]
 	if !ok {

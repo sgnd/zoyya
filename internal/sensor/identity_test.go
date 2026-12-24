@@ -13,6 +13,10 @@ type fakeHost struct {
 	files  map[string]FileID
 	hash   string  // what Hash answers for every file
 	proofs *Proofs // nil keeps none
+	// sizes and births are what LookUp gives for each path. A path with no
+	// birth has no birth time; a negative birth is a file system that keeps
+	// none while the field still holds that value, negated.
+	sizes, births map[string]int64
 }
 
 func (h fakeHost) Hash(uint32, Exe) string { return h.hash }
@@ -24,6 +28,12 @@ func (h fakeHost) Exe(pid uint32) (Exe, error) {
 		return Exe{}, fs.ErrNotExist
 	}
 	return e, nil
+}
+
+func (h fakeHost) LookUp(path string) (HostFile, error) {
+	f, err := h.InRoot(path)
+	b := h.births[path]
+	return HostFile{File: f, Size: h.sizes[path], Birth: max(b, -b), HasBirth: b > 0}, err
 }
 
 func (h fakeHost) InRoot(path string) (FileID, error) {
@@ -300,10 +310,11 @@ func TestIdentifyPassesOnlyHostErrorsItKnows(t *testing.T) {
 
 type errHost struct{}
 
-func (errHost) Exe(uint32) (Exe, error)       { return Exe{}, errors.New("permission denied") }
-func (errHost) InRoot(string) (FileID, error) { return curlFile, nil }
-func (errHost) Hash(uint32, Exe) string       { return "ba7816bf" }
-func (errHost) Proofs() *Proofs               { return NewProofs(1) }
+func (errHost) Exe(uint32) (Exe, error)         { return Exe{}, errors.New("permission denied") }
+func (errHost) InRoot(string) (FileID, error)   { return curlFile, nil }
+func (errHost) Hash(uint32, Exe) string         { return "ba7816bf" }
+func (errHost) Proofs() *Proofs                 { return NewProofs(1, nil) }
+func (errHost) LookUp(string) (HostFile, error) { return HostFile{File: curlFile}, nil }
 
 // A proven program carries the hash the host has for its file; a program
 // that is not proven carries none, whatever the host has.

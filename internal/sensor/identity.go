@@ -57,6 +57,16 @@ type Exe struct {
 	HasBirth bool
 }
 
+// HostFile is a file as a look-up in pid 1's mount namespace finds it.
+type HostFile struct {
+	File FileID
+	Size int64
+	// Birth is when the file was made, in ns; HasBirth is false where the
+	// file system keeps no birth time.
+	Birth    int64
+	HasBirth bool
+}
+
 // Host is what Identify needs from the system.
 type Host interface {
 	// Exe reads the executable of pid from /proc: the link first, then the
@@ -65,6 +75,9 @@ type Host interface {
 	// InRoot names the file at path in the mount namespace of pid 1, without
 	// following a symbolic link.
 	InRoot(path string) (FileID, error)
+	// LookUp is InRoot with the file's size and birth time, read from the
+	// same open file.
+	LookUp(path string) (HostFile, error)
 	// Hash is the SHA-256 of exe, the executable of pid, in hex, or "" when
 	// it is not known yet or will not be: it never waits for the hash.
 	Hash(pid uint32, exe Exe) string
@@ -130,6 +143,10 @@ type Program struct {
 //     it ran, as a package upgrade replaces it, keeps the path it was
 //     proven at before (Proofs).
 //
+// When step 1 fails because /proc no longer shows that process, the path
+// may still be proven from the kernel's record alone, through the files
+// proven before (Proofs.exited). Such a program carries no hash.
+//
 // A proven program carries the hash of its file when the host has it.
 func Identify(h Host, k Kernel) Program {
 	switch {
@@ -138,14 +155,17 @@ func Identify(h Host, k Kernel) Program {
 	case k.ExeChanged:
 		return Program{Why: WhyExeChanged}
 	}
+	recorded := FileID{Dev: userDev(k.ExeDev), Ino: k.ExeIno}
 	exe, err := h.Exe(k.Process.PID)
 	if err != nil {
-		return Program{Why: WhyGone}
+		return exited(h, k, recorded, Program{Why: WhyGone})
 	}
 	p := Program{Shown: exe.Link, Why: WhyExeDiffers}
-	recorded := FileID{Dev: userDev(k.ExeDev), Ino: k.ExeIno}
-	if k.ExeIno == 0 || exe.File != recorded || exe.StartTicks != startTicks(k.Process.Start) {
+	if k.ExeIno == 0 {
 		return p
+	}
+	if exe.File != recorded || exe.StartTicks != startTicks(k.Process.Start) {
+		return exited(h, k, recorded, p)
 	}
 	p.Why = WhyNotOnHost
 	if !strings.HasPrefix(exe.Link, "/") {
@@ -160,6 +180,19 @@ func Identify(h Host, k Kernel) Program {
 	}
 	p.Path, p.Why, p.Hash = path, WhyProven, h.Hash(k.Process.PID, exe)
 	return p
+}
+
+// exited proves the program of a process /proc no longer shows as the
+// kernel recorded it, from that record and the files proven before, or
+// returns failed.
+func exited(h Host, k Kernel, recorded FileID, failed Program) Program {
+	if k.ExeIno == 0 {
+		return failed
+	}
+	if path := h.Proofs().exited(recorded, k.Process.Start, h.LookUp); path != "" {
+		return Program{Path: path, Shown: path, Why: WhyProven}
+	}
+	return failed
 }
 
 // userDev turns a device number of the kernel's own encoding (major in the

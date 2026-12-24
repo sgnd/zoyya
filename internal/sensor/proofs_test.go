@@ -53,7 +53,7 @@ func TestAReplacedExecutableKeepsItsProvenPath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			proofs := NewProofs(ProofFiles)
+			proofs := NewProofs(ProofFiles, nil)
 			if tt.proven {
 				h := fakeHost{exe: map[uint32]Exe{42: firefoxExe}, files: map[string]FileID{"/usr/bin/firefox": firefoxFile}, proofs: proofs}
 				if p := Identify(h, firefoxKernel); p.Why != WhyProven {
@@ -79,7 +79,7 @@ func TestAReplacedExecutableKeepsItsProvenPath(t *testing.T) {
 // cache knows the file at that path: the host lookup decides alone, and
 // nothing is counted.
 func TestOnlyADeletedLinkTakesTheException(t *testing.T) {
-	proofs := NewProofs(ProofFiles)
+	proofs := NewProofs(ProofFiles, nil)
 	proofs.add(firefoxExe, "/usr/bin/firefox")
 	h := fakeHost{exe: map[uint32]Exe{42: firefoxExe}, files: map[string]FileID{"/usr/bin/firefox": {Dev: 0x801, Ino: 5001}}, proofs: proofs}
 	if p := Identify(h, firefoxKernel); p.Why != WhyNotOnHost || p.Path != "" {
@@ -105,7 +105,7 @@ func TestNoProofsKeepNothing(t *testing.T) {
 // A file keeps its last four paths, and the cache its most recently used
 // files up to its bound.
 func TestTheProofsAreBounded(t *testing.T) {
-	proofs := NewProofs(2)
+	proofs := NewProofs(2, nil)
 	for i := range 5 {
 		proofs.add(firefoxExe, fmt.Sprintf("/p%d", i))
 	}
@@ -137,7 +137,7 @@ func TestTheProofsAreBounded(t *testing.T) {
 // The cache serves the reader and the socket lookups at once (run with
 // -race).
 func TestTheProofsServeSeveralGoroutines(t *testing.T) {
-	proofs := NewProofs(16)
+	proofs := NewProofs(16, nil)
 	var wg sync.WaitGroup
 	for g := range 8 {
 		wg.Go(func() {
