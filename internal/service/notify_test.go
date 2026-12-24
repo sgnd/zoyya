@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,23 +52,17 @@ func TestNotifierSendsReadyStoppingAndPings(t *testing.T) {
 	if got := receive(t, c); got != "READY=1" {
 		t.Fatalf("got %q", got)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); n.PingUntil(ctx) }()
+	if err := n.Ping(); err != nil {
+		t.Fatal(err)
+	}
 	if got := receive(t, c); got != "WATCHDOG=1" {
 		t.Fatalf("got %q", got)
 	}
-	cancel()
-	<-done
 	if err := n.Stopping(); err != nil {
 		t.Fatal(err)
 	}
-	for { // pings sent before the stop may wait in the socket
-		if got := receive(t, c); got == "STOPPING=1" {
-			break
-		} else if got != "WATCHDOG=1" {
-			t.Fatalf("got %q", got)
-		}
+	if got := receive(t, c); got != "STOPPING=1" {
+		t.Fatalf("got %q", got)
 	}
 }
 
@@ -85,13 +78,6 @@ func TestNotifierOutsideSystemdDoesNothing(t *testing.T) {
 			n := NotifierFromEnv(env(e), 7)
 			if n.Watchdog() != 0 {
 				t.Fatalf("watchdog every %v", n.Watchdog())
-			}
-			done := make(chan struct{})
-			go func() { defer close(done); n.PingUntil(context.Background()) }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("PingUntil runs with no watchdog")
 			}
 		})
 	}

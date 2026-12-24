@@ -136,6 +136,15 @@ type Sensor interface {
 	Checks() []Check
 }
 
+// Beater is a sensor whose kernel part takes the heartbeat of zoyyad's
+// decision loop: once the heartbeat is older than 3 seconds, the kernel
+// applies the mode's fail action on its own (on Linux, the fail map).
+type Beater interface {
+	// Beat writes the heartbeat for this instant. Only the decision loop
+	// calls it, after each pass.
+	Beat() error
+}
+
 // Fake is a sensor that reports the events it is given, then waits for ctx.
 type Fake struct {
 	Events []Event

@@ -25,11 +25,16 @@
 // below every hook. The DNS programs, on each packet a socket in the
 // cgroup tree sends to port 53 or receives from it, copy the DNS message
 // with the socket's cookie, network namespace and last connect onto a ring
-// of their own, from which the daemon reads host names. They never deny:
-// every program has one exit, and the exit of a connect, send, socket or
-// DNS program returns 1 (allow). A process
-// program's and the iterator's exit return 0, the value the kernel ignores
-// there.
+// of their own, from which the daemon reads host names.
+//
+// Every program has one exit. The exit of a socket or DNS program returns
+// 1 (allow); a process program's and the iterator's return 0, the value the
+// kernel ignores there. A connect or send program returns the verdict of
+// the fail map (fail_verdict): 1 unless the map says FAIL_CLOSED and the
+// daemon's heartbeat in it is older than 3 seconds, and then 0 (deny) for
+// every destination but loopback. FAIL_OPEN is 0, the value of an entry
+// nobody wrote, so a map zoyyad never wrote, a map it writes FAIL_OPEN to,
+// and a lookup that fails all allow.
 //
 // Written from the kernel's documented interfaces (the BPF helpers, the
 // cgroup sock_addr context, the raw tracepoint context, BTF and CO-RE). No
@@ -204,6 +209,7 @@ struct bpf_iter__udp {
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)2;
 static long (*bpf_map_delete_elem)(void *map, const void *key) = (void *)3;
+static __u64 (*bpf_ktime_get_ns)(void) = (void *)5;
 static __u64 (*bpf_get_current_pid_tgid)(void) = (void *)14;
 static __u64 (*bpf_get_current_uid_gid)(void) = (void *)15;
 static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
@@ -414,6 +420,36 @@ struct {
 	__u32 *value;
 } sensor_cgroup SEC(".maps");
 
+// The fail actions of the fail map. FAIL_OPEN is 0, the value of an entry
+// nobody wrote: a fail map zoyyad never wrote never denies.
+#define FAIL_OPEN 0
+#define FAIL_CLOSED 1
+
+// FAIL_AFTER is how old the heartbeat may be, in ns, before the connect and
+// send programs apply the fail action themselves: 3 seconds.
+#define FAIL_AFTER 3000000000ULL
+
+// fail_state is the one entry of the fail map. internal/sensor/linux
+// mirrors it, and a test compares that mirror with this type's BTF.
+struct fail_state {
+	__u64 heartbeat; // CLOCK_MONOTONIC ns of the decision loop's last pass; 0: never
+	__u32 action;    // FAIL_OPEN or FAIL_CLOSED
+	__u32 pad;
+};
+
+// fail_map holds the fail action of the mode and the heartbeat of zoyyad's
+// decision loop. It is pinned, so it outlives zoyyad with the links: a
+// zoyyad that crashed, stopped or hangs stops writing the heartbeat, and
+// the hooks then apply the fail action on their own. The heartbeat is on
+// CLOCK_MONOTONIC (bpf_ktime_get_ns), which stops while the machine
+// sleeps, so a resume does not age it.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	struct fail_state *value;
+} fail_map SEC(".maps");
+
 // The flags of a connect record.
 #define CONN_NO_EXEC_RECORD 1 // the process has no exec entry
 #define CONN_EXE_CHANGED 2    // its executable is not the one of its exec entry
@@ -597,6 +633,7 @@ struct conn_event *unused_conn_event __attribute__((unused));
 struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
+struct fail_state *unused_fail_state __attribute__((unused));
 
 // count adds one to slot of the per-CPU count map.
 static __always_inline void count(void *map, __u32 slot)
@@ -1016,26 +1053,73 @@ static __always_inline void output_conn(struct conn_event *ev)
 	}
 }
 
+// fail_verdict is the verdict of the fail map for a connect or send whose
+// destination is loopback or not: 0 (deny) only when the map says
+// FAIL_CLOSED, the heartbeat was written, and it is older than FAIL_AFTER;
+// 1 (allow) otherwise, also when the lookup fails. Loopback is the fail
+// allow list of this step: it always passes. A heartbeat ahead of the
+// clock counts as fresh.
+static __always_inline int fail_verdict(int loopback)
+{
+	__u32 zero = 0;
+	struct fail_state *f = bpf_map_lookup_elem(&fail_map, &zero);
+	__u64 beat, now;
+	int verdict = 1;
+
+	if (f && f->action == FAIL_CLOSED && !loopback) {
+		beat = f->heartbeat;
+		now = bpf_ktime_get_ns();
+		if (beat != 0 && now > beat && now - beat > FAIL_AFTER)
+			verdict = 0;
+	}
+	return verdict;
+}
+
+// loopback4 tells whether addr, in network byte order, is in 127.0.0.0/8.
+// The object is little-endian, so the first byte on the wire is the low
+// byte.
+static __always_inline int loopback4(__u32 addr)
+{
+	return (addr & 0xff) == 127;
+}
+
+// loopback6 tells whether the IPv6 address of ctx is ::1, or an IPv4-mapped
+// address in 127.0.0.0/8.
+static __always_inline int loopback6(struct bpf_sock_addr *ctx)
+{
+	__u32 a0 = ctx->user_ip6[0], a1 = ctx->user_ip6[1];
+	__u32 a2 = ctx->user_ip6[2], a3 = ctx->user_ip6[3];
+
+	return a0 == 0 && a1 == 0 &&
+	       ((a2 == 0 && a3 == 0x01000000) || (a2 == 0xffff0000 && (a3 & 0xff) == 127));
+}
+
+// A connect the fail map denies is recorded, but does not become the
+// socket's last connect: it did not happen.
 SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
 	struct sock_entry s = {};
+	int verdict = fail_verdict(loopback4(ctx->user_ip4));
 
 	record_v4(&s.last, ctx, CONN_CONNECT);
-	keep_connect(&s);
+	if (verdict)
+		keep_connect(&s);
 	output_conn(&s.last);
-	return 1;
+	return verdict;
 }
 
 SEC("cgroup/connect6")
 int zoyya_connect6(struct bpf_sock_addr *ctx)
 {
 	struct sock_entry s = {};
+	int verdict = fail_verdict(loopback6(ctx));
 
 	record_v6(&s.last, ctx, CONN_CONNECT);
-	keep_connect(&s);
+	if (verdict)
+		keep_connect(&s);
 	output_conn(&s.last);
-	return 1;
+	return verdict;
 }
 
 // output_send puts the send record ev on the ring while the ring is no
@@ -1057,20 +1141,22 @@ SEC("cgroup/sendmsg4")
 int zoyya_sendmsg4(struct bpf_sock_addr *ctx)
 {
 	struct conn_event ev = {};
+	int verdict = fail_verdict(loopback4(ctx->user_ip4));
 
 	record_v4(&ev, ctx, CONN_SEND);
 	output_send(&ev);
-	return 1;
+	return verdict;
 }
 
 SEC("cgroup/sendmsg6")
 int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
 {
 	struct conn_event ev = {};
+	int verdict = fail_verdict(loopback6(ctx));
 
 	record_v6(&ev, ctx, CONN_SEND);
 	output_send(&ev);
-	return 1;
+	return verdict;
 }
 
 // The kernel runs the sock_create hook for each socket a program opens,
