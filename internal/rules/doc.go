@@ -92,21 +92,32 @@
 // platform marks as a broadcast (Connection.Broadcast). net = "local" matches
 // what the platform says is on a network the machine is attached to
 // (Connection.Locality). When the platform does not say, a local rule that
-// allows does not match, and one that denies or asks matches the private
-// ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) and the
-// link-local ranges (169.254.0.0/16, fe80::/10): unknown state fails closed.
+// allows does not match, and one that denies or asks matches any address and
+// decides as deny: unknown state fails closed.
+//
+// # Facts that are not known
+//
+// The platform may leave a fact of a connection unknown: the account
+// (AccountUnknown), the direction (DirectionAny), the port (0, when the
+// protocol has ports or is not known), the host ("" unless Connection.NoHost
+// says the remote end has no name) and the locality. A rule limited by such a
+// fact (owner, direction, port, host, net = "local") reads it like an unknown
+// fact of a program, below.
 //
 // # Programs
 //
 // The platform says what it knows of the program of a connection and of the
-// programs that started it. A fact it leaves empty is not known: the path, the
+// programs that started it. A fact it leaves empty is not known: the path
+// (unless Program.NoPath says the program has none, as a socket of the kernel
+// itself, and then a rule by path does not match it), the
 // identifier (unless Program.NoID says the program has none, and then a rule
 // by identifier does not match it), the hash, the signer, a Signature other
 // than SignatureNone and SignatureValid, the groups of a program with neither
 // a path nor an identifier, and the parents beyond those given when
 // Connection.ParentsKnown is false or beyond the first 64. A rule that reads
 // such a fact (program, group, via, children, identity, signed) and denies or
-// asks matches whatever the fact is; one that allows does not match. A rule
+// asks matches whatever the fact is; one that allows does not match. A notify
+// rule still marks the connection and a hide rule does not hide it. A rule
 // that wins only that way decides as deny, whatever its action, and
 // Decision.Unknown says so: an ask that names another program must not take
 // the place of a deny the true program would meet. So a program cannot escape
@@ -128,11 +139,11 @@
 // UTC), so no state has to survive for it to end. A person types a span (5m);
 // ParseExpiry reads it and Expiry.Resolve fixes its end at the moment of
 // writing. A rule file refuses a span, because a span with no start would
-// never end. Match needs Query.Now for a rule with an end time; without it an
-// allow is skipped and a deny or ask still applies. A rule that ends with an
-// event (quit, logout, restart) is, without
-// Query.Inactive, skipped if it allows and kept if it denies or asks: unknown
-// state fails closed. With the callback the daemon says which are live. Each rule
+// never end. Match needs Query.Now for a rule with an end time, and
+// Query.Inactive for a rule that ends with an event (quit, logout, restart).
+// Without them the life of the rule is not known: an allow or hide is skipped,
+// a deny or ask decides as deny, a notify still marks. Unknown state fails
+// closed. With the callback the daemon says which are live. Each rule
 // may have an id (letters, digits, hyphen, underscore, dot; unique in its
 // file) that the daemon keeps its state under, since a position changes when a
 // rule is removed.

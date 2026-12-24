@@ -12,6 +12,8 @@ import (
 
 	"golang.org/x/net/publicsuffix"
 	"modernc.org/sqlite"
+
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // Program is one program identity.
@@ -20,7 +22,9 @@ type Program struct {
 	Ident  string // signer id or bundle id
 	SHA256 string
 	Signer string
-	Signed bool
+	// Signature is the state the rule engine reads, so the row's signed
+	// column and the decision cannot disagree. Only SignatureValid is signed.
+	Signature rules.Signature
 }
 
 // Connection is one connection the sensor saw and the verdict on it.
@@ -322,7 +326,7 @@ func programID(ctx context.Context, tx *sql.Tx, p Program, now string) (int64, e
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (path, ident, sha256) DO UPDATE SET path = excluded.path
 		RETURNING id`, clean(p.Path, MaxPath), clean(p.Ident, MaxShort), clean(p.SHA256, MaxShort),
-		clean(p.Signer, MaxShort), p.Signed, now).Scan(&id)
+		clean(p.Signer, MaxShort), p.Signature == rules.SignatureValid, now).Scan(&id)
 	return id, err
 }
 

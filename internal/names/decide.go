@@ -37,7 +37,9 @@ type Outcome struct {
 // decides. One exception keeps shared addresses usable: when the name the
 // process asked for is confirmed, its result alone decides.
 func Decide(m *rules.Matcher, q rules.Query, c rules.Connection, names []Candidate) Outcome {
-	c.Host = ""
+	// The result by address reads no rule with a host; a name the caller
+	// saw is matched in its own run below.
+	c.Host, c.NoHost = "", true
 	var (
 		byAddr   rules.Decision
 		haveAddr bool
@@ -57,7 +59,7 @@ func Decide(m *rules.Matcher, q rules.Query, c rules.Connection, names []Candida
 	)
 	for _, n := range names {
 		nc := c
-		nc.Host = n.Host
+		nc.Host, nc.NoHost = n.Host, false
 		d := m.Match(q, nc)
 		o := Outcome{Decision: d, Host: n.Host, Confirmed: n.Confirmed}
 		if allowsByHost(d) && !n.Confirmed {
