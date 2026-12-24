@@ -27,14 +27,18 @@
 // with the socket's cookie, network namespace and last connect onto a ring
 // of their own, from which the daemon reads host names.
 //
-// Every program has one exit. The exit of a socket or DNS program returns
-// 1 (allow); a process program's and the iterator's return 0, the value the
-// kernel ignores there. A connect or send program returns the verdict of
-// the fail map (fail_verdict): 1 unless the map says FAIL_CLOSED and the
-// daemon's heartbeat in it is older than 3 seconds, and then 0 (deny) for
-// every destination but loopback. FAIL_OPEN is 0, the value of an entry
-// nobody wrote, so a map zoyyad never wrote, a map it writes FAIL_OPEN to,
-// and a lookup that fails all allow.
+// Every program has one exit. The exit of a socket program and of the DNS
+// ingress program returns 1 (allow); a process program's and the
+// iterator's return 0, the value the kernel ignores there. A connect or
+// send program returns the verdict of the fail map (fail_verdict): 1
+// unless the map says FAIL_CLOSED and the daemon's heartbeat in it is
+// older than 3 seconds, and then 0 (deny) for every destination but
+// loopback. FAIL_OPEN is 0, the value of an entry nobody wrote, so a map
+// zoyyad never wrote, a map it writes FAIL_OPEN to, and a lookup that
+// fails all allow. On top, a connect or send program returns 0 for a
+// destination the standing deny map denies, and the egress program drops
+// an ICMP packet to one (icmp_verdict). A standing deny map nobody wrote
+// is empty and denies nothing.
 //
 // Written from the kernel's documented interfaces (the BPF helpers, the
 // cgroup sock_addr context, the raw tracepoint context, BTF and CO-RE). No
@@ -91,6 +95,11 @@ struct __sk_buff {
 // The IP protocols of the sockets the sock map holds.
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
+
+// The ICMP protocols, which the egress program checks against the
+// standing deny map.
+#define IPPROTO_ICMP 1
+#define IPPROTO_ICMPV6 58
 
 // The context of a raw tracepoint program: the tracepoint's arguments.
 // sched_process_fork passes (parent, child).
@@ -270,6 +279,7 @@ static long (*bpf_seq_write)(struct seq_file *m, const void *data, __u32 len) = 
 #define BPF_MAP_TYPE_PERCPU_ARRAY 6
 #define BPF_MAP_TYPE_CGROUP_ARRAY 8
 #define BPF_MAP_TYPE_LRU_HASH 9
+#define BPF_MAP_TYPE_LPM_TRIE 11
 #define BPF_MAP_TYPE_SK_STORAGE 24
 #define BPF_MAP_TYPE_RINGBUF 27
 
@@ -449,6 +459,73 @@ struct {
 	__u32 *key;
 	struct fail_state *value;
 } fail_map SEC(".maps");
+
+// STANDING_SLOTS is how many rules one prefix of the standing deny map
+// holds: its own and those of every shorter prefix that covers it, since a
+// look-up in an LPM trie returns the longest match only.
+#define STANDING_SLOTS 8
+
+// STANDING_KEYS is how many prefixes each standing deny map holds.
+#define STANDING_KEYS 4096
+
+// The flags of a standing slot.
+#define SLOT_USED 1     // the slot holds a rule
+#define SLOT_PROTOCOL 2 // the rule names a protocol
+
+// standing_key4 and standing_key6 are the keys of the standing deny maps:
+// a prefix length, then the address in network byte order, as an LPM trie
+// reads it.
+struct standing_key4 {
+	__u32 prefixlen;
+	__u8 addr[4];
+};
+
+struct standing_key6 {
+	__u32 prefixlen;
+	__u8 addr[16];
+};
+
+// standing_slot is one deny rule of a prefix. A connection to the prefix
+// is denied when its protocol and port fit one used slot: protocol fits
+// when the slot names none, the same, or ICMP for ICMP or ICMPv6; the port
+// fits when the slot's range is 0 to 0 (any port), or the connection is
+// TCP or UDP and its port lies in the range. rule names the rule for the
+// log: its number, with the top bit set for a managed rule.
+struct standing_slot {
+	__u32 rule;
+	__u16 port_lo; // host byte order
+	__u16 port_hi;
+	__u8 protocol;
+	__u8 flags; // SLOT_USED, SLOT_PROTOCOL
+	__u16 pad;
+};
+
+struct standing_value {
+	struct standing_slot slots[STANDING_SLOTS];
+};
+
+// standing4 and standing6 are the standing deny map, by family: the deny
+// rules that the hooks can judge from the address, the port and the
+// protocol, and that nothing can override (internal/rules, Standing). The
+// connect and send programs apply them at every connect and send, and the
+// egress program to every ICMP packet, whether zoyyad runs or not. They
+// are pinned, so they hold while zoyyad is gone. A map zoyyad never wrote
+// is empty and denies nothing.
+struct {
+	int (*type)[BPF_MAP_TYPE_LPM_TRIE];
+	int (*max_entries)[STANDING_KEYS];
+	int (*map_flags)[BPF_F_NO_PREALLOC];
+	struct standing_key4 *key;
+	struct standing_value *value;
+} standing4 SEC(".maps");
+
+struct {
+	int (*type)[BPF_MAP_TYPE_LPM_TRIE];
+	int (*max_entries)[STANDING_KEYS];
+	int (*map_flags)[BPF_F_NO_PREALLOC];
+	struct standing_key6 *key;
+	struct standing_value *value;
+} standing6 SEC(".maps");
 
 // The flags of a connect record.
 #define CONN_NO_EXEC_RECORD 1 // the process has no exec entry
@@ -634,6 +711,9 @@ struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
 struct fail_state *unused_fail_state __attribute__((unused));
+struct standing_value *unused_standing_value __attribute__((unused));
+struct standing_key4 *unused_standing_key4 __attribute__((unused));
+struct standing_key6 *unused_standing_key6 __attribute__((unused));
 
 // count adds one to slot of the per-CPU count map.
 static __always_inline void count(void *map, __u32 slot)
@@ -1094,14 +1174,92 @@ static __always_inline int loopback6(struct bpf_sock_addr *ctx)
 	       ((a2 == 0 && a3 == 0x01000000) || (a2 == 0xffff0000 && (a3 & 0xff) == 127));
 }
 
-// A connect the fail map denies is recorded, but does not become the
-// socket's last connect: it did not happen.
+// slot_denies tells whether the used slot sl fits a connection of
+// protocol proto to port, in host byte order.
+static __always_inline int slot_denies(struct standing_slot *sl, __u8 proto, __u16 port)
+{
+	int proto_fits = 0, port_fits = 0;
+
+	if (!(sl->flags & SLOT_PROTOCOL) || sl->protocol == proto ||
+	    (sl->protocol == IPPROTO_ICMP && proto == IPPROTO_ICMPV6))
+		proto_fits = 1;
+	if (sl->port_lo == 0 && sl->port_hi == 0)
+		port_fits = 1;
+	else if ((proto == IPPROTO_TCP || proto == IPPROTO_UDP) && port >= sl->port_lo && port <= sl->port_hi)
+		port_fits = 1;
+	return (sl->flags & SLOT_USED) && proto_fits && port_fits;
+}
+
+// standing_denies tells whether the standing deny map m holds a rule for a
+// connection to the address of key, of protocol proto, to port. A failed
+// look-up denies nothing.
+static __always_inline int standing_denies(void *m, void *key, __u8 proto, __u16 port)
+{
+	struct standing_value *v = bpf_map_lookup_elem(m, key);
+	int deny = 0;
+
+	if (v) {
+#pragma unroll
+		for (int i = 0; i < STANDING_SLOTS; i++)
+			if (slot_denies(&v->slots[i], proto, port))
+				deny = 1;
+	}
+	return deny;
+}
+
+// host_port turns the port of a sock_addr context, in network byte order
+// in the low 16 bits, into host byte order. The object is little-endian.
+static __always_inline __u16 host_port(__u32 p)
+{
+	return ((p & 0xff) << 8) | ((p >> 8) & 0xff);
+}
+
+// standing4_denies tells whether the standing deny map denies a connect or
+// send of ctx to an IPv4 address.
+static __always_inline int standing4_denies(struct bpf_sock_addr *ctx)
+{
+	struct standing_key4 k = {.prefixlen = 32};
+
+	*(__u32 *)k.addr = ctx->user_ip4;
+	return standing_denies(&standing4, &k, ctx->protocol, host_port(ctx->user_port));
+}
+
+// standing6_denies tells whether the standing deny map denies a connect or
+// send of ctx to an IPv6 address. An IPv4-mapped address is judged by the
+// IPv4 map, as the rules read it.
+static __always_inline int standing6_denies(struct bpf_sock_addr *ctx)
+{
+	struct standing_key4 k4 = {.prefixlen = 32};
+	struct standing_key6 k6 = {.prefixlen = 128};
+	__u32 a0 = ctx->user_ip6[0], a1 = ctx->user_ip6[1];
+	__u32 a2 = ctx->user_ip6[2], a3 = ctx->user_ip6[3];
+	__u8 proto = ctx->protocol;
+	__u16 port = host_port(ctx->user_port);
+	int deny;
+
+	if (a0 == 0 && a1 == 0 && a2 == 0xffff0000) {
+		*(__u32 *)k4.addr = a3;
+		deny = standing_denies(&standing4, &k4, proto, port);
+	} else {
+		*(__u32 *)&k6.addr[0] = a0;
+		*(__u32 *)&k6.addr[4] = a1;
+		*(__u32 *)&k6.addr[8] = a2;
+		*(__u32 *)&k6.addr[12] = a3;
+		deny = standing_denies(&standing6, &k6, proto, port);
+	}
+	return deny;
+}
+
+// A connect the fail map or the standing deny map denies is recorded, but
+// does not become the socket's last connect: it did not happen.
 SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
 	struct sock_entry s = {};
 	int verdict = fail_verdict(loopback4(ctx->user_ip4));
 
+	if (standing4_denies(ctx))
+		verdict = 0;
 	record_v4(&s.last, ctx, CONN_CONNECT);
 	if (verdict)
 		keep_connect(&s);
@@ -1115,6 +1273,8 @@ int zoyya_connect6(struct bpf_sock_addr *ctx)
 	struct sock_entry s = {};
 	int verdict = fail_verdict(loopback6(ctx));
 
+	if (standing6_denies(ctx))
+		verdict = 0;
 	record_v6(&s.last, ctx, CONN_CONNECT);
 	if (verdict)
 		keep_connect(&s);
@@ -1143,6 +1303,8 @@ int zoyya_sendmsg4(struct bpf_sock_addr *ctx)
 	struct conn_event ev = {};
 	int verdict = fail_verdict(loopback4(ctx->user_ip4));
 
+	if (standing4_denies(ctx))
+		verdict = 0;
 	record_v4(&ev, ctx, CONN_SEND);
 	output_send(&ev);
 	return verdict;
@@ -1154,6 +1316,8 @@ int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
 	struct conn_event ev = {};
 	int verdict = fail_verdict(loopback6(ctx));
 
+	if (standing6_denies(ctx))
+		verdict = 0;
 	record_v6(&ev, ctx, CONN_SEND);
 	output_send(&ev);
 	return verdict;
@@ -1293,11 +1457,43 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 	}
 }
 
+// icmp_verdict is the verdict of the standing deny map for the outgoing
+// packet at skb: 0 (drop) for an ICMP packet over IPv4, or an ICMPv6
+// packet over IPv6 with no extension header, to a destination the map
+// denies; 1 for every other packet. A ping socket's send runs no sendmsg
+// hook, so this is where the map holds for ICMP. For TCP and UDP it reads
+// the protocol and goes on.
+static __always_inline int icmp_verdict(struct __sk_buff *skb)
+{
+	struct standing_key4 k4 = {.prefixlen = 32};
+	struct standing_key6 k6 = {.prefixlen = 128};
+	__u8 ip[40] = {};
+	int verdict = 1;
+
+	if (bpf_skb_load_bytes(skb, 0, ip, 20) == 0) {
+		if ((ip[0] >> 4) == 4 && ip[9] == IPPROTO_ICMP) {
+			__builtin_memcpy(k4.addr, &ip[16], 4);
+			if (standing_denies(&standing4, &k4, IPPROTO_ICMP, 0))
+				verdict = 0;
+		} else if ((ip[0] >> 4) == 6 && ip[6] == IPPROTO_ICMPV6 && bpf_skb_load_bytes(skb, 0, ip, 40) == 0) {
+			__builtin_memcpy(k6.addr, &ip[24], 16);
+			if (standing_denies(&standing6, &k6, IPPROTO_ICMPV6, 0))
+				verdict = 0;
+		}
+	}
+	return verdict;
+}
+
+// The egress program copies DNS messages, and drops an ICMP packet the
+// standing deny map denies: a cgroup egress program that does not return
+// 1 makes the kernel free the packet.
 SEC("cgroup_skb/egress")
 int zoyya_dns_out(struct __sk_buff *skb)
 {
+	int verdict = icmp_verdict(skb);
+
 	capture(skb, DNS_OUT);
-	return 1;
+	return verdict;
 }
 
 SEC("cgroup_skb/ingress")

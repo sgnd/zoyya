@@ -8,11 +8,14 @@
 // answers gave for its address.
 //
 // This step only observes. Every program on the cgroup tree has one exit.
-// The socket and DNS programs return 1 (allow) there. The connect and send
-// programs return the verdict of the fail map, which denies only when the
-// map says fail-closed and zoyyad's heartbeat in it is older than 3
-// seconds. This build writes only fail-open (failAction), so neither a
-// fault here nor the end of zoyyad changes the network.
+// The socket programs and the DNS ingress program return 1 (allow) there.
+// The connect and send programs return the verdict of the fail map, which
+// denies only when the map says fail-closed and zoyyad's heartbeat in it
+// is older than 3 seconds, and of the standing deny map; the egress
+// program drops an ICMP packet the standing deny map denies. This build
+// writes only fail-open (failAction) and keeps the standing deny map empty
+// (syncStanding with nil), so neither a fault here nor the end of zoyyad
+// changes the network.
 package linux
 
 import (

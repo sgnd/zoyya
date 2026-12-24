@@ -81,7 +81,7 @@ type clientResult struct {
 	// requires the feature. NoL2TP is the same for the L2TP tunnel of mode
 	// tunnels, which has a part of its own.
 	Missing, NoL2TP string
-	// Modes failprobe and failloop: for each kind of flow, "ok" or why it
+	// Modes failprobe, failloop and standingprobe: for each kind of flow, "ok" or why it
 	// failed ("EPERM" when a hook denied it); the flows mode failloop
 	// tried, and the ones that failed.
 	Probe         map[string]string
@@ -156,6 +156,8 @@ func helper(mode string) error {
 		return failProbe()
 	case "failloop":
 		return failLoop(os.Getenv("ZOYYA_SENSOR_TEST_DIR"))
+	case "standingprobe":
+		return standingProbe()
 	case "socket":
 		return socketClient()
 	case "udpconnect":

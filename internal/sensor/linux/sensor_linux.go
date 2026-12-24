@@ -174,6 +174,7 @@ type objectMaps struct {
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
 	fail                     *ebpf.Map
+	standing4, standing6     *ebpf.Map
 }
 
 func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
@@ -185,6 +186,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
+		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -279,6 +281,11 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// build's mode and a fresh heartbeat, in place of whatever entry a
 	// pinned map kept. From here the decision loop keeps it fresh (Beat).
 	if err := writeBeat(m.fail); err != nil {
+		return s.failed(err)
+	}
+	// Also before any link attaches: the standing deny maps of
+	// silent-allow, the only mode of this build, which are empty.
+	if err := syncStanding(m.standing4, m.standing6, nil); err != nil {
 		return s.failed(err)
 	}
 	var (
