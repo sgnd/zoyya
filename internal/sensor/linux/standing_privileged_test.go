@@ -16,11 +16,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// pingProbe tries an ICMP echo over a ping socket of family af to dest:
-// a send with an address (no sendmsg hook runs; the egress program
-// judges the packet) and a connect (the connect hook judges it). A send
-// says "ok" when the echo reply came, "no reply" when none came within a
-// second, and why it failed otherwise.
+// pingProbe tries an ICMP echo over a ping socket of family af to dest,
+// twice. send: a send with an address (no sendmsg hook runs; the egress
+// program judges the packet). connect: a connect (the connect hook judges
+// it), and when it passes, a send on the connected socket (the egress
+// program judges it): on kernel 5.15 the connect hook does not judge a
+// ping socket, so there the egress program is what holds. Each says "ok"
+// when the echo reply came, "no reply" when none came within a second,
+// and why it failed otherwise: connect says "EPERM" when the connect was
+// denied.
 func pingProbe(af int, dest netip.Addr) (send, connect string) {
 	var (
 		proto int
@@ -45,31 +49,47 @@ func pingProbe(af int, dest netip.Addr) (send, connect string) {
 	}
 	echo := []byte{typ, 0, 0, 0, 0, 0, 0, 1, 'z'}
 
-	fd, err := open()
-	switch {
-	case err != nil:
-		send = "socket: " + err.Error()
-	default:
-		if err = unix.Sendto(fd, echo, 0, sa); err != nil {
-			send = why(err)
-		} else if _, _, err = unix.Recvfrom(fd, make([]byte, 64), 0); err != nil {
-			send = "no reply"
-			if err != unix.EAGAIN && err != unix.EWOULDBLOCK {
-				send = why(err)
-			}
+	// echoOn sends the echo on fd, to sa or, with sa nil, to the
+	// connected peer, and waits for the reply.
+	echoOn := func(fd int, sa unix.Sockaddr) string {
+		var err error
+		if sa == nil {
+			_, err = unix.Write(fd, echo)
 		} else {
-			send = "ok"
+			err = unix.Sendto(fd, echo, 0, sa)
 		}
+		if err != nil {
+			return why(err)
+		}
+		if _, _, err = unix.Recvfrom(fd, make([]byte, 64), 0); err != nil {
+			if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
+				return "no reply"
+			}
+			return why(err)
+		}
+		return "ok"
+	}
+
+	fd, err := open()
+	if err != nil {
+		send = "socket: " + err.Error()
+	} else {
+		send = echoOn(fd, sa)
 	}
 	if fd >= 0 {
 		_ = unix.Close(fd)
 	}
 
 	fd, err = open()
-	if err != nil {
+	switch {
+	case err != nil:
 		connect = "socket: " + err.Error()
-	} else {
-		connect = why(unix.Connect(fd, sa))
+	default:
+		if err = unix.Connect(fd, sa); err != nil {
+			connect = why(err)
+		} else {
+			connect = echoOn(fd, nil)
+		}
 	}
 	if fd >= 0 {
 		_ = unix.Close(fd)
@@ -110,8 +130,9 @@ func pinnedStanding(t *testing.T, pins string) (m4, m6 *ebpf.Map) {
 }
 
 // expectFlows fails the test unless each flow of got went as want says;
-// a flow want lacks must pass. A denied ping send may fail with EPERM or
-// lose its packet, so "denied" accepts both.
+// a flow want lacks must pass. A denied ping may fail with EPERM (at the
+// connect, or at the send) or lose its packet, so "denied" accepts both;
+// it never accepts "ok", an echo that got out and back.
 func expectFlows(t *testing.T, when string, got, want map[string]string) {
 	t.Helper()
 	if len(got) != 10 {
@@ -145,7 +166,9 @@ func anyDeny(prefix string) rules.StandingEntry {
 // nothing), so the test writes the pinned maps as a later build would,
 // once zoyyad has stopped and its heartbeat is stale under fail-open. An
 // ICMP rule drops pings over IPv4 and IPv6, by the egress program for a
-// send and by the connect hook for a connect, and lets TCP and UDP pass;
+// send, and by the connect hook for a connect or, on kernel 5.15, whose
+// connect hook does not judge a ping socket, by the egress program for
+// the send on the connected socket; it lets TCP and UDP pass;
 // a rule for any protocol denies those too; loopback passes throughout. A
 // start of this build empties the maps, and every flow passes again.
 func TestStandingDenyHoldsWhileZoyyadIsGone(t *testing.T) {
@@ -163,17 +186,19 @@ func TestStandingDenyHoldsWhileZoyyadIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectFlows(t, "zoyyad gone, ICMP denied", probe(), map[string]string{
-		"ping4 send": "denied", "ping4 connect": "EPERM", "ping6 send": "denied", "ping6 connect": "EPERM",
+		"ping4 send": "denied", "ping4 connect": "denied", "ping6 send": "denied", "ping6 connect": "denied",
 	})
 
 	if err := syncStanding(m4, m6, []rules.StandingEntry{anyDeny(failDest4 + "/32"), anyDeny(failDest6 + "/128")}); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{}
-	for _, k := range []string{"tcp4", "tcp6", "udp4 send", "udp6 send", "ping4 connect", "ping6 connect"} {
+	for _, k := range []string{"tcp4", "tcp6", "udp4 send", "udp6 send"} {
 		want[k] = "EPERM"
 	}
-	want["ping4 send"], want["ping6 send"] = "denied", "denied"
+	for _, k := range []string{"ping4 send", "ping6 send", "ping4 connect", "ping6 connect"} {
+		want[k] = "denied"
+	}
 	got := probe()
 	expectFlows(t, "zoyyad gone, every protocol denied", got, want)
 	for k, v := range got {
