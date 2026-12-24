@@ -732,6 +732,44 @@ struct {
 	struct dns_account *value;
 } dns_other_accounts SEC(".maps");
 
+// DNS_OWNER_PREFIXES is how many uid prefixes dns_owners holds.
+#define DNS_OWNER_PREFIXES 65536
+
+// dns_owner_key is a uid prefix: the uid in network byte order, so that the
+// trie matches its high bits first. internal/sensor/linux mirrors it.
+struct dns_owner_key {
+	__u32 prefixlen;
+	__u8 uid[4];
+};
+
+// dns_owners maps the uids of each range of /etc/subuid to the account of
+// the range's owner, so one person's subordinate uids share one budget.
+// zoyyad writes it; a uid in no range is its own account.
+struct {
+	int (*type)[BPF_MAP_TYPE_LPM_TRIE];
+	int (*max_entries)[DNS_OWNER_PREFIXES];
+	int (*map_flags)[BPF_F_NO_PREALLOC];
+	struct dns_owner_key *key;
+	__u32 *value;
+} dns_owners SEC(".maps");
+
+// owner_of is the account uid counts as: the owner of its subuid range, or
+// uid itself.
+static __always_inline __u32 owner_of(__u32 uid)
+{
+	struct dns_owner_key k = {.prefixlen = 32};
+	__u32 *owner;
+
+	k.uid[0] = uid >> 24;
+	k.uid[1] = uid >> 16;
+	k.uid[2] = uid >> 8;
+	k.uid[3] = uid;
+	owner = bpf_map_lookup_elem(&dns_owners, &k);
+	if (owner)
+		uid = *owner;
+	return uid;
+}
+
 // dns_big holds the accounts with the budget DNS_RECORDS_BIG; zoyyad
 // writes it.
 struct {
@@ -768,7 +806,7 @@ struct dns_event {
 	__u8 flags;        // DNS_CREATED
 	__u8 pad;
 	__u32 wire_len;    // bytes of the message in the packet, before the cut to DNS_DATA
-	__u32 uid;         // the account that owns the socket
+	__u32 uid;         // the account that owns the socket: the owner of its subuid range
 	__u8 data[DNS_DATA]; // UDP: the message; TCP: the segment, with the message's length first
 };
 
@@ -797,6 +835,7 @@ struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
 struct dns_resolver *unused_dns_resolver __attribute__((unused));
+struct dns_owner_key *unused_dns_owner_key __attribute__((unused));
 struct fail_state *unused_fail_state __attribute__((unused));
 struct standing_value *unused_standing_value __attribute__((unused));
 struct standing_key4 *unused_standing_key4 __attribute__((unused));
@@ -1565,7 +1604,7 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 		n = 0;
 	}
 	if (n > 0) {
-		uid = bpf_get_socket_uid(skb);
+		uid = owner_of(bpf_get_socket_uid(skb));
 		a = account_of(uid);
 		if (!within_budget(a, uid)) {
 			count(&dns_dropped, DNS_DROP_OVER);

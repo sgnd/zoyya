@@ -14,6 +14,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/net/dns/dnsmessage"
@@ -316,28 +317,28 @@ func TestDNSReaderMarksTheAccountThatLost(t *testing.T) {
 		}
 	}
 	step(0)
-	if !d.Whole(alice, now) || !d.Whole(bob, now) {
+	if !d.Whole(alice, nil, now) || !d.Whole(bob, nil, now) {
 		t.Fatal("not whole before any loss")
 	}
 	f.over, f.acc[bob] = 3, dnsAccount{Over: 3}
 	step(time.Second)
-	if !d.Whole(alice, now) || d.Whole(bob, now) {
-		t.Fatalf("after bob's drops: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
+	if !d.Whole(alice, nil, now) || d.Whole(bob, nil, now) {
+		t.Fatalf("after bob's drops: alice %v, bob %v", d.Whole(alice, nil, now), d.Whole(bob, nil, now))
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 {
 		t.Fatalf("counts %v", c)
 	}
 	f.lost, f.acc[alice] = 1, dnsAccount{Full: 1}
 	step(time.Second)
-	if d.Whole(alice, now) || d.Whole(bob, now) {
+	if d.Whole(alice, nil, now) || d.Whole(bob, nil, now) {
 		t.Fatal("after alice's ring loss both should read not whole")
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 || c[names.WhyFull] != 1 {
 		t.Fatalf("counts %v", c)
 	}
 	step(names.MaxLife - time.Second)
-	if d.Whole(alice, now) || !d.Whole(bob, now) {
-		t.Fatalf("after bob's window: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
+	if d.Whole(alice, nil, now) || !d.Whole(bob, nil, now) {
+		t.Fatalf("after bob's window: alice %v, bob %v", d.Whole(alice, nil, now), d.Whole(bob, nil, now))
 	}
 }
 
@@ -351,7 +352,7 @@ func TestDNSReaderOtherAccounts(t *testing.T) {
 	if err := d.drain(t0()); err != nil {
 		t.Fatal(err)
 	}
-	if !d.Whole(alice, t0()) || d.Whole(stranger, t0()) {
+	if !d.Whole(alice, nil, t0()) || d.Whole(stranger, nil, t0()) {
 		t.Fatal("the shared slot's loss marked the wrong accounts")
 	}
 }
@@ -372,8 +373,8 @@ func TestDNSReaderUnreadMarksTheAccountsWithTraffic(t *testing.T) {
 	if err := d.drain(t0()); err != nil {
 		t.Fatal(err)
 	}
-	if d.Whole(alice, t0()) || d.Whole(bob, t0()) || !d.Whole(carol, t0()) {
-		t.Fatalf("alice %v, bob %v, carol %v", d.Whole(alice, t0()), d.Whole(bob, t0()), d.Whole(carol, t0()))
+	if d.Whole(alice, nil, t0()) || d.Whole(bob, nil, t0()) || !d.Whole(carol, nil, t0()) {
+		t.Fatalf("alice %v, bob %v, carol %v", d.Whole(alice, nil, t0()), d.Whole(bob, nil, t0()), d.Whole(carol, nil, t0()))
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyUnread] != 2 {
 		t.Fatalf("counts %v", c)
@@ -482,4 +483,125 @@ func cloneAccounts(m map[uint32]dnsAccount) map[uint32]dnsAccount {
 		out[k] = v
 	}
 	return out
+}
+
+// lookupOwner finds uid in prefixes as the kernel's trie does: the longest
+// prefix that holds it.
+func lookupOwner(prefixes map[dnsOwnerKey]uint32, uid uint32) (uint32, bool) {
+	best, owner, ok := -1, uint32(0), false
+	for k, v := range prefixes {
+		start := binary.BigEndian.Uint32(k.UID[:])
+		mask := uint32(0)
+		if k.PrefixLen > 0 {
+			mask = ^uint32(0) << (32 - k.PrefixLen)
+		}
+		if uid&mask == start && int(k.PrefixLen) > best {
+			best, owner, ok = int(k.PrefixLen), v, true
+		}
+	}
+	return owner, ok
+}
+
+// The prefixes of a subuid range cover every uid of the range and no uid
+// next to it, for ranges that are and are not aligned, and a range with no
+// owner in /etc/passwd counts as its first uid.
+func TestOwnerPrefixesCoverTheRanges(t *testing.T) {
+	ranges := []account.Range{
+		{Owner: 1000, Start: 100000, Count: 65536},
+		{Owner: 1001, Start: 165536, Count: 65536},
+		{Owner: account.RangeBit | 231072, Start: 231072, Count: 10},
+		{Owner: 1002, Start: 1 << 20, Count: 1 << 16},
+	}
+	prefixes, ok := ownerPrefixes(ranges, maxOwnerPrefixes)
+	if !ok {
+		t.Fatal("the ranges do not fit")
+	}
+	for _, tc := range []struct {
+		uid   uint32
+		owner uint32
+		in    bool
+	}{
+		{99999, 0, false}, {100000, 1000, true}, {131071, 1000, true}, {165535, 1000, true},
+		{165536, 1001, true}, {231071, 1001, true}, {231072, 231072, true}, {231081, 231072, true},
+		{231082, 0, false}, {1<<20 - 1, 0, false}, {1 << 20, 1002, true}, {1<<20 + 1<<16 - 1, 1002, true},
+		{1<<20 + 1<<16, 0, false}, {1000, 0, false},
+	} {
+		owner, in := lookupOwner(prefixes, tc.uid)
+		if in != tc.in || owner != tc.owner {
+			t.Errorf("uid %d: owner %d, %v; want %d, %v", tc.uid, owner, in, tc.owner, tc.in)
+		}
+	}
+	if len(prefixes) > 64 {
+		t.Errorf("%d prefixes for four ranges", len(prefixes))
+	}
+	if _, ok := ownerPrefixes(ranges, 3); ok {
+		t.Error("ranges past the bound were taken")
+	}
+}
+
+// writeOwners replaces the prefixes it wrote before.
+func TestWriteOwners(t *testing.T) {
+	m := fakeMap{}
+	write := writeOwners(m)
+	if err := write([]account.Range{{Owner: 1000, Start: 100000, Count: 65536}}); err != nil {
+		t.Fatal(err)
+	}
+	first := len(m)
+	if err := write([]account.Range{{Owner: 1001, Start: 1 << 20, Count: 1 << 16}}); err != nil {
+		t.Fatal(err)
+	}
+	if first == 0 || len(m) != 1 {
+		t.Fatalf("%d prefixes, then %d; want some, then 1", first, len(m))
+	}
+}
+
+// One person's subordinate uids share one account: a loss of any of them
+// marks the person, so its own connects and those of its other subordinate
+// uids are not whole, and another person's are.
+func TestDNSReaderChargesTheOwnerOfASubordinateUID(t *testing.T) {
+	const ann, ben = 1000, 1001
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{ann: {}, ben: {}}}
+	d := f.reader(&fakeRing{})
+	d.setRanges([]account.Range{{Owner: ann, Start: 100000, Count: 65536}})
+	f.over, f.acc[ann] = 5, dnsAccount{Over: 5} // the kernel charged ann for uid 100042
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
+	}
+	for uid, want := range map[uint32]bool{ann: false, 100042: false, 165535: false, ben: true, 165536: true} {
+		if got := d.Whole(uid, nil, t0()); got != want {
+			t.Errorf("uid %d: whole %v, want %v", uid, got, want)
+		}
+	}
+}
+
+// While a local resolver's account is marked, a connect with no name of
+// its own is not whole: its names came through that resolver. A connect
+// whose own answer gave its name stays whole, and so does every connect
+// once the resolver's mark ends.
+func TestDNSReaderResolverLossFailsClosedForBorrowedNames(t *testing.T) {
+	const resolved, alice = 990, 1000
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{resolved: {}, alice: {}}}
+	d := f.reader(&fakeRing{})
+	d.relays = []uint32{resolved}
+	borrowed := []sensor.Name{{Host: "denied.example", TTL: 60}}
+	own := []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Whole(alice, borrowed, t0()) || !d.Whole(alice, nil, t0()) {
+		t.Fatal("not whole before any loss")
+	}
+	f.over, f.acc[resolved] = 9, dnsAccount{Over: 9}
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
+	}
+	if d.Whole(alice, borrowed, t0()) || d.Whole(alice, nil, t0()) {
+		t.Fatal("a connect with names from the marked resolver reads whole")
+	}
+	if !d.Whole(alice, own, t0()) {
+		t.Fatal("a connect with its own name lost it to the resolver's mark")
+	}
+	if !d.Whole(alice, borrowed, t0().Add(names.MaxLife)) {
+		t.Fatal("the resolver's mark outlived MaxLife")
+	}
 }

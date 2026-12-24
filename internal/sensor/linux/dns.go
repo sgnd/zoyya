@@ -4,14 +4,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
@@ -34,7 +37,90 @@ const (
 	dnsAccountsMap = "dns_accounts"
 	dnsOtherMap    = "dns_other_accounts"
 	dnsBigMap      = "dns_big"
+	// dnsOwnersMap maps the uids of each subuid range to its owner.
+	dnsOwnersMap = "dns_owners"
 )
+
+// maxOwnerPrefixes is how many uid prefixes dnsOwnersMap holds.
+const maxOwnerPrefixes = 65536
+
+// dnsOwnerKey mirrors struct dns_owner_key of bpf/sensor.c: a uid prefix,
+// the uid in network byte order.
+type dnsOwnerKey struct {
+	PrefixLen uint32
+	UID       [4]byte
+}
+
+// kernelAccount is the key of account a in the DNS programs' maps: its uid,
+// or for a range with no owner in /etc/passwd the range's first uid.
+func kernelAccount(a account.ID) uint32 { return uint32(a) }
+
+// ownerPrefixes are the uid prefixes that cover ranges, each mapped to the
+// kernel key of its range's owner. A range of a uid that is already its
+// own owner is left out. It returns false when they do not fit in max.
+func ownerPrefixes(ranges []account.Range, max int) (map[dnsOwnerKey]uint32, bool) {
+	out := make(map[dnsOwnerKey]uint32)
+	for _, r := range ranges {
+		owner := kernelAccount(r.Owner)
+		start, end := r.Start, r.Start+r.Count // end is past the range
+		for start < end && start <= 1<<32-1 {
+			// The largest aligned block from start that stays in the range.
+			size := uint64(1)
+			for size < 1<<32 && start%(size*2) == 0 && start+size*2 <= end {
+				size *= 2
+			}
+			k := dnsOwnerKey{PrefixLen: 32 - uint32(bits.TrailingZeros64(size))}
+			binary.BigEndian.PutUint32(k.UID[:], uint32(start))
+			out[k] = owner
+			if len(out) > max {
+				return nil, false
+			}
+			start += size
+		}
+	}
+	return out, true
+}
+
+// ownerMap is what writeOwners needs of a map: *ebpf.Map.
+type ownerMap interface {
+	Put(key, value any) error
+	Delete(key any) error
+}
+
+// writeOwners returns the function that writes ranges to owners, in place
+// of the prefixes it wrote before. Ranges that do not fit are not written:
+// each uid of them then counts as its own account, as before ranges were
+// known.
+func writeOwners(owners ownerMap) func([]account.Range) error {
+	written := map[dnsOwnerKey]uint32{}
+	return func(ranges []account.Range) error {
+		want, ok := ownerPrefixes(ranges, maxOwnerPrefixes)
+		if !ok {
+			return fmt.Errorf("the subuid ranges need more than %d prefixes", maxOwnerPrefixes)
+		}
+		var err error
+		for k, v := range want {
+			if written[k] == v {
+				continue
+			}
+			if perr := owners.Put(k, v); perr != nil {
+				err = errors.Join(err, perr)
+				continue
+			}
+			written[k] = v
+		}
+		for k := range written {
+			if _, keep := want[k]; !keep {
+				if derr := owners.Delete(k); derr != nil && !errors.Is(derr, ebpf.ErrKeyNotExist) {
+					err = errors.Join(err, derr)
+					continue
+				}
+				delete(written, k)
+			}
+		}
+		return err
+	}
+}
 
 // The slots of dnsDroppedMap.
 const (
@@ -243,6 +329,16 @@ type dnsReader struct {
 	nextRead  time.Time
 	// setKernel gives the programs the resolvers; nil: no programs (tests).
 	setKernel func([]netip.Addr) error
+	// ranges reads the subuid ranges again with the resolvers, and
+	// setOwners gives them to the programs; nil: none (tests).
+	ranges    func(time.Time) []account.Range
+	setOwners func([]account.Range) error
+	// owners are the ranges the programs were last given: a connect counts
+	// as the account of its uid among them, as the programs count it.
+	owners []account.Range
+	// relays are the accounts of local resolvers other than root, which
+	// fetch names for every account (nss-resolve, nscd).
+	relays []uint32
 	// lost and over read how many DNS records the ring had no room for,
 	// and how many the programs dropped past an account's budget; nil:
 	// none (tests).
@@ -259,12 +355,22 @@ type dnsReader struct {
 }
 
 // Whole tells whether the names the tracker holds at now are all the names
-// DNS answers gave, for a connect of the account uid: none of its DNS
-// records was lost within names.MaxLife (names.Losses). Another account's
-// loss does not count: the names that matter to a connect are the ones its
-// own account asked for.
-func (d *dnsReader) Whole(uid uint32, now time.Time) bool {
-	return !d.tracker.Losses().Lost(uid, now)
+// DNS answers gave, for a connect of uid with names: none of the DNS
+// records of its account (the owner of its subuid range) was lost within
+// names.MaxLife (names.Losses). Another account's loss does not count,
+// since the names that matter to a connect are the ones its own account
+// asked for, with one exception: a local resolver asks for every account
+// that resolves through it rather than over port 53, so while a resolver's
+// account is marked, a connect with no name of its own (Own) is not whole.
+func (d *dnsReader) Whole(uid uint32, names []sensor.Name, now time.Time) bool {
+	losses := d.tracker.Losses()
+	if losses.Lost(kernelAccount(account.In(d.owners, uid)), now) {
+		return false
+	}
+	if slices.ContainsFunc(names, func(n sensor.Name) bool { return n.Own }) {
+		return true
+	}
+	return !slices.ContainsFunc(d.relays, func(r uint32) bool { return losses.Lost(r, now) })
 }
 
 // mark charges at now each DNS record the last read let go to its
@@ -336,6 +442,15 @@ func (d *dnsReader) charge(acc map[uint32]dnsAccount, other dnsAccount, now time
 	d.accSeen, d.otherSeen = acc, other
 }
 
+// setRanges gives the programs the subuid ranges. When they cannot all be
+// written, the reader keeps the ranges the programs hold, so a connect
+// counts as the account the programs charge.
+func (d *dnsReader) setRanges(ranges []account.Range) {
+	if d.setOwners == nil || d.setOwners(ranges) == nil {
+		d.owners = ranges
+	}
+}
+
 // setResolvers gives the tracker, and the programs, the resolvers.
 func (d *dnsReader) setResolvers(addrs []netip.Addr) {
 	d.tracker.SetResolvers(addrs)
@@ -354,6 +469,9 @@ func (d *dnsReader) drain(now time.Time) error {
 	if d.resolvers != nil && !now.Before(d.nextRead) {
 		d.setResolvers(d.resolvers())
 		d.nextRead = now.Add(resolversEvery)
+		if d.ranges != nil {
+			d.setRanges(d.ranges(now))
+		}
 	}
 	// Each record takes at least dnsRecordSize bytes on the ring.
 	limit := d.rd.AvailableBytes() / dnsRecordSize

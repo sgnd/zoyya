@@ -471,6 +471,7 @@ var maps = map[string]mapShape{
 	dnsAccountsMap:   {ebpf.Hash, 4, 32, maxDNSAccounts},
 	dnsOtherMap:      {ebpf.Array, 4, 32, 1},
 	dnsBigMap:        {ebpf.Hash, 4, 1, 16},
+	dnsOwnersMap:     {ebpf.LPMTrie, 8, 4, maxOwnerPrefixes},
 	dnsDroppedMap:    {ebpf.PerCPUArray, 4, 8, 2},
 	failMapName:      {ebpf.Array, 4, 16, 1},
 	standing4Name:    {ebpf.LPMTrie, 8, 4 + 2*standingPortBytes, standingKeys},

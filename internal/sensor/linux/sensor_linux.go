@@ -18,6 +18,7 @@ import (
 	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -184,7 +185,7 @@ type objectMaps struct {
 	dnsResolvers, dnsFilter  *ebpf.Map
 	dnsDropped               *ebpf.Map
 	dnsAccounts, dnsOther    *ebpf.Map
-	dnsBig                   *ebpf.Map
+	dnsBig, dnsOwners        *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -199,7 +200,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
-		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig,
+		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig, dnsOwnersMap: &m.dnsOwners,
 		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
@@ -399,7 +400,14 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		// their own. A write that fails leaves them the common budget.
 		for _, uid := range bigDNSAccounts() {
 			_ = m.dnsBig.Put(uid, uint8(1))
+			if uid != 0 {
+				dns.relays = append(dns.relays, uid)
+			}
 		}
+		// One person's subordinate uids share the budget of the person.
+		table := account.System()
+		dns.ranges, dns.setOwners = table.Ranges, writeOwners(m.dnsOwners)
+		dns.setRanges(table.Ranges(time.Now()))
 	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
@@ -463,7 +471,7 @@ func dnsMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
 		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsDroppedMap: m.dnsDropped,
-		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig,
+		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig, dnsOwnersMap: m.dnsOwners,
 		standing4Name: m.standing4, standing6Name: m.standing6,
 	}
 }
