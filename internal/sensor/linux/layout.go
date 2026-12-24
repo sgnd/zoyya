@@ -36,7 +36,7 @@ import (
 // layoutVersion is the number of the layout of the pinned maps. Raise it,
 // and the sum in TestThePinnedLayoutHasItsVersion, whenever a map of
 // pinnedMaps changes in bpf/sensor.c.
-const layoutVersion = 2
+const layoutVersion = 3
 
 // layoutPrefix starts the name of each layout folder. A name in the bpf
 // file system has no dot.
@@ -47,12 +47,13 @@ const linksFolder = "links"
 
 // pinnedMaps are the maps whose entries outlive zoyyad: each process's
 // exec, each socket's last connect, the kernel's socket marks, the
-// accounts charged for exec entries, and the fail state, whose heartbeat
-// ages once zoyyad is gone. They describe processes and sockets
+// accounts charged for exec entries, the fail state, whose heartbeat
+// ages once zoyyad is gone, and the standing deny map, which holds while
+// zoyyad is gone. They describe processes and sockets
 // that run on while zoyyad restarts, and the programs keep them up to date
 // meanwhile. The rings and the counts are not pinned: a ring nobody reads
 // only fills, and the counts start again with each start of zoyyad.
-var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName, failMapName}
+var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName, failMapName, standing4Name, standing6Name}
 
 // pinFolders are the folders of one layout in the pin folder root.
 type pinFolders struct {

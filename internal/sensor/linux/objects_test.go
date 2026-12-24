@@ -19,11 +19,12 @@ import (
 const bpfDir = "../../../bpf"
 
 // program is what the object says of one program: its type, its hook, and
-// what its one exit returns. A socket or DNS program returns 1, which
-// allows the socket or the packet; a process program returns 0, which the
-// kernel ignores on a raw tracepoint, and so does the iterator. A connect
-// or send program returns the verdict of the fail map (verdict), which is
-// 1 unless the map says fail-closed.
+// what its one exit returns. A socket program and the DNS ingress program
+// return 1, which allows the socket or the packet; a process program
+// returns 0, which the kernel ignores on a raw tracepoint, and so does the
+// iterator. A connect or send program returns the verdict of the fail map
+// and the standing deny map, and the egress program that of the standing
+// deny map for ICMP (verdict): 0 or 1.
 type program struct {
 	typ     ebpf.ProgramType
 	attach  ebpf.AttachType
@@ -40,7 +41,7 @@ var programs = map[string]program{
 	"zoyya_sendmsg6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP6Sendmsg, exit: 1, verdict: true},
 	"zoyya_sock_create":  {typ: ebpf.CGroupSock, attach: ebpf.AttachCGroupInetSockCreate, exit: 1},
 	"zoyya_sock_release": {typ: ebpf.CGroupSock, attach: ebpf.AttachCgroupInetSockRelease, exit: 1},
-	"zoyya_dns_out":      {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetEgress, exit: 1},
+	"zoyya_dns_out":      {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetEgress, exit: 1, verdict: true},
 	"zoyya_dns_in":       {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetIngress, exit: 1},
 	"zoyya_exec":         {typ: ebpf.RawTracepoint, to: "sched_process_exec", exit: 0},
 	"zoyya_fork":         {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
@@ -117,8 +118,10 @@ var (
 )
 
 // The source of every program has one return, and it returns the program's
-// value: 1 (allow) for a socket or DNS program, and for a connect or send
-// program the verdict of the fail map, taken once at its start. The
+// value: 1 (allow) for a socket program and the DNS ingress program, for
+// a connect or send program the verdict of the fail map, taken once at its
+// start and turned to 0 only by the standing deny map, and for the egress
+// program the standing deny map's verdict for ICMP. The
 // functions a program calls are inlined, so their returns are no exits; the
 // object test below checks the built code.
 func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
@@ -146,8 +149,17 @@ func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
 		want := fmt.Sprintf("return %d;", p.exit)
 		if p.verdict {
 			want = "return verdict;"
-			if n := strings.Count(body, "verdict = "); n != 1 || !strings.Contains(body, "int verdict = fail_verdict(") {
-				t.Errorf("%s: verdict is set %d time(s); want once, from fail_verdict", name, n)
+			// A connect or send program takes the fail map's verdict, and
+			// sets it to 0 only behind the standing deny map's check; the
+			// egress program takes the standing deny map's verdict for ICMP.
+			from, more := "int verdict = fail_verdict(", 1
+			if name == "zoyya_dns_out" {
+				from, more = "int verdict = icmp_verdict(skb);", 0
+			}
+			n := strings.Count(body, "verdict = ")
+			guarded := strings.Count(body, "_denies(ctx))\n\t\tverdict = 0;")
+			if n != 1+more || guarded != more || !strings.Contains(body, from) {
+				t.Errorf("%s: verdict is set %d time(s), %d behind the standing check; want %q, then %d behind it", name, n, guarded, from, more)
 			}
 		}
 		if len(returns) != 1 || returns[0] != want {
@@ -455,6 +467,8 @@ var maps = map[string]mapShape{
 	dnsEventsMap:     {ebpf.RingBuf, 0, 0, 1 << 20},
 	dnsLostMap:       {ebpf.PerCPUArray, 4, 8, 1},
 	failMapName:      {ebpf.Array, 4, 16, 1},
+	standing4Name:    {ebpf.LPMTrie, 8, 4 + 2*standingPortBytes, standingKeys},
+	standing6Name:    {ebpf.LPMTrie, 20, 4 + 2*standingPortBytes, standingKeys},
 }
 
 // The object as zoyyad loads it keeps every program and every map in the
