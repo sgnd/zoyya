@@ -1,0 +1,109 @@
+package linux
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/sensor"
+)
+
+// queueCheckName is the doctor line of the queue.
+const queueCheckName = "queue"
+
+// errQueueNotStarted: the queue has not started yet.
+var errQueueNotStarted = errors.New("it has not started yet")
+
+// errQueueStopped: the queue stopped with the sensor, and its table is gone.
+var errQueueStopped = errors.New("it stopped, and its nft table is removed")
+
+// latencyKept is how many of the latest verdict times the p99 is read from.
+const latencyKept = 4096
+
+// queueStats counts what the queue did: each join by how it ended, the
+// packets passed with no join because the workers were busy, the verdicts
+// the kernel refused, and the time from taking a packet to its verdict.
+type queueStats struct {
+	mu        sync.Mutex
+	why       [joinWhys]uint64
+	busy      uint64 // passed at once: every worker busy and the backlog full
+	verdicts  uint64 // verdicts sent
+	refused   uint64 // verdicts the kernel did not take
+	lost      uint64 // messages the kernel could not send to zoyyad (ENOBUFS): it passed those packets
+	latencies [latencyKept]time.Duration
+	n         int // latencies written, up to latencyKept
+	next      int
+	off       error // why the queue does not run; nil while it does
+}
+
+func (s *queueStats) joined(w joinWhy, took time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w < joinWhys {
+		s.why[w]++
+	}
+	s.latencies[s.next] = took
+	s.next = (s.next + 1) % latencyKept
+	s.n = min(s.n+1, latencyKept)
+}
+
+func (s *queueStats) count(field *uint64) {
+	s.mu.Lock()
+	*field++
+	s.mu.Unlock()
+}
+
+func (s *queueStats) stop(err error) {
+	s.mu.Lock()
+	s.off = err
+	s.mu.Unlock()
+}
+
+// p99 is the 99th percentile of the latest verdict times; 0 with none.
+func (s *queueStats) p99() time.Duration {
+	s.mu.Lock()
+	l := slices.Clone(s.latencies[:s.n])
+	s.mu.Unlock()
+	return percentile(l, 99)
+}
+
+// percentile is the p-th percentile of l by the nearest rank; 0 for none.
+func percentile(l []time.Duration, p int) time.Duration {
+	if len(l) == 0 {
+		return 0
+	}
+	slices.Sort(l)
+	rank := (len(l)*p + 99) / 100 // ceil(len*p/100)
+	return l[max(rank, 1)-1]
+}
+
+// check is the doctor line of the queue.
+func (s *queueStats) check() sensor.Check {
+	p99 := s.p99()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.off != nil {
+		return sensor.Check{Name: queueCheckName, Status: sensor.NotInstalled,
+			Message: "the queue does not run, so every new flow passes undecided: " + s.off.Error()}
+	}
+	var unknown []string
+	var total uint64
+	for w, n := range s.why {
+		total += n
+		if n > 0 && joinWhy(w) != joinProven && joinWhy(w) != joinKernel {
+			unknown = append(unknown, fmt.Sprintf("%s %d", joinWhy(w), n))
+		}
+	}
+	msg := fmt.Sprintf("%d new flow(s) queued and passed (this build decides nothing), p99 %s from queue to verdict; %d proven, %d the kernel's",
+		total, p99, s.why[joinProven], s.why[joinKernel])
+	if len(unknown) > 0 {
+		msg += "; program unknown: " + strings.Join(unknown, ", ")
+	}
+	if s.busy+s.refused+s.lost > 0 {
+		msg += fmt.Sprintf("; passed with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
+	}
+	return sensor.Check{Name: queueCheckName, Status: sensor.OK, Message: msg}
+}

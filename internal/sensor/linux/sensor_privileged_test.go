@@ -205,6 +205,8 @@ func helper(mode string) error {
 		return dnsFloodChild()
 	case "hostns":
 		return hostNetnsFromTwoThreads()
+	case "queueflows":
+		return queueFlows()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }

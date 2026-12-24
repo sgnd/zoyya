@@ -394,6 +394,25 @@ func TestUninstallKeepDataKeepsEveryDataFolder(t *testing.T) {
 	}
 }
 
+// Uninstall removes the queue's nft table once zoyyad has stopped, also
+// with --keep-data, and says so; a table that is not there is not named.
+func TestUninstallRemovesTheQueueTable(t *testing.T) {
+	for _, there := range []bool{true, false} {
+		root, sys := t.TempDir(), &fakeSystem{active: true}
+		put(t, root, PackagedUnit, Unit(PackagedDaemon), 0o644)
+		calls := 0
+		m := Manager{Root: root, Sys: sys, RemoveTable: func() (bool, error) { calls++; return there, nil }}
+		res, oe := m.Uninstall(context.Background(), true)
+		if oe != nil {
+			t.Fatal(oe)
+		}
+		named := slices.Contains(res.Removed, "nft table inet "+QueueTable)
+		if calls != 1 || named != there {
+			t.Fatalf("table there %v: %d call(s), result %+v", there, calls, res)
+		}
+	}
+}
+
 // A link in the place of a data folder is removed as a link: what it points
 // to is never touched.
 func TestUninstallNeverFollowsALinkInADataFolder(t *testing.T) {

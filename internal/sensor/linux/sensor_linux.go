@@ -56,6 +56,14 @@ type Options struct {
 	// Accounts names the person each uid counts as for the DNS budget; nil:
 	// the system's /etc/passwd and /etc/subuid.
 	Accounts *account.Table
+	// Queue runs the queue: the nft table inet zoyya sends each new
+	// outgoing flow of the host's network namespace to zoyyad, which joins
+	// it to its socket and program and accepts it. Its sockets and those of
+	// zoyyad's own cgroup skip it.
+	Queue bool
+	// queue sets up the queue of a test: its namespace, the cgroup that
+	// skips it, and a callback on each join.
+	queue queueOptions
 }
 
 // Sensor sees each outgoing connect, each UDP send with an address, and the
@@ -84,6 +92,11 @@ type Sensor struct {
 	// a name; both are set once the programs run.
 	names    *names.Tracker
 	namesOff error
+
+	queue      *queueOptions // nil: no queue
+	queueStats queueStats
+	// sends are the recent sends with an address, for the queue's join.
+	sends *sends
 }
 
 // liveMaps are the maps of the object that Checks, Socket, KernelSockets
@@ -125,6 +138,12 @@ func New(o Options) *Sensor {
 		p := newPinFolders(o.Pins, layoutVersion)
 		s.pins = &p
 	}
+	s.sends = newSends(decisionDeadline)
+	if o.Queue {
+		q := o.queue
+		s.queue = &q
+		s.queueStats.off = errQueueNotStarted
+	}
 	return s
 }
 
@@ -156,6 +175,9 @@ func (s *Sensor) Checks() []sensor.Check {
 		if s.namesOff == nil {
 			checks = append(checks, completeCheck(s.names.Losses().Counts()))
 		}
+	}
+	if s.queue != nil {
+		checks = append(checks, s.queueStats.check())
 	}
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
@@ -434,7 +456,19 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	stop := context.AfterFunc(ctx, func() { _ = rd.Close() })
 	defer stop()
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) },
-		dns: dns}
+		dns: dns, sends: s.sends}
+	if s.queue == nil {
+		return s.read(rd, recs)
+	}
+	// The queue runs while the reader does: it reads the sock map and the
+	// sends the reader keeps. It stops first, so its table is gone before
+	// the programs and the maps close. A queue that cannot run leaves the
+	// sensor running; its doctor line says why.
+	qctx, stopQueue := context.WithCancel(ctx)
+	var qwg sync.WaitGroup
+	qwg.Go(func() { _ = runQueue(qctx, s, *s.queue, &s.queueStats) })
+	defer qwg.Wait()
+	defer stopQueue()
 	return s.read(rd, recs)
 }
 
