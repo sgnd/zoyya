@@ -62,8 +62,8 @@ func TestPrecedencePairs(t *testing.T) {
 		{"strict subdomains over the apex form", "host = \"example.com\"\naction = \"allow\"", "host = \"*.example.com\"\naction = \"allow\"", nil, true},
 		{"domain over glob", "host = \"*.example.*\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"", nil, true},
 		{"more literal glob over less", "host = \"*.com\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"a.*.com\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
-		{"glob over regex", "host = \"a.*\"\nmatch = \"regex\"\naction = \"allow\"", "host = \"a.*\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
-		{"regex over dns servers", "net = \"dns\"\naction = \"allow\"", "host = \".*\"\nmatch = \"regex\"\naction = \"allow\"", func(c *Connection) { c.DNS = true }, true},
+		{"glob over regex", "host = \"a.*\"\nmatch = \"regex\"\naction = \"allow\"", "host = \"a.*.*\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
+		{"regex over dns servers", "net = \"dns\"\naction = \"allow\"", "host = \"[a-z.]+\"\nmatch = \"regex\"\naction = \"allow\"", func(c *Connection) { c.DNS = true }, true},
 		{"dns servers over broadcast", "net = \"broadcast\"\naction = \"allow\"", "net = \"dns\"\naction = \"allow\"", func(c *Connection) { c.DNS = true; c.IP = netip.MustParseAddr("255.255.255.255") }, true},
 		{"multicast over bonjour", "net = \"bonjour\"\naction = \"allow\"", "net = \"multicast\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("224.0.0.251") }, true},
 		{"local network over any destination", "action = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("10.0.0.5"); c.Locality = LocalityLocal }, true},
@@ -244,20 +244,49 @@ func TestPrecedenceWidestRangeRanksAsAnyDestination(t *testing.T) {
 	}
 }
 
-// A * in a glob crosses dots, and a glob or a regular expression ranks above
-// every address range whatever it matches. This pins how the engine works
-// today, as doc.go says, so that a change to it is made on purpose.
-func TestWideHostPatternsAsTheyAreToday(t *testing.T) {
-	c := baseConn()
-	c.Host = "example.attacker.net"
-	if got := winner(t, rulesFile("host = \"example.*\"\nmatch = \"glob\"\naction = \"allow\""), c); got != 1 {
-		t.Errorf("example.* does not match example.attacker.net")
-	}
-	for _, wide := range []string{"host = \"?*\"\nmatch = \"glob\"", "host = \"*.*\"\nmatch = \"glob\"", "host = \".+\"\nmatch = \"regex\""} {
-		src := rulesFile("ip = \"203.0.113.0/24\"\naction = \"deny\"", wide+"\naction = \"allow\"")
-		if got := winner(t, src, baseConn()); got != 2 {
-			t.Errorf("%q: winner = %d, want 2: the pattern that matches every name ranks above the range", wide, got)
+// A * in a glob stays inside one label.
+func TestGlobStarMatchesOneLabel(t *testing.T) {
+	rule := rulesFile("host = \"example.*\"\nmatch = \"glob\"\naction = \"allow\"")
+	for host, want := range map[string]int{"example.com": 1, "example.attacker.net": 0} {
+		c := baseConn()
+		c.Host = host
+		if got := winner(t, rule, c); got != want {
+			t.Errorf("example.* against %s: winner = %d, want %d", host, got, want)
 		}
+	}
+}
+
+// A pattern that matches every name ranks as any host, so a deny on an
+// address range beats it; a pattern that names something still ranks above.
+func TestMatchAllPatternRanksBelowRange(t *testing.T) {
+	deny := "ip = \"203.0.113.0/24\"\naction = \"deny\""
+	for _, wide := range []string{"host = \".+\"\nmatch = \"regex\"", "host = \".*\"\nmatch = \"regex\"", "host = \"[^ ]+\"\nmatch = \"regex\""} {
+		if got := winner(t, rulesFile(wide+"\naction = \"allow\"", deny), baseConn()); got != 2 {
+			t.Errorf("%q: winner = %d, want 2: the range deny must win", wide, got)
+		}
+	}
+	for _, narrow := range []string{"host = \"?.example.com\"\nmatch = \"glob\"", "host = \".+\\\\.example\\\\.com\"\nmatch = \"regex\""} {
+		if got := winner(t, rulesFile(deny, narrow+"\naction = \"allow\""), baseConn()); got != 2 {
+			t.Errorf("%q: winner = %d, want 2: a named pattern ranks above a range", narrow, got)
+		}
+	}
+}
+
+// Hide and notify rules, even with priority, leave the verdict as the other
+// rules make it.
+func TestHideAndNotifyNeverChangeTheVerdict(t *testing.T) {
+	for _, base := range []string{"action = \"deny\"", "action = \"allow\"", "action = \"ask\""} {
+		want := matcherFor(t, rulesFile(base)).Match(Query{}, baseConn())
+		for _, mark := range []string{"hide", "notify"} {
+			src := rulesFile("priority = true\nhost = \"a.example.com\"\nmatch = \"exact\"\naction = \""+mark+"\"", base)
+			d := matcherFor(t, src).Match(Query{}, baseConn())
+			if d.Matched != want.Matched || d.Verdict != want.Verdict || d.Number != 2 {
+				t.Errorf("%s over %s: verdict %v (rule %d), want %v", mark, base, d.Verdict, d.Number, want.Verdict)
+			}
+		}
+	}
+	if d := matcherFor(t, rulesFile("action = \"hide\"", "action = \"notify\"")).Match(Query{}, baseConn()); d.Matched {
+		t.Errorf("hide and notify alone decided: %v", d.Verdict)
 	}
 }
 
