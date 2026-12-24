@@ -430,6 +430,16 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 	return d
 }
 
+// dnsMaps are the maps of the running collection the DNS programs share:
+// without one of them, LoadAndAssign would make the programs a private,
+// empty copy of it. The egress program reads the standing deny maps.
+func dnsMaps(m objectMaps) map[string]*ebpf.Map {
+	return map[string]*ebpf.Map{
+		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
+		standing4Name: m.standing4, standing6Name: m.standing6,
+	}
+}
+
 // openDNS loads the DNS programs of spec with the maps of the running
 // collection, and attaches them to cg as cgroup links, each pinned in pin
 // unless pin is "". On an error nothing of them stays attached. The
@@ -439,8 +449,7 @@ func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.F
 		Out *ebpf.Program `ebpf:"zoyya_dns_out"`
 		In  *ebpf.Program `ebpf:"zoyya_dns_in"`
 	}
-	if err := spec.LoadAndAssign(&objs, &ebpf.CollectionOptions{Cache: cache, MapReplacements: map[string]*ebpf.Map{
-		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost}}); err != nil {
+	if err := spec.LoadAndAssign(&objs, &ebpf.CollectionOptions{Cache: cache, MapReplacements: dnsMaps(m)}); err != nil {
 		return nil, fmt.Errorf("the kernel refused the DNS programs: %w", err)
 	}
 	defer objs.Out.Close()

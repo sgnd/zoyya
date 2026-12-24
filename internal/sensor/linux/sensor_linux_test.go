@@ -74,3 +74,30 @@ func TestNamesOffLeavesNoReaderAndSaysWhy(t *testing.T) {
 		t.Fatalf("doctor: %+v", line)
 	}
 }
+
+// The DNS programs load in a collection of their own. Every map they read
+// must come from the running collection: one left out would be a private,
+// empty copy, and the egress program would then deny nothing by the
+// standing deny map.
+func TestTheDNSProgramsShareEveryMapTheyRead(t *testing.T) {
+	spec := loadTestSpec(t)
+	shared := dnsMaps(objectMaps{})
+	for _, name := range []string{"zoyya_dns_out", "zoyya_dns_in"} {
+		p := spec.Programs[name]
+		if p == nil {
+			t.Fatalf("no program %s", name)
+		}
+		for _, ins := range p.Instructions {
+			if !ins.IsLoadFromMap() {
+				continue
+			}
+			ref := ins.Reference()
+			if spec.Maps[ref] == nil {
+				continue // a variable of .rodata or .bss, not a map of the object
+			}
+			if _, ok := shared[ref]; !ok {
+				t.Errorf("%s reads the map %s, which openDNS does not share", name, ref)
+			}
+		}
+	}
+}

@@ -1166,10 +1166,19 @@ static __always_inline int loopback6(struct bpf_sock_addr *ctx)
 	       ((a2 == 0 && a3 == 0x01000000) || (a2 == 0xffff0000 && (a3 & 0xff) == 127));
 }
 
-// port_bit tells whether bitmap holds port, in host byte order.
+// port_bit tells whether bitmap holds port, in host byte order. clang
+// knows a __u16 shifted right by 3 is below STANDING_PORT_BYTES and drops
+// the mask, but an older verifier does not know the port's bounds after
+// the byte swap of host_port, and refuses the read as out of range. The
+// empty asm hides what clang knows, so the mask stays and gives the
+// verifier its bound.
 static __always_inline int port_bit(__u8 *bitmap, __u16 port)
 {
-	return (bitmap[(port >> 3) & (STANDING_PORT_BYTES - 1)] >> (port & 7)) & 1;
+	__u32 byte = port;
+
+	asm volatile("" : "+r"(byte));
+	byte = (byte >> 3) & (STANDING_PORT_BYTES - 1);
+	return (bitmap[byte] >> (port & 7)) & 1;
 }
 
 // standing_denies tells whether the standing deny map m denies a connection
