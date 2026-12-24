@@ -606,8 +606,9 @@ func TestConfigSetOfAModeThatIsNotBuiltIsRefusedEvenForAPerson(t *testing.T) {
 			h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
 			resp := h.mustCall(setReq("mode", mode, false))
 			wantCode(t, resp, out.NotBuilt)
-			if !strings.Contains(resp.Error.Message, mode) || !strings.Contains(resp.Error.Hint, mode+": Coming soon") {
-				t.Errorf("%s from %q: %q, hint %q; want the mode and Coming soon", mode, file, resp.Error.Message, resp.Error.Hint)
+			// The message says Coming soon; the hint says what happens until then, once.
+			if resp.Error.Message != "mode "+mode+": Coming soon" || strings.Contains(resp.Error.Hint, "Coming soon") {
+				t.Errorf("%s from %q: %q, hint %q; want Coming soon in the message only", mode, file, resp.Error.Message, resp.Error.Hint)
 			}
 			if f.read(config.RulesFile) != file || len(f.rows()) != 0 {
 				t.Errorf("%s from %q: written or recorded", mode, file)
