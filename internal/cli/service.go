@@ -196,7 +196,7 @@ func runServiceUninstall(c call) (Result, *out.Error) {
 		return Result{}, a.err
 	}
 	if dry {
-		text := "would stop zoyyad and remove its service"
+		text := "would stop zoyyad, detach its eBPF programs (" + service.PinFolder + ") and remove its service"
 		if !keep {
 			text += ", and delete its rules, settings and log (" + strings.Join(service.DataFolders, ", ") + ")"
 		}

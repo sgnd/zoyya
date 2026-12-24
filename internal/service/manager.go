@@ -344,7 +344,8 @@ type UninstallResult struct {
 }
 
 // Uninstall stops zoyyad and takes it off the boot, removes the files an
-// install from an archive wrote and, unless keepData, zoyyad's data folders.
+// install from an archive wrote, the pin folder (which detaches the
+// sensor's programs) and, unless keepData, zoyyad's data folders.
 // It runs only after zoyyad recorded the uninstall and a person confirmed
 // it. The files of a package stay: the package manager removes them, and
 // Package names its command.
@@ -373,15 +374,17 @@ func (m Manager) Uninstall(ctx context.Context, keepData bool) (UninstallResult,
 	if err := m.systemctl(ctx, "daemon-reload"); err != nil {
 		errs = append(errs, err)
 	}
+	remove := []string{PinFolder}
 	if !keepData {
-		for _, p := range DataFolders {
-			removed, err := m.removeData(p)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			if removed {
-				res.Removed = append(res.Removed, p)
-			}
+		remove = append(remove, DataFolders...)
+	}
+	for _, p := range remove {
+		removed, err := m.removeData(p)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if removed {
+			res.Removed = append(res.Removed, p)
 		}
 	}
 	if res.Layout == Packaged {

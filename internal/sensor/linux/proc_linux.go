@@ -266,26 +266,45 @@ func (m bpfExecMap) Delete(k execKey) error {
 	return nil
 }
 
-// PruneAccounts removes the accounts whose count is 0. A process of that
-// account that starts between the read and the delete loses its count, so
-// its account may later hold one entry more than its share: a race of
-// microseconds once an hour, against a share of 32,768.
-func (m bpfExecMap) PruneAccounts() error {
+// RecountAccounts rebuilds exec_uids from the charged entries of the exec
+// map. The programs run meanwhile: an exec or exit between the read of the
+// map and the write of a count is missed by that count, off by the few
+// processes that started or ended in those microseconds, until the next
+// recount an hour later.
+func (m bpfExecMap) RecountAccounts() error {
 	var (
-		idle []uint32
-		uid  uint32
-		n    uint64
+		entries []execEntry
+		k       execKey
+		v       execEntry
 	)
-	it := m.accounts.Iterate()
-	for it.Next(&uid, &n) {
-		if n == 0 {
-			idle = append(idle, uid)
+	it := m.entries.Iterate()
+	for it.Next(&k, &v) {
+		entries = append(entries, v)
+	}
+	if err := it.Err(); err != nil {
+		return fmt.Errorf("reading %s: %w", execMapName, err)
+	}
+	want := charges(entries)
+	var (
+		stale []uint32
+		uid   uint32
+		n     uint64
+	)
+	ai := m.accounts.Iterate()
+	for ai.Next(&uid, &n) {
+		if _, ok := want[uid]; !ok {
+			stale = append(stale, uid)
 		}
 	}
-	err := it.Err()
-	for _, uid := range idle {
+	err := ai.Err()
+	for _, uid := range stale {
 		if derr := m.accounts.Delete(uid); derr != nil && !errors.Is(derr, ebpf.ErrKeyNotExist) {
 			err = errors.Join(err, derr)
+		}
+	}
+	for uid, n := range want {
+		if uerr := m.accounts.Update(uid, n, ebpf.UpdateAny); uerr != nil {
+			err = errors.Join(err, uerr)
 		}
 	}
 	return err
