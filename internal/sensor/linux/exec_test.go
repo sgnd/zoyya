@@ -76,9 +76,9 @@ func (p fakeProcs) InRoot(path string) (sensor.FileID, error) {
 // fakeTable is the exec map as a Go map. full makes Add fail as a full map
 // does.
 type fakeTable struct {
-	entries map[execKey]execEntry
-	full    bool
-	pruned  int
+	entries   map[execKey]execEntry
+	full      bool
+	recounted int
 }
 
 func (t *fakeTable) Add(k execKey, v execEntry) error {
@@ -105,8 +105,8 @@ func (t *fakeTable) Delete(k execKey) error {
 	return nil
 }
 
-func (t *fakeTable) PruneAccounts() error {
-	t.pruned++
+func (t *fakeTable) RecountAccounts() error {
+	t.recounted++
 	return nil
 }
 
@@ -249,8 +249,8 @@ func TestSweep(t *testing.T) {
 		left = append(left, fmt.Sprint(k.Tgid))
 	}
 	slices.Sort(left)
-	if strings.Join(left, " ") != "1 500" || table.pruned != 1 {
-		t.Fatalf("left %v, pruned %d times", left, table.pruned)
+	if strings.Join(left, " ") != "1 500" || table.recounted != 1 {
+		t.Fatalf("left %v, recounted %d times", left, table.recounted)
 	}
 }
 
@@ -289,5 +289,14 @@ func TestExecCheck(t *testing.T) {
 				t.Fatalf("the fix %q does not name the account", c.Fix)
 			}
 		})
+	}
+}
+
+// Only charged entries count, each for its own account.
+func TestChargesCountOnlyChargedEntries(t *testing.T) {
+	got := charges([]execEntry{{UID: 1000, Flags: execCharged}, {UID: 1000, Flags: execCharged}, {UID: 1000},
+		{UID: 0, Flags: execCharged}, {UID: 7}})
+	if len(got) != 2 || got[1000] != 2 || got[0] != 1 {
+		t.Fatalf("charges %v, want 1000: 2 and 0: 1", got)
 	}
 }

@@ -269,3 +269,33 @@ func TestARestartKeepsTheExecEntriesTheKernelWrote(t *testing.T) {
 	}
 }
 
+// exec_uids is pinned, so a count left behind (a charged entry the sweep
+// removed, an exit that did not uncharge) would outlive a restart. The
+// start rebuilds it from the exec map: an account with no entry goes, and
+// a count far past the entries comes back down to them.
+func TestARestartRebuildsTheAccountCounts(t *testing.T) {
+	path, _ := testCgroup(t)
+	pins := pinRoot(t)
+	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
+	m, err := ebpf.LoadPinnedMap(filepath.Join(newPinFolders(pins, layoutVersion).maps(), execAccountsName), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	const ghost, leaked = uint32(4242), uint64(1_000_000)
+	for uid, n := range map[uint32]uint64{ghost: 999, 0: leaked} {
+		if err := m.Update(uid, n, ebpf.UpdateAny); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	startPinned(t, New(Options{Cgroup: path, Pins: pins}))
+	var n uint64
+	if err := m.Lookup(ghost, &n); !errors.Is(err, ebpf.ErrKeyNotExist) {
+		t.Fatalf("account %d holds no entry and still counts %d (%v)", ghost, n, err)
+	}
+	if err := m.Lookup(uint32(0), &n); err != nil || n >= leaked {
+		t.Fatalf("root's count is %d (%v) after the restart, want it rebuilt from its entries", n, err)
+	}
+	t.Logf("root's count after the restart: %d", n)
+}

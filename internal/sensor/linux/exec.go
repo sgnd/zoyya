@@ -59,9 +59,12 @@ type execTable interface {
 	Keys() ([]execKey, error)
 	// Delete removes the entry of k; one already gone is no error.
 	Delete(k execKey) error
-	// PruneAccounts removes the accounts that hold no entry from
-	// exec_uids, so it keeps room for the accounts in use.
-	PruneAccounts() error
+	// RecountAccounts sets the count of each account in exec_uids to the
+	// charged entries it holds in the exec map, and removes the accounts
+	// that hold none. It puts right counts a removal outside the exit
+	// program left behind, which the pinned map would otherwise keep
+	// across restarts, and keeps room for the accounts in use.
+	RecountAccounts() error
 }
 
 // The file systems where stat may give an executable another device or
@@ -134,8 +137,9 @@ func seed(p procs, t execTable, l *sensor.Lineage, btrfsTypes bool) (missed uint
 // the entry's PID, or the one that has it started at another time. The
 // exit program removes almost every entry; what is left are processes the
 // seed read and that ended before the programs ran, and exits whose read
-// of the process failed. A charged entry removed here keeps its count in
-// exec_uids, so its account may reach its share early: that fails closed.
+// of the process failed. Then it recounts exec_uids from the entries that
+// are left, so a charged entry removed here gives its count back. It runs
+// at each start and every hour.
 func sweep(p procs, t execTable) (removed int, err error) {
 	keys, err := t.Keys()
 	for _, k := range keys {
@@ -149,7 +153,7 @@ func sweep(p procs, t execTable) (removed int, err error) {
 		}
 		removed++
 	}
-	return removed, errors.Join(err, t.PruneAccounts())
+	return removed, errors.Join(err, t.RecountAccounts())
 }
 
 // execCheck is the doctor line of the exec records: how many processes
@@ -180,4 +184,15 @@ func execCheck(full, share uint64, uid uint32, err error) sensor.Check {
 		fix += fmt.Sprintf("find what account %d runs; once its processes end, it gets exec records again", uid)
 	}
 	return sensor.Check{Name: name, Message: msg + "; their connections show as unknown", Fix: fix}
+}
+
+// charges counts the charged entries of each account among entries.
+func charges(entries []execEntry) map[uint32]uint64 {
+	n := map[uint32]uint64{}
+	for _, e := range entries {
+		if e.Flags&execCharged != 0 {
+			n[e.UID]++
+		}
+	}
+	return n
 }
