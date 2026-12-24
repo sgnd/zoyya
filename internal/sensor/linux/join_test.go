@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,6 +398,65 @@ func TestSnapshotsStartAfterTheAsk(t *testing.T) {
 	got := s.after(5, tick)
 	if got.Start < 5 || runs != 1 {
 		t.Fatalf("snapshot %+v after %d runs", got, runs)
+	}
+}
+
+// A run that panics still answers its caller with an error, and the next
+// caller gets a fresh run.
+func TestSnapshotsPanicFreesTheSlot(t *testing.T) {
+	var clock uint64 = 10
+	tick := func() uint64 { clock++; return clock }
+	runs := 0
+	s := &snapshots{run: func() snapshot {
+		runs++
+		if runs == 1 {
+			panic("iterator")
+		}
+		return snapshot{}
+	}}
+	if got := s.after(5, tick); !errors.Is(got.Err, errSnapPanic) {
+		t.Fatalf("after a panic: %+v", got)
+	}
+	if got := s.after(5, tick); got.Err != nil || runs != 2 {
+		t.Fatalf("after the panic: %+v, %d runs", got, runs)
+	}
+}
+
+// A run that blocks gives its callers a timeout within the wait; while it
+// still blocks, a later caller does not wait again; once it ends, runs go on.
+func TestSnapshotsBlockedRunTimesOut(t *testing.T) {
+	var clock atomic.Uint64
+	tick := func() uint64 { return clock.Add(1) }
+	release := make(chan struct{})
+	var runs atomic.Int32
+	s := &snapshots{wait: 50 * time.Millisecond, run: func() snapshot {
+		if runs.Add(1) == 1 {
+			<-release
+		}
+		return snapshot{}
+	}}
+	begin := time.Now()
+	if got := s.after(0, tick); !errors.Is(got.Err, errSnapTimeout) {
+		t.Fatalf("blocked run: %+v", got)
+	}
+	if took := time.Since(begin); took > time.Second {
+		t.Fatalf("the wait took %v", took)
+	}
+	begin = time.Now()
+	if got := s.after(0, tick); !errors.Is(got.Err, errSnapTimeout) || time.Since(begin) > 20*time.Millisecond {
+		t.Fatalf("second caller: %+v after %v", got, time.Since(begin))
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := s.after(0, tick)
+		if got.Err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no run after the release: %+v", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
