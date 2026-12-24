@@ -3,16 +3,21 @@ name: overhead
 # What zoyyad costs a build, measured on ONE runner. compare.yml times the
 # build with zoyyad and with a packet capture on two different runners, so
 # its difference mixes runner noise with zoyyad's cost. Here the same build
-# and test run N times without zoyyad and N times with it, alternating
-# (without, with, without, with ...) so runner drift falls on both sides.
+# and test run N times without zoyyad and N times with it on one runner.
 # The Go module and build caches are warmed once, unmeasured; each timed
 # run starts with `go clean -cache` and keeps the module cache.
 #
-# zoyyad is stopped for each run without it and started for each run with
-# it, so a run with it includes the daemon's first seconds. Its CPU time and
-# memory peak come from its systemd cgroup. Only the numbers are uploaded,
-# after the secret scan of .github/evidence/scan.sh. It runs by hand only,
-# never on a pull request, and nothing depends on it.
+# Order: A (without) for half the runs, then zoyyad is started ONCE, waited
+# on until `zoyya status` answers, left to settle, and B (with) runs N times
+# with it running, as in real use; then it is stopped with systemctl (root,
+# in CI) and A runs the other half. Restarting zoyyad between runs to
+# alternate A B A B would put its startup into every B run; the sandwich
+# A B A spreads runner drift evenly around the B block without that.
+# Startup (service start to ready) is measured apart. CPU time is summed
+# from its cgroup over the B block; memory is its resident high-water mark
+# (VmHWM), with the page cache of its cgroup shown apart. Only the numbers
+# are uploaded, after the secret scan of .github/evidence/scan.sh. It runs
+# by hand only, never on a pull request, and nothing depends on it.
 
 on:
   workflow_dispatch:
@@ -20,7 +25,7 @@ on:
       runs:
         description: Timed runs per side (1 to 20)
         required: false
-        default: "5"
+        default: "10"
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ permissions:
 jobs:
   overhead:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     permissions:
       contents: read
       attestations: read
@@ -80,12 +85,10 @@ jobs:
           go build ./...
           go test ./...
 
-      - name: Timed runs, alternating without and with zoyyad
+      - name: Timed runs, A x half, B x N with zoyyad running, A x half
         run: |
           cg=/sys/fs/cgroup/system.slice/zoyyad.service
           : >times.txt
-          cpu_us=0
-          peak=0
           timed() {
             go clean -cache
             local s e
@@ -93,25 +96,34 @@ jobs:
             go build ./...
             go test ./... >/dev/null
             e=$(date +%s.%N)
-            awk -v s="$s" -v e="$e" 'BEGIN { printf "%.2f\n", e - s }'
+            echo "$1 $(awk -v s="$s" -v e="$e" 'BEGIN { printf "%.2f", e - s }')" >>times.txt
           }
-          for i in $(seq "$RUNS"); do
-            echo "without $(timed)" >>times.txt
-            sudo systemctl start zoyyad
-            systemctl is-active zoyyad
-            before=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
-            echo "with $(timed)" >>times.txt
-            after=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
-            cpu_us=$((cpu_us + after - before))
-            # A new cgroup per start: memory.peak is per start, keep the highest.
-            p=$(cat "$cg/memory.peak" 2>/dev/null || echo 0)
-            [ "$p" -gt "$peak" ] && peak=$p
-            sudo systemctl stop zoyyad
-            echo "pair $i done"
+          first=$(((RUNS + 1) / 2))
+          for _ in $(seq "$first"); do timed without; done
+
+          s=$(date +%s.%N)
+          sudo systemctl start zoyyad
+          ready=
+          for _ in $(seq 600); do
+            if zoyya status -o text >/dev/null 2>&1; then ready=1; break; fi
+            sleep 0.1
           done
+          [ -n "$ready" ] || { echo "zoyyad not ready after 60 s" >&2; exit 1; }
+          e=$(date +%s.%N)
+          startup=$(awk -v s="$s" -v e="$e" 'BEGIN { printf "%.2f", e - s }')
+          sleep 10
+          pid=$(systemctl show -p MainPID --value zoyyad)
+          before=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
+          for _ in $(seq "$RUNS"); do timed with; done
+          after=$(awk '$1 == "usage_usec" { print $2 }' "$cg/cpu.stat")
+          [ "$(systemctl show -p MainPID --value zoyyad)" = "$pid" ] || { echo "zoyyad restarted during the runs" >&2; exit 1; }
+          rss=$(sudo awk '$1 == "VmHWM:" { print $2 }' "/proc/$pid/status")
+          file=$(awk '$1 == "file" { print $2 }' "$cg/memory.stat" 2>/dev/null || true)
+          sudo systemctl stop zoyyad
+
+          for _ in $(seq $((RUNS - first))); do timed without; done
           cat times.txt
-          [ "$peak" -gt 0 ] || peak=
-          .github/evidence/overhead.sh summary times.txt "$((cpu_us * 1000))" "$peak" >overhead.json
+          .github/evidence/overhead.sh summary times.txt "$(((after - before) * 1000))" "$rss" "$file" "$startup" >overhead.json
           cat overhead.json
 
       - name: Secret scan of the numbers
@@ -127,7 +139,7 @@ jobs:
             echo
             cat table.md
             echo
-            echo "Runner: GitHub-hosted ubuntu-24.04, one runner for both sides. zoyya $VERSION. Each run: go clean -cache, then go build ./... and go test ./...; the module cache stays. Runs alternate without and with zoyyad. Spread is max minus min: a difference of the medians smaller than the spread is not a clear cost."
+            echo "Runner: GitHub-hosted ubuntu-24.04, one runner for both sides. zoyya $VERSION. Each run: go clean -cache, then go build ./... and go test ./...; the module cache stays. Order: half the runs without, zoyyad started once and settled, all runs with it, zoyyad stopped, the other half without. Noise is the larger IQR of the two sides; a difference of the medians inside it is reported as no measurable cost."
           } >>"$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
