@@ -31,6 +31,8 @@ func TestMatchUnknownFactFailsClosed(t *testing.T) {
 		{"host not known, glob", "host = \"*.example.*\"\nmatch = \"glob\"", func(c *Connection) { c.Host = "" }, live},
 		{"host not known, regex", "host = \"a\\\\.example\\\\.com\"\nmatch = \"regex\"", func(c *Connection) { c.Host = "" }, live},
 		{"host too long to be a name", `host = "example.com"`, func(c *Connection) { c.Host = strings.Repeat("a.", 200) + "example.com" }, live},
+		{"address not known, exact", `ip = "192.0.2.10"`, func(c *Connection) { c.IP = netip.Addr{} }, live},
+		{"address not known, range", `ip = "2001:db8::/32"`, func(c *Connection) { c.IP = netip.Addr{} }, live},
 		{"locality not known, public address", `net = "local"`, nil, live},
 		{"path not known", `program = "/usr/bin/wget"`, func(c *Connection) { c.Program.Path = "" }, live},
 		{"end time, no clock", `expires = "2026-12-14T10:05:00Z"`, nil, Query{Inactive: live.Inactive}},

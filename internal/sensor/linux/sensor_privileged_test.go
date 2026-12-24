@@ -113,6 +113,8 @@ func helper(mode string) error {
 		return flood()
 	case "thread":
 		return connectFromALaterThread()
+	case "locality":
+		return localityHelper()
 	case "mntns":
 		// Show the test binary at /usr/bin/true in a mount namespace of its
 		// own, and run it from there.

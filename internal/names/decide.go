@@ -29,17 +29,24 @@ type Outcome struct {
 }
 
 // Decide decides connection c, whose Host is ignored, with its names.
+// c.NoHost tells whether names are all the names of the address: when it
+// is false a name may be missing, so the host is not known.
 // The engine runs once for each name. A result that holds back (deny or
 // ask) counts as it is. A result that allows through a rule with a host
 // counts only when its name is confirmed; otherwise it is replaced by the
-// result with no name, by address only. The verdict is the strictest of
-// the results, deny, then ask, then allow; when none matched, the mode
-// decides. One exception keeps shared addresses usable: when the name the
-// process asked for is confirmed, its result alone decides.
+// result by address only. The verdict is the strictest of the results,
+// deny, then ask, then allow; when none matched, the mode decides. When a
+// name may be missing, the result by address counts too. One exception
+// keeps shared addresses usable: when the name the process asked for is
+// confirmed, its result alone decides.
+//
+// The result by address reads the host as absent when the names are all
+// of them ("no name"), and as not known when one may be missing ("name
+// unknown"): a rule by host that holds back then matches, and one that
+// allows does not.
 func Decide(m *rules.Matcher, q rules.Query, c rules.Connection, names []Candidate) Outcome {
-	// The result by address reads no rule with a host; a name the caller
-	// saw is matched in its own run below.
-	c.Host, c.NoHost = "", true
+	whole := c.NoHost
+	c.Host = ""
 	var (
 		byAddr   rules.Decision
 		haveAddr bool
@@ -75,6 +82,9 @@ func Decide(m *rules.Matcher, q rules.Query, c rules.Connection, names []Candida
 			best, bestSet = o, true
 			best.Lookups = lookups
 		}
+	}
+	if !whole && stricter(addrOnly(), best.Decision) {
+		best = Outcome{Decision: addrOnly(), Lookups: best.Lookups}
 	}
 	return best
 }

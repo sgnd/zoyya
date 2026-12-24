@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/sensor/linux"
@@ -24,6 +25,10 @@ func platformSensor() (sensor.Sensor, error) {
 	}
 	return linux.New(o), nil
 }
+
+// platformFacts reads the locality of an address from the host's routes,
+// and the file servers from its mount table.
+func platformFacts() daemon.Facts { return linux.NewFacts() }
 
 // platformCallers looks at the processes above each caller in /proc, and
 // runs the person check of Linux, polkit through busctl or a typed code on

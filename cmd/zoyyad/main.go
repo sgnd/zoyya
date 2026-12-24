@@ -132,7 +132,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
-	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups, Beat: heartbeat(sen, notify).Beat}
+	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups, Facts: platformFacts(), Beat: heartbeat(sen, notify).Beat}
 	observed := make(chan struct{})
 	go func() {
 		defer close(observed)

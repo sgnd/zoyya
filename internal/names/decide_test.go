@@ -23,9 +23,17 @@ func matcher(t *testing.T, src string) *rules.Matcher {
 	return m
 }
 
+// conn is a connection whose names are all of them (NoHost).
 func conn() rules.Connection {
 	return rules.Connection{Direction: rules.DirectionOut, Program: rules.Program{Path: "/usr/bin/curl"}, ParentsKnown: true,
-		IP: netip.MustParseAddr("192.0.2.10"), Port: 443, Protocol: rules.ProtocolTCP}
+		IP: netip.MustParseAddr("192.0.2.10"), Port: 443, Protocol: rules.ProtocolTCP, NoHost: true}
+}
+
+// partial is conn when a name of its address may be missing.
+func partial() rules.Connection {
+	c := conn()
+	c.NoHost = false
+	return c
 }
 
 func cand(host string, own, confirmed bool) Candidate {
@@ -136,6 +144,72 @@ func TestDecideUnconfirmedNeverLooser(t *testing.T) {
 			if got.Matched && got.Verdict == rules.ActionAllow && (strict(all.Decision) > 1 || !all.Matched) {
 				t.Fatalf("rules %q names %+v: with %s unconfirmed %+v, confirmed %+v", src, names, names[i].Host, got.Decision, all.Decision)
 			}
+		}
+	}
+}
+
+// When a name may be missing, the host is not known: a rule by host that
+// holds back still matches and decides as deny, marked unknown; one that
+// allows does not; a confirmed own name still decides alone.
+func TestDecideNameUnknown(t *testing.T) {
+	tests := []struct {
+		name    string
+		rules   string
+		names   []Candidate
+		matched bool
+		unknown bool
+		verdict rules.Action
+	}{
+		{"no name: a deny by host holds", denyHost, nil, true, true, rules.ActionDeny},
+		{"no name: an ask by host denies", askHost, nil, true, true, rules.ActionDeny},
+		{"no name: an allow by host does not match", allowHost, nil, false, false, 0},
+		{"another name: a deny by host holds", denyHost, []Candidate{cand("a.example", true, false)}, true, true, rules.ActionDeny},
+		{"an unconfirmed name: its allow gives way to the deny", allowHost + denyHost,
+			[]Candidate{cand("allowed.example", true, false)}, true, true, rules.ActionDeny},
+		{"a confirmed own name decides alone", allowHost + denyHost,
+			[]Candidate{cand("allowed.example", true, true)}, true, false, rules.ActionAllow},
+		{"an ip deny needs no name", denyAddr, nil, true, false, rules.ActionDeny},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := Decide(matcher(t, tt.rules), rules.Query{}, partial(), tt.names)
+			if o.Matched != tt.matched || o.Matched && (o.Verdict != tt.verdict || o.Unknown != tt.unknown) {
+				t.Fatalf("outcome %+v", o.Decision)
+			}
+		})
+	}
+	// With the same rules and names whole, "no name" leaves it to the mode.
+	if o := Decide(matcher(t, denyHost), rules.Query{}, conn(), nil); o.Matched {
+		t.Fatalf("no name with whole names matched %+v", o.Decision)
+	}
+}
+
+// For any rules and names, names that may be incomplete never give a
+// looser verdict than the same names known to be whole.
+func TestDecideNameUnknownNeverLooser(t *testing.T) {
+	ruleBodies := []string{allowHost, denyHost, askHost, denyAddr, allowAddr,
+		"[[rule]]\nhost = \"*.example\"\naction = \"allow\"\n", "[[rule]]\nport = 443\naction = \"ask\"\n"}
+	hostsPool := []string{"allowed.example", "bad.example", "asked.example", "x.example"}
+	rnd := rand.New(rand.NewSource(7))
+	for range 2000 {
+		var src string
+		for _, b := range ruleBodies {
+			if rnd.Intn(2) == 0 {
+				src += b
+			}
+		}
+		m := matcher(t, src)
+		var names []Candidate
+		for i, h := range hostsPool {
+			if rnd.Intn(2) == 0 {
+				names = append(names, cand(h, i == 0 && rnd.Intn(2) == 0, rnd.Intn(2) == 0))
+			}
+		}
+		whole := Decide(m, rules.Query{}, conn(), names)
+		part := Decide(m, rules.Query{}, partial(), names)
+		if strictness(part.Decision) < strictness(whole.Decision) ||
+			part.Matched && part.Verdict == rules.ActionAllow && !(whole.Matched && whole.Verdict == rules.ActionAllow) {
+			t.Fatalf("rules %q names %+v: incomplete %+v, whole %+v", src, names, part.Decision, whole.Decision)
 		}
 	}
 }

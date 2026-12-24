@@ -203,7 +203,7 @@ func TestMapsBounds(t *testing.T) {
 		t.Fatalf("names past TTL and an hour: %v", hosts(got))
 	}
 	m.Add(curl, "long.example", []Addr{{ip, 1 << 31}}, t0)
-	if got := m.Names(curl, ip, t0.Add(maxLife)); len(got) != 0 {
+	if got := m.Names(curl, ip, t0.Add(MaxLife)); len(got) != 0 {
 		t.Fatalf("a name kept past a day: %v", hosts(got))
 	}
 	small := &Maps{addrs: newLRU[netip.Addr, []named](2), own: newLRU[ownKey, named](2)}

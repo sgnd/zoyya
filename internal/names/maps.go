@@ -20,14 +20,14 @@ const (
 	// process asked for holds; past it, the pair used least recently goes.
 	MaxOwn = 65536
 	// extraLife is how long a name is kept past its answer's TTL, and
-	// maxLife the longest it is kept at all.
+	// MaxLife the longest it is kept at all.
 	extraLife = time.Hour
-	maxLife   = 24 * time.Hour
+	MaxLife   = 24 * time.Hour
 )
 
 // life is how long a name from an answer with ttl is kept.
 func life(ttl uint32) time.Duration {
-	return min(time.Duration(ttl)*time.Second+extraLife, maxLife)
+	return min(time.Duration(ttl)*time.Second+extraLife, MaxLife)
 }
 
 type named struct {

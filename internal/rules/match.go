@@ -665,7 +665,11 @@ func windowsSlashes(s string) string { return strings.ReplaceAll(s, "/", `\`) }
 func (r *compiled) destMatches(c *Connection, f *facts) fit {
 	switch r.kind {
 	case destIP, destRange:
-		if !f.ipOK || f.ip.Is4() != r.spec.lo.Is4() {
+		if !f.ipOK {
+			// The platform did not say where the connection goes.
+			return notKnown(r.ref.Rule.Action)
+		}
+		if f.ip.Is4() != r.spec.lo.Is4() {
 			return fitNo
 		}
 		if r.spec.isCIDR {

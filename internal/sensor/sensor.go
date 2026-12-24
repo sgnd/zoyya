@@ -60,6 +60,11 @@ type Event struct {
 	// first. Each is a claim until zoyyad confirms it with a lookup of its
 	// own, so before that a name may only tighten a verdict.
 	Names []Name
+	// NamesWhole tells that Names holds every name DNS answers gave for IP
+	// that the sensor keeps: no DNS record was lost or turned away for as
+	// long as a name is kept. When it is false (names off, a record lost),
+	// a name of IP may be missing, so the host is not known, not absent.
+	NamesWhole bool
 }
 
 // Name is one host name a DNS answer gave for an address.

@@ -482,3 +482,37 @@ func TestObserverConfirmsAClaimWithATTLOfZero(t *testing.T) {
 		t.Fatalf("%d lookups, want 1", n)
 	}
 }
+
+// A row shows the verdict the rules would give, with its rule, though the
+// sensor holds nothing: a deny by address, and a deny by host when a name
+// may be missing. With no rule, the mode allows.
+func TestObserverWritesTheDecisionThatWouldApply(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st, Rules: rulesFrom(t, "[[rule]]\nip = \"192.0.2.66\"\naction = \"deny\"\n"+
+		"[[rule]]\nhost = \"bad.example\"\naction = \"deny\"\n")}
+	ev := func(ip string, whole bool) sensor.Event {
+		return sensor.Event{Seen: time.Now(), UID: 1000, Comm: "curl", NamesWhole: whole,
+			Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
+			IP:      netip.MustParseAddr(ip), Port: 443, Protocol: 6}
+	}
+	o.Observe(ev("192.0.2.66", true))
+	o.Observe(ev("192.0.2.1", false))
+	o.Observe(ev("192.0.2.1", true))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	want := []connRow{
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.66", "tcp", "deny", "rule", "silent-allow", 443},
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "rule", "silent-allow", 443},
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "allow", "mode", "silent-allow", 443},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d rows: %+v", len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

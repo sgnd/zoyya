@@ -99,10 +99,10 @@
 //
 // The platform may leave a fact of a connection unknown: the account
 // (AccountUnknown), the direction (DirectionAny), the port (0, when the
-// protocol has ports or is not known), the host ("" unless Connection.NoHost
-// says the remote end has no name) and the locality. A rule limited by such a
-// fact (owner, direction, port, host, net = "local") reads it like an unknown
-// fact of a program, below.
+// protocol has ports or is not known), the address (the zero netip.Addr),
+// the host ("" unless Connection.NoHost says the remote end has no name) and
+// the locality. A rule limited by such a fact (owner, direction, port, ip,
+// host, net = "local") reads it like an unknown fact of a program, below.
 //
 // # Programs
 //
