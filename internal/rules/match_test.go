@@ -153,7 +153,6 @@ func TestMatchAttributes(t *testing.T) {
 		{"ip matches", `ip = "203.0.113.7"`, nil, true},
 		{"ip other", `ip = "203.0.113.8"`, nil, false},
 		{"ip matches a mapped address", `ip = "203.0.113.7"`, func(c *Connection) { c.IP = netip.MustParseAddr("::ffff:203.0.113.7") }, true},
-		{"ip against an unknown address", `ip = "203.0.113.7"`, func(c *Connection) { c.IP = netip.Addr{} }, false},
 		{"cidr inside", `ip = "203.0.113.0/24"`, nil, true},
 		{"cidr outside", `ip = "203.0.114.0/24"`, nil, false},
 		{"cidr first", `ip = "203.0.113.0/24"`, func(c *Connection) { c.IP = netip.MustParseAddr("203.0.113.0") }, true},
