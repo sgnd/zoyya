@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
@@ -707,7 +708,7 @@ func TestUIDsOfOneSubordinateRangeShareTheAccountLimit(t *testing.T) {
 	h := start(t, Config{Ancestors: noAgent, PeerOf: eachASubordinateUID, Limits: Limits{MaxConnsPerAccount: 2}},
 		func(s *Server) {
 			blocking(entered, release)(s)
-			s.accounts = &accounts{passwd: passwd, subuid: subuid}
+			s.accounts = account.NewTable(passwd, subuid)
 		})
 	first, second := h.inFlight(entered), h.inFlight(entered)
 	wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
