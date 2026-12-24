@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 var (
@@ -64,21 +67,47 @@ func TestHumanTextNamesNoRelease(t *testing.T) {
 	}
 }
 
-// The text a person reads at run time also names no release: every help
-// page and the schema's text output. The JSON release field is data.
-func TestHelpAndSchemaTextNameNoRelease(t *testing.T) {
+// humanTexts runs every command whose text a person reads and returns
+// what each one printed: help for every command, the schema, status in
+// each mode, and every NOT_BUILT answer this command line gives itself.
+// A text built at run time shows up here though no source string holds it.
+func humanTexts(t *testing.T) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	keep := func(name string, r ran) { got[name] = r.stdout + r.stderr }
 	pages := [][]string{{"--help"}, {"schema"}}
+	groups := map[string]bool{}
 	for _, l := range Leaves() {
 		pages = append(pages, append(append([]string{}, l.Path...), "--help"))
+		if p := strings.Join(l.Path[:len(l.Path)-1], " "); p != "" && !groups[p] {
+			groups[p] = true
+			pages = append(pages, append(append([]string{}, l.Path[:len(l.Path)-1]...), "--help"))
+		}
+		keep(l.Command()+" somename", runWith(t, okData(struct{}{}), true, caller.Person,
+			append(append([]string{}, l.Path...), "somename")...))
 	}
 	for _, args := range pages {
-		r := run(t, true, args...)
+		r := runWith(t, nil, true, caller.Person, args...)
 		if r.code != 0 {
-			t.Errorf("%q: %+v", args, r)
-			continue
+			t.Errorf("%q: exit %d, %s", args, r.code, r.stderr)
 		}
-		if m := releaseWords.FindString(r.stdout + r.stderr); m != "" {
-			t.Errorf("%q names a release (%q): say Coming soon", args, m)
+		keep(strings.Join(args, " "), r)
+	}
+	for _, m := range []rules.Mode{rules.ModeSilentAllow, rules.ModeSilentDeny, rules.ModeAsk, rules.ModeBlockAll} {
+		d := statusAnswer()
+		d.Mode, d.ModeSet = string(m), string(m)
+		keep("status, mode "+string(m), runWith(t, okData(d), true, caller.Person, "status"))
+	}
+	keep("connection list --denied", runWith(t, okData(struct{}{}), true, caller.Person, "connection", "list", "--denied"))
+	m, _ := machine(t, true)
+	keep("service read --debug dns", runService(t, m, nil, true, "service", "read", "--debug", "dns"))
+	return got
+}
+
+func TestRenderedHumanTextNamesNoRelease(t *testing.T) {
+	for name, text := range humanTexts(t) {
+		if m := releaseWords.FindString(text); m != "" {
+			t.Errorf("%s names a release (%q): say Coming soon\n%s", name, m, text)
 		}
 	}
 }

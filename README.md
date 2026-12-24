@@ -44,8 +44,8 @@ gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.githu
 ```
 
 ```
-sudo apt install ./zoyya_0.1.1_amd64.deb          # Debian, Ubuntu
-sudo dnf install ./zoyya-0.1.1-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo apt install ./zoyya_0.1.2_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.1.2-1.x86_64.rpm       # Fedora, RHEL and the like
 sudo zoyya service install
 ```
 

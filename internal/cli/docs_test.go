@@ -346,3 +346,29 @@ func startArgs(line string) (args []string, sudo bool) {
 	}
 	return f[1:], sudo
 }
+
+// Every release number in the README is the newest release of the
+// changelog: the status line and the install lines move together.
+func TestReadmeNamesTheNewestRelease(t *testing.T) {
+	cl, err := os.ReadFile("../../CHANGELOG.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := regexp.MustCompile(`(?m)^## v([0-9]+\.[0-9]+\.[0-9]+)$`).FindSubmatch(cl)
+	if newest == nil {
+		t.Fatal("CHANGELOG.md has no release section")
+	}
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+\b`).FindAllString(string(b), -1)
+	if len(found) == 0 {
+		t.Fatal("README.md names no release")
+	}
+	for _, v := range found {
+		if v != string(newest[1]) {
+			t.Errorf("README.md names %s; the newest release is %s", v, newest[1])
+		}
+	}
+}

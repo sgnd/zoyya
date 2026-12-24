@@ -1164,3 +1164,24 @@ func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
 		t.Fatalf("log prune: %+v", c)
 	}
 }
+
+// The NOT_BUILT answers the daemon builds at run time name no release:
+// a person reads their message and hint. Work not built says Coming soon.
+func TestNotBuiltAnswersNameNoRelease(t *testing.T) {
+	release := regexp.MustCompile(`v[0-9]+\.[0-9]|later release|comes in v`)
+	var answers []*out.Error
+	for _, mode := range []string{"silent-deny", "block-all", "ask"} {
+		h := start(t, newFx(t, fxOpts{}).config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
+		answers = append(answers, h.mustCall(setReq("mode", mode, false)).Error)
+	}
+	h := start(t, sampleLog(t, "").config(nil), nil)
+	answers = append(answers, h.mustCall(listReq(api.ConnectionListArgs{Group: "country"}, false)).Error)
+	for _, e := range answers {
+		if e == nil || e.Code != string(out.NotBuilt) {
+			t.Fatalf("want NOT_BUILT, got %+v", e)
+		}
+		if m := release.FindString(e.Message + " " + e.Hint); m != "" {
+			t.Errorf("%q / %q names a release (%q)", e.Message, e.Hint, m)
+		}
+	}
+}
