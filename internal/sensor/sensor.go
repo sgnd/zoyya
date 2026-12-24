@@ -61,9 +61,9 @@ type Event struct {
 	// own, so before that a name may only tighten a verdict.
 	Names []Name
 	// NamesWhole tells that Names holds every name DNS answers gave for IP
-	// that the sensor keeps: no DNS record was lost or turned away since
-	// the connect before. When it is false (names off, a record lost), a
-	// name of IP may be missing, so the host is not known, not absent.
+	// that the sensor keeps: no DNS record was lost or turned away for as
+	// long as a name is kept. When it is false (names off, a record lost),
+	// a name of IP may be missing, so the host is not known, not absent.
 	NamesWhole bool
 }
 

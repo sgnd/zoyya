@@ -46,8 +46,16 @@ func localityHelper() error {
 	if ip == "" {
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"missing": "no ip program"})
 	}
+	// A dummy link, or where the kernel has none, one end of a veth pair.
 	if out, err := exec.Command(ip, "link", "add", "z0", "type", "dummy").CombinedOutput(); err != nil {
-		return json.NewEncoder(os.Stdout).Encode(map[string]string{"missing": "dummy link: " + string(bytes.TrimSpace(out))})
+		vout, verr := exec.Command(ip, "link", "add", "z0", "type", "veth", "peer", "name", "z1").CombinedOutput()
+		if verr != nil {
+			return json.NewEncoder(os.Stdout).Encode(map[string]string{"missing": "dummy link: " +
+				string(bytes.TrimSpace(out)) + "; veth pair: " + string(bytes.TrimSpace(vout))})
+		}
+		if out, err := exec.Command(ip, "link", "set", "z1", "up").CombinedOutput(); err != nil {
+			return fmt.Errorf("ip link set z1 up: %w: %s", err, bytes.TrimSpace(out))
+		}
 	}
 	for _, args := range [][]string{
 		{"link", "set", "z0", "up"},

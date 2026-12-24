@@ -261,10 +261,10 @@ func TestProbeNames(t *testing.T) {
 	}
 }
 
-// The names count as whole only when nothing was let go since the last
-// call: a record lost on the ring, a count that cannot be read, a read cut
-// at dnsBatch, or a query turned away each make one span not whole, and
-// the next span starts whole again.
+// The names count as whole only when no read let a record go within
+// names.MaxLife: a record lost on the ring, a count that cannot be read, a
+// read cut at dnsBatch, or a query turned away each keep every later
+// connect "name unknown" for that long, the same address included.
 func TestDNSReaderWhole(t *testing.T) {
 	query := func(id uint16) []byte {
 		return rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, dnsMsg(t, id, false, ""))
@@ -274,30 +274,65 @@ func TestDNSReaderWhole(t *testing.T) {
 	ring := &fakeRing{}
 	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), lost: func() (uint64, error) { return lost, lostErr }}
 	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
-	step := func(name string, want bool) {
+	now := t0()
+	step := func(name string, after time.Duration, want bool) {
 		t.Helper()
-		if err := d.drain(t0()); err != nil {
+		now = now.Add(after)
+		if err := d.drain(now); err != nil {
 			t.Fatal(err)
 		}
-		if got := d.Whole(); got != want {
+		if got := d.Whole(now); got != want {
 			t.Fatalf("%s: Whole = %v, want %v", name, got, want)
 		}
 	}
-	step("nothing happened", true)
+	step("nothing happened", 0, true)
 	lost = 3
-	step("records lost", false)
-	step("no new loss", true)
+	step("records lost", time.Second, false)
+	step("a later connect", time.Minute, false)
+	step("just before the window ends", names.MaxLife-time.Minute-time.Nanosecond, false)
+	step("the window ended", time.Nanosecond, true)
 	lostErr = errors.New("map gone")
-	step("the count cannot be read", false)
+	step("the count cannot be read", time.Second, false)
 	lostErr = nil
-	step("the count reads again", true)
+	step("the count reads again, still in the window", time.Second, false)
+	step("past the window", names.MaxLife, true)
 	for i := range dnsBatch + 1 {
 		ring.recs = append(ring.recs, query(uint16(i)))
 	}
-	step("a read cut at its limit", false)
-	// The table of waiting queries is full now (MaxQueries is dnsBatch).
-	step("the rest read", false)
-	ring.recs = append(ring.recs, query(60000))
-	step("one more query turned away", false)
-	step("nothing new", true)
+	step("a read cut at its limit", time.Second, false)
+	step("the rest, past the window", names.MaxLife, true)
+	// A table of waiting queries filled past MaxQueries turns one away.
+	for i := range names.MaxQueries {
+		ring.recs = append(ring.recs, query(uint16(20000+i)))
+	}
+	step("a query turned away", time.Second, false)
+}
+
+// After a loss, a later connect to the address whose answer was lost gets
+// "name unknown", not "no name".
+func TestHandleRecordAfterALossNamesUnknown(t *testing.T) {
+	var lost uint64
+	ring := &fakeRing{}
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), lost: func() (uint64, error) { return lost, nil }}
+	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
+	var sink sliceSink
+	recs := &records{host: fakeProcs{}, lineage: sensor.NewLineage(16), sink: &sink,
+		procLost: func() (uint64, error) { return 0, nil }, dns: d}
+	connect := func(at time.Time) sensor.Event {
+		t.Helper()
+		if err := recs.handle(rawEvent(afInet, 6, []byte{192, 0, 2, 10}, 443), at); err != nil {
+			t.Fatal(err)
+		}
+		return sink[len(sink)-1]
+	}
+	if ev := connect(t0()); !ev.NamesWhole {
+		t.Fatal("whole before any loss")
+	}
+	lost = 1 // the answer for 192.0.2.10 found no room on the ring
+	if ev := connect(t0().Add(time.Second)); ev.NamesWhole || len(ev.Names) != 0 {
+		t.Fatalf("connect at the loss %+v", ev)
+	}
+	if ev := connect(t0().Add(time.Hour)); ev.NamesWhole {
+		t.Fatal("a later connect to the same address read no name")
+	}
 }
