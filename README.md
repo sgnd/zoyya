@@ -2,7 +2,7 @@
 
 A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
 
-> **v0.1.3, Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and prunes its log by the `retention` setting. It blocks nothing yet: blocking, macOS and Windows are Coming soon. The changes of each release are in the [changelog](CHANGELOG.md); open work is in the [issues](https://github.com/sgnd/zoyya/issues).
+> **v0.2.0, Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and prunes its log by the `retention` setting. It blocks nothing yet: blocking, macOS and Windows are Coming soon. The changes of each release are in the [changelog](CHANGELOG.md); open work is in the [issues](https://github.com/sgnd/zoyya/issues).
 
 ## What it does
 
@@ -44,8 +44,8 @@ gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.githu
 ```
 
 ```
-sudo apt install ./zoyya_0.1.3_amd64.deb          # Debian, Ubuntu
-sudo dnf install ./zoyya-0.1.3-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo apt install ./zoyya_0.2.0_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.2.0-1.x86_64.rpm       # Fedora, RHEL and the like
 sudo zoyya service install
 ```
 

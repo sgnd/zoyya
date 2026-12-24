@@ -2,13 +2,13 @@
 
 All notable changes to zoyya are listed here.
 
-## v0.1.3
+## v0.2.0
 
 **Settings that do nothing yet are refused, not stored**
 
-v0.1.3 is a patch release of the Linux program: `zoyya` now says plainly which parts are Coming soon, and no longer accepts a setting that nothing reads yet.
+v0.2.0 is a minor release of the Linux program: `zoyya` now says plainly which parts are Coming soon, and no longer accepts a setting that nothing reads yet.
 
-Semver level: PATCH
+Semver level: MINOR, because `config set` newly refuses settings, JSON gains a `not_in_force` field and `doctor` gains a line.
 
 ### ✨ New
 
@@ -18,7 +18,7 @@ Semver level: PATCH
 
 - **`config set` refuses settings that are not built:** `ask-scope`, `allow-platform`, `allow-installed`, `allow-dns`, `allow-localhost`, `allow-simulators`, `make-rules`, `unknown-network`, `dns.resolver`, `dns.fallback` and `dns.except` now answer `NOT_BUILT` with `KEY: Coming soon`. Nothing is written, also with `--dry-run`. Before, they were stored and did nothing. The keys in force are `profile`, `retention`, `agent-read` and `show-other-users`.
 - **Stored settings that are not in force are marked:** `config show`, `config get` and `status` mark such a mode or key "stored, not in force: Coming soon". JSON adds `"not_in_force"`. A key set by hand in the file is kept and marked.
-- **Root always keeps a place on the local socket:** also when the connection total is below 8. `zoyyad` now refuses to start with a total of 1, with `MaxConns must be 2 or more: one place is kept for root`.
+- **Root always keeps a place on the local socket:** other accounts can no longer take every place.
 - **"Coming soon" in place of release numbers:** help, `status` and every `NOT_BUILT` message say "Coming soon" for parts not built, and `zoyya schema` in text no longer prints a release column. The JSON `release` field of `zoyya schema` and the `NOT_BUILT` code and exit status stay the same.
 
 The release workflow and CI also gained evidence, comparison and overhead measurements; they do not change the program.
@@ -37,9 +37,9 @@ The release workflow and CI also gained evidence, comparison and overhead measur
 
 ```
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify zoyya_0.1.3_amd64.deb --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
-sudo apt install ./zoyya_0.1.3_amd64.deb          # Debian, Ubuntu
-sudo dnf install ./zoyya-0.1.3-1.x86_64.rpm       # Fedora, RHEL and the like
+gh attestation verify zoyya_0.2.0_amd64.deb --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+sudo apt install ./zoyya_0.2.0_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.2.0-1.x86_64.rpm       # Fedora, RHEL and the like
 sudo zoyya service install
 ```
 
