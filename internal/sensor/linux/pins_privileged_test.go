@@ -103,6 +103,25 @@ func pinnedExecEntry(t *testing.T, pins string, version int, pid int) (execKey, 
 	return execKey{}, execEntry{}, false
 }
 
+// execedEntry is the exec entry of pid once the exec program wrote it (a
+// time of exec, not 0), or what the entry is after 5 seconds.
+// exec.Cmd.Start returns when the child's close-on-exec pipe closes, which
+// the kernel does before the exec tracepoint: until the exec program runs,
+// the entry is the one the fork copied from the test process, which the
+// seed wrote (time 0). A test that reads or changes the maps before then
+// races the exec program.
+func execedEntry(t *testing.T, pins string, pid int) (execKey, execEntry, bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		k, v, ok := pinnedExecEntry(t, pins, layoutVersion, pid)
+		if ok && v.Time != 0 || time.Now().After(deadline) {
+			return k, v, ok
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // sleeper runs a copy of sleep on a tmpfs until the test ends, and returns
 // its PID. Not sleep itself: in the VM of the kernel matrix it is on an
 // overlayfs, where the seed writes no exec entry on purpose (stat and the
@@ -248,20 +267,7 @@ func TestARestartKeepsTheExecEntriesTheKernelWrote(t *testing.T) {
 	pins := pinRoot(t)
 	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
 	pid := sleeper(t)
-	// exec.Cmd.Start returns when the child's close-on-exec pipe closes,
-	// which the kernel does before the exec tracepoint: until the exec
-	// program runs, the entry is the one the fork copied from this
-	// process, which the seed wrote (time 0).
-	var (
-		k  execKey
-		v  execEntry
-		ok bool
-	)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if k, v, ok = pinnedExecEntry(t, pins, layoutVersion, pid); ok && v.Time != 0 || time.Now().After(deadline) {
-			break
-		}
-	}
+	k, v, ok := execedEntry(t, pins, pid)
 	if !ok || v.Time == 0 {
 		t.Fatalf("a process started while zoyyad was stopped: entry %+v, %v; want one the exec program wrote", v, ok)
 	}
@@ -294,7 +300,7 @@ func TestARestartRebuildsTheAccountCounts(t *testing.T) {
 	pins := pinRoot(t)
 	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
 	pid := sleeper(t) // its exec runs the pinned exec program, which charges root
-	if _, v, ok := pinnedExecEntry(t, pins, layoutVersion, pid); !ok || v.Flags&execCharged == 0 || v.UID != 0 {
+	if _, v, ok := execedEntry(t, pins, pid); !ok || v.Flags&execCharged == 0 || v.UID != 0 {
 		t.Fatalf("the process root started: entry %+v, %v; want one charged to root", v, ok)
 	}
 	m, err := ebpf.LoadPinnedMap(filepath.Join(newPinFolders(pins, layoutVersion).maps(), execAccountsName), nil)
