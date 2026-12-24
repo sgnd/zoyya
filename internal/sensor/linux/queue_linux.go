@@ -134,7 +134,13 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	defer func() {
 		q.stopTaking()
 		close(q.jobs)
-		workers.Wait()
+		// Bounded as the drain is: a stuck worker does not hold the stop.
+		done := make(chan struct{})
+		go func() { workers.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(drainMax):
+		}
 	}()
 
 	runCtx, fatal := context.WithCancelCause(ctx)
@@ -170,7 +176,9 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	_, rmErr := service.RemoveQueueTable(o.netns)
 	q.drain()
 	q.stopTaking()
-	for q.inflight.Load() > 0 {
+	// A worker that never finishes cannot hold the stop: after drainMax
+	// the queue closes, and the kernel drops what it still holds.
+	for end := time.Now().Add(drainMax); q.inflight.Load() > 0 && time.Now().Before(end); {
 		time.Sleep(time.Millisecond)
 	}
 	if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
