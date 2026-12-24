@@ -54,7 +54,6 @@ func TestMatchAttributes(t *testing.T) {
 		{"direction in", `direction = "in"`, func(c *Connection) { c.Direction = DirectionIn }, true},
 		{"direction in against out", `direction = "in"`, nil, false},
 		{"direction any matches in", ``, func(c *Connection) { c.Direction = DirectionIn }, true},
-		{"direction named against unknown", `direction = "out"`, func(c *Connection) { c.Direction = DirectionAny }, false},
 
 		// program by path and by id
 		{"program path", `program = "/usr/bin/curl"`, nil, true},
@@ -125,8 +124,7 @@ func TestMatchAttributes(t *testing.T) {
 		{"domain other", `host = "example.org"`, nil, false},
 		{"domain ignores case", `host = "EXAMPLE.com"`, func(c *Connection) { c.Host = "A.Example.COM" }, true},
 		{"domain ignores a trailing dot", `host = "example.com"`, func(c *Connection) { c.Host = "a.example.com." }, true},
-		{"domain against an unknown name", `host = "example.com"`, func(c *Connection) { c.Host = "" }, false},
-		{"domain against an over long name", `host = "example.com"`, func(c *Connection) { c.Host = strings.Repeat("a.", 200) + "example.com" }, false},
+		{"domain against no name", `host = "example.com"`, func(c *Connection) { c.Host, c.NoHost = "", true }, false},
 		{"strict subdomains match", `host = "*.example.com"`, nil, true},
 		{"strict subdomains skip the apex", `host = "*.example.com"`, func(c *Connection) { c.Host = "example.com" }, false},
 		{"strict subdomains match deep names", `host = "*.example.com"`, func(c *Connection) { c.Host = "x.y.example.com" }, true},
@@ -174,14 +172,6 @@ func TestMatchAttributes(t *testing.T) {
 		{"ipv6 rule against an ipv4 address", `ip = "::/0"`, nil, false},
 
 		// net classes
-		{"net local private", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("192.168.1.20") }, true},
-		{"net local 10", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("10.1.2.3") }, true},
-		{"net local link local", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("169.254.1.1") }, true},
-		{"net local ipv6 unique local", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("fd00::1") }, true},
-		{"net local ipv6 link local", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("fe80::1") }, true},
-		{"net local not public", `net = "local"`, nil, false},
-		{"net local not loopback", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("127.0.0.1") }, false},
-		{"net local not unknown", `net = "local"`, func(c *Connection) { c.IP = netip.Addr{} }, false},
 		{"net local where the platform says local", `net = "local"`, func(c *Connection) { c.Locality = LocalityLocal }, true},
 		{"net local not where the platform says remote", `net = "local"`, func(c *Connection) { c.IP = netip.MustParseAddr("10.20.0.5"); c.Locality = LocalityRemote }, false},
 		{"net broadcast", `net = "broadcast"`, func(c *Connection) { c.IP = netip.MustParseAddr("255.255.255.255") }, true},
@@ -202,7 +192,7 @@ func TestMatchAttributes(t *testing.T) {
 		{"port range low edge", `port = "443-500"`, nil, true},
 		{"port range high edge", `port = "400-443"`, nil, true},
 		{"port range outside", `port = "444-500"`, nil, false},
-		{"port against an unknown port", `port = 443`, func(c *Connection) { c.Port = 0 }, false},
+		{"port against a protocol with no ports", `port = 443`, func(c *Connection) { c.Port, c.Protocol = 0, ProtocolICMP }, false},
 		{"port any matches an unknown port", `port = "any"`, func(c *Connection) { c.Port = 0 }, true},
 		{"port 65535", `port = 65535`, func(c *Connection) { c.Port = 65535 }, true},
 
@@ -314,33 +304,44 @@ func TestMatchBroadcastComesFromThePlatform(t *testing.T) {
 
 // Which networks the machine is on only the platform knows: a private address
 // may be reached through a tunnel, and a network may use public addresses.
-// When the platform does not say, net = "local" fails closed: an allow does
-// not match, a deny or an ask still holds back the private and link-local
-// ranges.
+// When the platform does not say, net = "local" fails closed for any address:
+// an allow does not match, and a deny or an ask matches and decides as deny.
+// A network may use public addresses, so a global IPv6 address of a host on
+// the LAN is held back too.
 func TestMatchLocalNetworkComesFromThePlatform(t *testing.T) {
 	private, public := netip.MustParseAddr("10.20.0.5"), netip.MustParseAddr("203.0.113.7")
+	global6 := netip.MustParseAddr("2001:db8::7")
 	for _, tc := range []struct {
 		action   string
 		locality Locality
 		ip       netip.Addr
 		want     bool
+		verdict  Action
 	}{
-		{"allow", LocalityUnknown, private, false},
-		{"allow", LocalityLocal, private, true},
-		{"allow", LocalityLocal, public, true},
-		{"allow", LocalityRemote, private, false},
-		{"deny", LocalityUnknown, private, true},
-		{"deny", LocalityUnknown, public, false},
-		{"deny", LocalityLocal, public, true},
-		{"deny", LocalityRemote, private, false},
-		{"ask", LocalityUnknown, private, true},
-		{"ask", LocalityRemote, private, false},
+		{"allow", LocalityUnknown, private, false, ActionNone},
+		{"allow", LocalityUnknown, public, false, ActionNone},
+		{"allow", LocalityUnknown, global6, false, ActionNone},
+		{"allow", LocalityLocal, private, true, ActionAllow},
+		{"allow", LocalityLocal, public, true, ActionAllow},
+		{"allow", LocalityRemote, private, false, ActionNone},
+		{"deny", LocalityUnknown, private, true, ActionDeny},
+		{"deny", LocalityUnknown, public, true, ActionDeny},
+		{"deny", LocalityUnknown, global6, true, ActionDeny},
+		{"deny", LocalityUnknown, netip.Addr{}, true, ActionDeny},
+		{"deny", LocalityLocal, public, true, ActionDeny},
+		{"deny", LocalityRemote, private, false, ActionNone},
+		{"ask", LocalityUnknown, private, true, ActionDeny},
+		{"ask", LocalityUnknown, public, true, ActionDeny},
+		{"ask", LocalityUnknown, global6, true, ActionDeny},
+		{"ask", LocalityLocal, private, true, ActionAsk},
+		{"ask", LocalityRemote, private, false, ActionNone},
 	} {
 		m := matcherFor(t, ruleDoc("action = \""+tc.action+"\"\nnet = \"local\""))
 		c := baseConn()
 		c.IP, c.Locality = tc.ip, tc.locality
-		if d := m.Match(Query{}, c); d.Matched != tc.want {
-			t.Errorf("%s, locality %d, %v: Matched = %v, want %v", tc.action, tc.locality, tc.ip, d.Matched, tc.want)
+		d := m.Match(Query{}, c)
+		if d.Matched != tc.want || d.Verdict != tc.verdict || d.Unknown != (tc.want && tc.locality == LocalityUnknown) {
+			t.Errorf("%s, locality %d, %v: %+v, want matched %v verdict %v", tc.action, tc.locality, tc.ip, d, tc.want, tc.verdict)
 		}
 	}
 }
@@ -394,8 +395,8 @@ func TestMatchLongParentChainFailsClosed(t *testing.T) {
 // one rule kind and three connections: one whose known facts the rule matches,
 // one whose known facts it does not match, and one where the fact the rule
 // reads is not known. A known match matches every action and a known miss
-// none. An unknown fact matches deny and ask, and never allow; hide and notify
-// do not decide and are left as they are for a chain too long to read.
+// none. An unknown fact matches deny, ask and notify, and never allow or hide:
+// a mark that draws attention is kept, one that hides a connection is not.
 func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 	const curlHash = "sha256:abababababababababababababababababababababababababababababababab"
 	parents := func(known bool, ps ...Program) func(*Connection) {
@@ -593,9 +594,9 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 	}
 	all := map[string]bool{"allow": true, "deny": true, "ask": true, "hide": true, "notify": true}
 	none := map[string]bool{}
-	holdBack := map[string]bool{"deny": true, "ask": true}
+	failsClosed := map[string]bool{"deny": true, "ask": true, "notify": true}
 	for _, tc := range cases {
-		for _, s := range []state{{"known match", tc.match, all}, {"known miss", tc.other, none}, {"unknown", tc.unknown, holdBack}} {
+		for _, s := range []state{{"known match", tc.match, all}, {"known miss", tc.other, none}, {"unknown", tc.unknown, failsClosed}} {
 			for _, action := range []string{"allow", "deny", "ask", "hide", "notify"} {
 				t.Run(tc.name+"/"+s.name+"/"+action, func(t *testing.T) {
 					m := matcherFor(t, ruleDoc(tc.rule+"\naction = \""+action+"\""))
@@ -758,13 +759,63 @@ func worldRule(r *rand.Rand, origin Origin) Rule {
 			rule.Identity = "sha256:" + pickOf(r, worldHashes)
 		}
 	}
-	switch r.Intn(3) {
+	switch r.Intn(4) {
 	case 1:
 		rule.Host = "h.example"
 	case 2:
 		rule.Host = "a.h.example"
+	case 3:
+		rule.Net = NetLocal
+	}
+	if r.Intn(4) == 0 {
+		rule.Owner = pickOf(r, []Owner{OwnerMe, OwnerSystem})
+	}
+	if r.Intn(4) == 0 {
+		rule.Direction = pickOf(r, []Direction{DirectionOut, DirectionIn})
+	}
+	if r.Intn(4) == 0 {
+		rule.Port = pickOf(r, []Port{{443, 443}, {80, 80}})
+	}
+	switch r.Intn(6) {
+	case 0:
+		rule.Expires = Expiry{Kind: ExpiresAt, End: worldNow.Add(time.Hour)}
+	case 1:
+		rule.Expires = Expiry{Kind: pickOf(r, []ExpiryKind{ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart})}
 	}
 	return rule
+}
+
+// worldNow is the clock of the known world: every rule with an end time is
+// still live then.
+var worldNow = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+// worldFacts sets the facts of a connection that are not the program, all
+// known.
+func worldFacts(r *rand.Rand, c *Connection) {
+	c.Account = pickOf(r, []Account{AccountOther, AccountMe, AccountSystem})
+	c.Direction = pickOf(r, []Direction{DirectionOut, DirectionIn})
+	c.Port = pickOf(r, []uint16{443, 80})
+	c.Locality = pickOf(r, []Locality{LocalityLocal, LocalityRemote})
+	c.Host = pickOf(r, []string{"a.h.example", "b.example"})
+}
+
+// blankFacts forgets some facts of a connection that are not the program.
+func blankFacts(r *rand.Rand, c *Connection) {
+	if r.Intn(4) == 0 {
+		c.Account = pickOf(r, []Account{AccountUnknown, AccountSystem + 1})
+	}
+	if r.Intn(4) == 0 {
+		c.Direction = pickOf(r, []Direction{DirectionAny, DirectionIn + 1})
+	}
+	if r.Intn(4) == 0 {
+		c.Port = 0
+	}
+	if r.Intn(4) == 0 {
+		c.Locality = LocalityUnknown
+	}
+	if r.Intn(4) == 0 {
+		c.Host = ""
+	}
 }
 
 // worldProgram is a program whose every fact is known.
@@ -827,9 +878,12 @@ func laxer(u, p Decision) bool {
 	return false
 }
 
-// For random rules in both tiers and a random program, the verdict when some
-// facts of the program or of its parents are not known is never looser than
-// the verdict for the true program.
+// For random rules in both tiers and a random connection, the decision when
+// some facts are not known is never looser than the decision for the true
+// connection: not the verdict, not a hide that was not there, not a notify
+// that went missing. The facts that go missing: of the program or of its
+// parents, the account, the direction, the port, the host, the locality, the
+// clock and the callback for rules that end with an event.
 func TestMatchUnknownProgramNeverLooser(t *testing.T) {
 	r := rand.New(rand.NewSource(20261221))
 	for i := 0; i < 4000; i++ {
@@ -846,14 +900,24 @@ func TestMatchUnknownProgramNeverLooser(t *testing.T) {
 			t.Fatalf("NewMatcher (iteration %d): %v\n%+v", i, err, sets)
 		}
 		known := baseConn()
-		known.Host, known.Program, known.Parents = "a.h.example", worldProgram(r), nil
+		known.Program, known.Parents = worldProgram(r), nil
+		worldFacts(r, &known)
 		for j, n := 0, r.Intn(4); j < n; j++ {
 			known.Parents = append(known.Parents, worldProgram(r))
 		}
-		want := m.Match(Query{}, known)
+		live := Query{Now: worldNow, Inactive: func(RuleRef) bool { return false }}
+		want := m.Match(live, known)
 		for k := 0; k < 4; k++ {
 			unknown := known
 			unknown.Parents = slices.Clone(known.Parents)
+			blankFacts(r, &unknown)
+			q := live
+			if r.Intn(4) == 0 {
+				q.Now = time.Time{}
+			}
+			if r.Intn(4) == 0 {
+				q.Inactive = nil
+			}
 			blankProgram(r, &unknown.Program)
 			for j := range unknown.Parents {
 				if r.Intn(3) == 0 {
@@ -864,9 +928,10 @@ func TestMatchUnknownProgramNeverLooser(t *testing.T) {
 				unknown.ParentsKnown = false
 				unknown.Parents = unknown.Parents[:r.Intn(len(unknown.Parents)+1)]
 			}
-			if got := m.Match(Query{}, unknown); laxer(got, want) {
-				t.Fatalf("iteration %d: looser verdict when facts are not known\nunknown: %+v\n  gets %+v\nknown: %+v\n  gets %+v\nrules: %+v",
-					i, unknown, got, known, want, sets)
+			got := m.Match(q, unknown)
+			if laxer(got, want) || (got.Hide && !want.Hide) || (want.Notify && !got.Notify) {
+				t.Fatalf("iteration %d: looser decision when facts are not known\nunknown: %+v (clock %v, callback %v)\n  gets %+v\nknown: %+v\n  gets %+v\nrules: %+v",
+					i, unknown, !q.Now.IsZero(), q.Inactive != nil, got, known, want, sets)
 			}
 		}
 	}
@@ -922,15 +987,15 @@ func TestMatchEndTimeWithoutTheClock(t *testing.T) {
 
 // NewMatcher refuses a span, so no matcher holds one. The check is a second
 // lock and fails closed the same way.
-func TestEndedForASpanWithoutAStart(t *testing.T) {
+func TestLifeOfASpanWithoutAStart(t *testing.T) {
 	for _, tc := range []struct {
 		action Action
-		ended  bool
-	}{{ActionAllow, true}, {ActionDeny, false}, {ActionAsk, false}} {
+		life   fit
+	}{{ActionAllow, fitNo}, {ActionHide, fitNo}, {ActionDeny, fitBlind}, {ActionAsk, fitBlind}, {ActionNotify, fitBlind}} {
 		c := compiled{ref: RuleRef{Rule: Rule{Action: tc.action, Expires: Expiry{Kind: ExpiresAfter, Span: time.Minute}}}}
 		for _, now := range []time.Time{{}, time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)} {
-			if got := c.ended(&Query{Now: now}); got != tc.ended {
-				t.Errorf("%v: ended = %v, want %v", tc.action, got, tc.ended)
+			if got := c.life(&Query{Now: now}); got != tc.life {
+				t.Errorf("%v: life = %v, want %v", tc.action, got, tc.life)
 			}
 		}
 	}

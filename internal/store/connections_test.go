@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // t0 is the time of the first row of these tests.
@@ -626,5 +628,28 @@ func TestConnectionGroupsStopAtTheBytesOfAPage(t *testing.T) {
 	}
 	if !g.More || len(g.Groups) >= 2000 || size > MaxPageBytes+8<<10 {
 		t.Fatalf("%d groups, %d bytes of keys, more=%v", len(g.Groups), size, g.More)
+	}
+}
+
+// The signed column comes from the signature the rule engine reads: only a
+// valid signature is signed, an unknown one or one past the known states is
+// not.
+func TestProgramSignedFollowsTheSignature(t *testing.T) {
+	s := open(t, options(t))
+	sigs := []rules.Signature{rules.SignatureUnknown, rules.SignatureNone, rules.SignatureValid, rules.SignatureValid + 1}
+	for i, sig := range sigs {
+		c := row(i, "1000", fmt.Sprintf("/opt/p%d", i), "example.com", "192.0.2.1", 443)
+		c.Program.Signature = sig
+		observe(t, s, c)
+	}
+	db := raw(t, s.dir)
+	for i, sig := range sigs {
+		var signed bool
+		if err := db.QueryRow(`SELECT signed FROM programs WHERE path = ?`, fmt.Sprintf("/opt/p%d", i)).Scan(&signed); err != nil {
+			t.Fatal(err)
+		}
+		if want := sig == rules.SignatureValid; signed != want {
+			t.Errorf("signature %d: signed = %v, want %v", sig, signed, want)
+		}
 	}
 }

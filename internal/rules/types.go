@@ -64,12 +64,15 @@ var ownerNames = [...]string{"anyone", "me", "system"}
 func (o Owner) String() string { return enumName(ownerNames[:], uint8(o)) }
 
 // Account is who runs the program of a connection, as the platform layer
-// resolves it. The zero value is somebody else.
+// resolves it. The zero value is not known, and so is any value past
+// AccountSystem.
 type Account uint8
 
 // The accounts of a connection.
 const (
-	AccountOther Account = iota
+	AccountUnknown Account = iota
+	// AccountOther: somebody else than the person and the system.
+	AccountOther
 	AccountMe
 	AccountSystem
 )
@@ -215,7 +218,8 @@ type Port struct{ Lo, Hi uint16 }
 func (p Port) IsAny() bool { return p == Port{} }
 
 // Contains reports whether port is in the range. An unset Port contains every
-// port, 0 (a port that is not known) included.
+// port, 0 included. Match reads a 0 on a connection as a port that is not
+// known when the protocol has ports or is not known.
 func (p Port) Contains(port uint16) bool {
 	if p.IsAny() {
 		return true
@@ -309,6 +313,8 @@ const (
 	// SignatureNone: the program has no valid signature.
 	SignatureNone
 	// SignatureValid: the signature is valid, and Signer names who signed.
+	// A signature that names no signer (an ad-hoc signature) says nothing
+	// about who made the program: the platform reports it as SignatureNone.
 	SignatureValid
 )
 
@@ -317,7 +323,11 @@ const (
 // is a Signature other than SignatureNone and SignatureValid.
 type Program struct {
 	Path string
-	ID   string
+	// NoPath tells that the program is known to have no path, as a socket
+	// the kernel itself opens. When it is false, an empty Path is not known.
+	// It is read only when Path is empty.
+	NoPath bool
+	ID     string
 	// NoID tells that the program is known to have no identifier. When it
 	// is false, an empty ID is not known. It is read only when ID is empty.
 	NoID      bool
@@ -329,6 +339,7 @@ type Program struct {
 
 // Connection is one connection, as the platform layer describes it.
 type Connection struct {
+	// Direction is out or in; any other value is not known.
 	Direction Direction
 	// Program makes the connection; Parents are the programs that started it,
 	// the nearest first. Only the first 64 count.
@@ -340,8 +351,12 @@ type Connection struct {
 	Account      Account
 	// Host is the name seen for the remote end, "" when it is not known.
 	Host string
+	// NoHost tells that the remote end is known to have no name. When it is
+	// false, an empty Host is not known. It is read only when Host is empty.
+	NoHost bool
 	// IP is the remote address. Port is the port of the server side: the remote
-	// port of an outgoing connection, the local port of an incoming one.
+	// port of an outgoing connection, the local port of an incoming one. A 0
+	// is not known, unless the protocol is known to have no ports.
 	IP       netip.Addr
 	Port     uint16
 	Protocol uint8
@@ -353,8 +368,8 @@ type Connection struct {
 	Broadcast bool
 	// Locality tells whether the remote end is on a network the machine is
 	// attached to; a net = "local" rule reads it. When it is unknown, a local
-	// rule that allows does not match, and one that denies or asks matches the
-	// private and link-local ranges: unknown state fails closed.
+	// rule that allows does not match, and one that denies or asks matches
+	// any address and decides as deny: unknown state fails closed.
 	Locality Locality
 }
 
@@ -364,13 +379,14 @@ type Query struct {
 	Profile string
 	// Now is the time of the decision. A rule with an end time that has passed
 	// does not apply. Without Now the end of a rule cannot be shown, so an
-	// allow rule with an end time does not apply and a deny or ask rule with
-	// one still does: a caller that forgets the clock never loosens anything.
+	// allow or hide rule with an end time does not apply, a deny or ask rule
+	// with one decides as deny, and a notify rule still marks: a caller that
+	// forgets the clock never loosens anything.
 	Now time.Time
 	// Inactive is asked for every rule that would apply; a rule it reports is
 	// skipped. The daemon uses it for the rules that end with an event (quit,
-	// logout, restart), which only it can know. Without it an allow rule of
-	// that kind does not apply and a deny or ask rule of that kind still does.
+	// logout, restart), which only it can know. Without it a rule of that
+	// kind is read like one with an end time and no clock.
 	Inactive func(RuleRef) bool
 }
 
@@ -392,8 +408,10 @@ type Decision struct {
 	Origin Origin
 	Number int
 	Rule   Rule
-	// Unknown tells that the rule that decided matched only because a fact of
-	// the program or of its parents was not known. The verdict is then deny,
+	// Unknown tells that the rule that decided matched only because a fact it
+	// reads was not known: of the program or its parents, the account, the
+	// direction, the port, the host, the locality, or whether the rule is
+	// still live. The verdict is then deny,
 	// whatever the action of the rule, and the rule may name a program other
 	// than the one that connected.
 	Unknown bool

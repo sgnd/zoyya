@@ -276,9 +276,6 @@ type facts struct {
 	cut bool
 
 	broadcast, multicast, bonjour bool
-	// private tells that the address is in a private or link-local range,
-	// which a local rule falls back on when the platform does not say.
-	private bool
 }
 
 var (
@@ -299,7 +296,6 @@ func newFacts(c *Connection) facts {
 		f.broadcast = f.broadcast || ip == limitedV4
 		f.multicast = ip.IsMulticast()
 		f.bonjour = ip == bonjourV4 || ip == bonjourV6
-		f.private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
 	f.parents, f.cut = c.Parents, !c.ParentsKnown
 	if len(f.parents) > maxParents {
@@ -324,10 +320,14 @@ func (m *Matcher) Match(q Query, c Connection) Decision {
 	for i := range m.rules {
 		r := &m.rules[i]
 		rule := &r.ref.Rule
-		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) || r.ended(&q) {
+		if rule.Off || (rule.Profile != "" && rule.Profile != q.Profile) {
 			continue
 		}
-		how := r.matches(&c, &f)
+		life := r.life(&q)
+		if life == fitNo {
+			continue
+		}
+		how := both(life, r.matches(&c, &f))
 		if how == fitNo {
 			continue
 		}
@@ -385,26 +385,28 @@ func (c candidate) verdict() Action {
 	return c.rule.ref.Rule.Action
 }
 
-// ended reports whether the rule's life is over, or cannot be shown to be
-// still going. When the life cannot be shown (no clock, a span with no start,
-// an event nobody can confirm) the rule fails closed: an allow is skipped, and
-// a deny or an ask still holds the connection back. A rule with an end time
-// that is known to have passed has ended whatever it does.
-func (r *compiled) ended(q *Query) bool {
+// life is whether the rule is still live: fitYes when it is, fitNo when it
+// has ended. When the life cannot be shown (no clock, a span with no start,
+// an event nobody can confirm) it is not known, and the rule fails closed as
+// notKnown says. A rule with an end time that is known to have passed has
+// ended whatever it does.
+func (r *compiled) life(q *Query) fit {
 	rule := &r.ref.Rule
 	switch e := rule.Expires; e.Kind {
 	case ExpiresAt:
 		if q.Now.IsZero() {
-			return !holdsBack(rule.Action)
+			return notKnown(rule.Action)
 		}
-		return !q.Now.Before(e.End)
+		return fitOf(q.Now.Before(e.End))
 	case ExpiresOnQuit, ExpiresOnLogout, ExpiresOnRestart:
-		return q.Inactive == nil && rule.Action == ActionAllow
+		if q.Inactive == nil {
+			return notKnown(rule.Action)
+		}
 	case ExpiresAfter:
 		// A span has no start. NewMatcher refuses it; this is a second lock.
-		return !holdsBack(rule.Action)
+		return notKnown(rule.Action)
 	}
-	return false
+	return fitYes
 }
 
 // fit is how a rule matches a connection.
@@ -433,46 +435,79 @@ func both(a, b fit) fit { return min(a, b) }
 func either(a, b fit) fit { return max(a, b) }
 
 // notKnown is the fit of a rule with action a when a fact it reads is not
-// known. A rule that holds back (deny, ask) matches whatever the fact is: a
-// program must not escape a deny because the platform could not name it, or
-// by starting itself through a long chain of shells. A rule that lets a
-// connection pass, or only marks it, does not match what it cannot see.
+// known. A rule that holds back (deny, ask) or draws attention (notify)
+// matches whatever the fact is: a program must not escape a deny because the
+// platform could not name it, or by starting itself through a long chain of
+// shells. A rule that lets a connection pass, or hides it, does not match
+// what it cannot see.
 func notKnown(a Action) fit {
-	if holdsBack(a) {
+	switch a {
+	case ActionDeny, ActionAsk, ActionNotify:
 		return fitBlind
 	}
 	return fitNo
 }
 
-// holdsBack reports whether the action stops or asks about a connection.
-func holdsBack(a Action) bool { return a == ActionDeny || a == ActionAsk }
-
 func (r *compiled) matches(c *Connection, f *facts) fit {
 	rule := &r.ref.Rule
-	if rule.Direction != DirectionAny && rule.Direction != c.Direction {
-		return fitNo
-	}
-	switch rule.Owner {
-	case OwnerMe:
-		if c.Account != AccountMe {
-			return fitNo
-		}
-	case OwnerSystem:
-		if c.Account != AccountSystem {
-			return fitNo
+	a := rule.Action
+	how := fitYes
+	if rule.Direction != DirectionAny {
+		switch c.Direction {
+		case DirectionOut, DirectionIn:
+			how = fitOf(c.Direction == rule.Direction)
+		default:
+			how = notKnown(a)
 		}
 	}
-	if !rule.Protocol.matches(c.Protocol) {
+	if rule.Owner != OwnerAnyone {
+		want := AccountMe
+		if rule.Owner == OwnerSystem {
+			want = AccountSystem
+		}
+		switch c.Account {
+		case AccountOther, AccountMe, AccountSystem:
+			how = both(how, fitOf(c.Account == want))
+		default:
+			how = both(how, notKnown(a))
+		}
+	}
+	if how == fitNo || !rule.Protocol.matches(c.Protocol) {
 		return fitNo
 	}
-	if !rule.Port.IsAny() && !rule.Port.Contains(c.Port) {
+	if !rule.Port.IsAny() {
+		if c.Port == 0 && hasPorts(c.Protocol) {
+			how = both(how, notKnown(a))
+		} else {
+			how = both(how, fitOf(rule.Port.Contains(c.Port)))
+		}
+	}
+	if how == fitNo {
 		return fitNo
 	}
-	if how := r.programMatches(c, f); how != fitNo && r.destMatches(c, f) {
-		return how
+	how = both(how, r.programMatches(c, f))
+	if how == fitNo {
+		return fitNo
 	}
-	return fitNo
+	return both(how, r.destMatches(c, f))
 }
+
+// hasPorts reports whether a connection of protocol p has ports, or may
+// have them because p is not known.
+func hasPorts(p uint8) bool {
+	switch p {
+	case 0, ProtocolTCP, ProtocolUDP, protocolDCCP, protocolSCTP, protocolUDPLite:
+		return true
+	}
+	return false
+}
+
+// IP protocols with ports that the engine has no name for.
+const (
+	protocolDCCP    uint8 = 33
+	protocolSCTP    uint8 = 132
+	protocolUDPLite uint8 = 136
+)
 
 func (r *compiled) programMatches(c *Connection, f *facts) fit {
 	rule := &r.ref.Rule
@@ -571,10 +606,14 @@ func hasGroup(p *Program, group string, a Action) fit {
 // kind of slash. When the program lacks the field the rule names (the path
 // for a path, the identifier for an identifier), a rule with action a that
 // holds back matches as if the program were the one it names. A program known
-// to have no identifier matches no rule by identifier.
+// to have no path matches no rule by path, and one known to have no
+// identifier no rule by identifier.
 func sameProgram(rule string, p *Program, a Action) fit {
 	if strings.ContainsAny(rule, `/\`) {
 		if p.Path == "" {
+			if p.NoPath {
+				return fitNo
+			}
 			return notKnown(a)
 		}
 		if isWindowsPath(rule) {
@@ -597,45 +636,55 @@ func isWindowsPath(s string) bool {
 
 func windowsSlashes(s string) string { return strings.ReplaceAll(s, "/", `\`) }
 
-func (r *compiled) destMatches(c *Connection, f *facts) bool {
+func (r *compiled) destMatches(c *Connection, f *facts) fit {
 	switch r.kind {
 	case destIP, destRange:
 		if !f.ipOK || f.ip.Is4() != r.spec.lo.Is4() {
-			return false
+			return fitNo
 		}
 		if r.spec.isCIDR {
-			return r.spec.prefix.Contains(f.ip)
+			return fitOf(r.spec.prefix.Contains(f.ip))
 		}
-		return f.ip.Compare(r.spec.lo) >= 0 && f.ip.Compare(r.spec.hi) <= 0
-	case destExact:
-		return f.hostOK && f.host == r.name
-	case destDomain:
+		return fitOf(f.ip.Compare(r.spec.lo) >= 0 && f.ip.Compare(r.spec.hi) <= 0)
+	case destExact, destDomain, destGlob, destRegex:
 		if !f.hostOK {
-			return false
+			if c.Host == "" && c.NoHost {
+				return fitNo
+			}
+			// No name seen, or one too long to be a name.
+			return notKnown(r.ref.Rule.Action)
 		}
-		return (!r.strict && f.host == r.name) || strings.HasSuffix(f.host, r.suffix)
-	case destGlob:
-		return f.hostOK && globMatch(r.glob, f.host)
-	case destRegex:
-		return f.hostOK && r.re.MatchString(f.host)
+		return fitOf(r.hostMatches(f.host))
 	case destDNS:
-		return c.DNS
+		return fitOf(c.DNS)
 	case destBroadcast:
-		return f.broadcast
+		return fitOf(f.broadcast)
 	case destMulticast:
-		return f.multicast
+		return fitOf(f.multicast)
 	case destBonjour:
-		return f.bonjour
+		return fitOf(f.bonjour)
 	case destLocal:
 		switch c.Locality {
 		case LocalityLocal:
-			return true
+			return fitYes
 		case LocalityRemote:
-			return false
+			return fitNo
 		}
-		// The platform did not say: a rule that holds back falls back on the
-		// private and link-local ranges, a rule that lets pass does not match.
-		return f.private && holdsBack(r.ref.Rule.Action)
+		// The platform did not say, whatever the address.
+		return notKnown(r.ref.Rule.Action)
 	}
-	return true
+	return fitYes
+}
+
+// hostMatches reads a known host against the host of the rule.
+func (r *compiled) hostMatches(host string) bool {
+	switch r.kind {
+	case destExact:
+		return host == r.name
+	case destDomain:
+		return (!r.strict && host == r.name) || strings.HasSuffix(host, r.suffix)
+	case destGlob:
+		return globMatch(r.glob, host)
+	}
+	return r.re.MatchString(host)
 }
