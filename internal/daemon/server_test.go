@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -530,7 +531,7 @@ func TestConnectionsOverTheTotalLimitAreRefused(t *testing.T) {
 		return p, err
 	}
 	entered, release := make(chan struct{}, 1), make(chan struct{})
-	h := start(t, Config{Ancestors: noAgent, PeerOf: eachItsOwnAccount, Limits: Limits{MaxConns: 1}},
+	h := start(t, Config{Ancestors: noAgent, PeerOf: eachItsOwnAccount, Limits: Limits{MaxConns: 2}}, // 1 place for root
 		blocking(entered, release))
 	first := h.inFlight(entered)
 	wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
@@ -740,5 +741,45 @@ func TestRootIsAdmittedWhenOtherAccountsFillTheRest(t *testing.T) {
 	close(release)
 	for _, got := range held {
 		wantCode(t, <-got, "")
+	}
+}
+
+// Root keeps a place at every allowed MaxConns, also below 8.
+func TestRootKeepsAPlaceAtSmallLimits(t *testing.T) {
+	for _, n := range []int{2, 7, 8} {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			var next atomic.Uint32
+			var asRoot atomic.Bool
+			peers := func(c net.Conn) (transport.Peer, error) {
+				p, err := transport.PeerOf(c)
+				p.UID = me() + 1000 + next.Add(1)
+				if asRoot.Load() {
+					p.UID = 0
+				}
+				return p, err
+			}
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			h := start(t, Config{Ancestors: noAgent, PeerOf: peers, Limits: Limits{MaxConns: n, MaxConnsPerAccount: 1}},
+				blocking(entered, release))
+			var held []<-chan api.Response
+			for range n - 1 {
+				held = append(held, h.inFlight(entered))
+			}
+			wantCode(t, h.mustCall(request("status", false)), out.ServiceDenied)
+			asRoot.Store(true)
+			wantCode(t, h.mustCall(request("status", false)), "")
+			close(release)
+			for _, got := range held {
+				wantCode(t, <-got, "")
+			}
+		})
+	}
+}
+
+// A MaxConns of 1 would leave root no place of its own, so New refuses it.
+func TestNewRefusesMaxConnsOne(t *testing.T) {
+	_, err := New(Config{Ancestors: noAgent, Limits: Limits{MaxConns: 1}})
+	if err == nil || !strings.Contains(err.Error(), "MaxConns must be 2 or more") {
+		t.Fatalf("New with MaxConns 1: %v, want the MaxConns error", err)
 	}
 }
