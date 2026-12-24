@@ -84,17 +84,17 @@ type Sensor struct {
 // liveMaps are the maps of the object that Checks, Socket, KernelSockets
 // and LastLoss read.
 type liveMaps struct {
-	connLost, procLost *ebpf.Map
-	connLostTime       *ebpf.Map
-	sendSkipped        *ebpf.Map
-	execMisses         *ebpf.Map
-	execShareUID       *ebpf.Map
-	sockMap, execMap   *ebpf.Map
-	unmarkedFull       *ebpf.Map
-	dnsLost            *ebpf.Map
-	fail               *ebpf.Map  // Beat writes it
-	kernelUDP          *link.Iter // nil where the iterator is not loaded
-	seedMissed         uint64     // processes the seed could not write to the exec map
+	connLost, procLost  *ebpf.Map
+	connLostTime        *ebpf.Map
+	sendSkipped         *ebpf.Map
+	execMisses          *ebpf.Map
+	execShareUID        *ebpf.Map
+	sockMap, execMap    *ebpf.Map
+	unmarkedFull        *ebpf.Map
+	dnsLost, dnsDropped *ebpf.Map
+	fail                *ebpf.Map  // Beat writes it
+	kernelUDP           *link.Iter // nil where the iterator is not loaded
+	seedMissed          uint64     // processes the seed could not write to the exec map
 }
 
 // execCheck reads the counts of processes without an exec record.
@@ -139,7 +139,15 @@ func (s *Sensor) Checks() []sensor.Check {
 	}
 	if s.names != nil {
 		gave, ign := s.names.Counts()
-		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign))
+		var dropped kernelDrops
+		if m := s.live; m != nil {
+			dropped.notResolver, _ = perCPUSum(m.dnsDropped, dnsDropNotResolver)
+			dropped.tooMany, _ = perCPUSum(m.dnsDropped, dnsDropTooMany)
+		}
+		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign, dropped))
+		if s.namesOff == nil {
+			checks = append(checks, completeCheck(s.names.GapAt(), s.names.LostAddrs(), time.Now()))
+		}
 	}
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
@@ -173,6 +181,8 @@ type objectMaps struct {
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
+	dnsResolvers, dnsFilter  *ebpf.Map
+	dnsRates, dnsDropped     *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -186,6 +196,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
+		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsRatesMap: &m.dnsRates, dnsDroppedMap: &m.dnsDropped,
 		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
@@ -377,14 +388,17 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	dns := s.openNames(dnsRd, namesErr)
 	if dns != nil {
 		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
+		dns.turnedAway = func() (uint64, error) { return perCPUSum(m.dnsDropped, dnsDropTooMany) }
+		dns.setKernel = kernelResolvers(m.dnsResolvers, m.dnsFilter)
+		dns.setResolvers(dns.tracker.Resolvers())
 		// The pinned count may hold losses of an earlier run: start from it.
 		dns.mark(false, time.Now())
-		dns.gapAt = time.Time{}
+		dns.tracker.NoteGap(time.Time{})
 	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
-		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
+		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -442,6 +456,7 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 func dnsMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
+		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsRatesMap: m.dnsRates, dnsDroppedMap: m.dnsDropped,
 		standing4Name: m.standing4, standing6Name: m.standing6,
 	}
 }

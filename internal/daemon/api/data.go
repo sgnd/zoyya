@@ -37,6 +37,9 @@ type StatusData struct {
 	Files []config.FileState `json:"files,omitempty"`
 	// Log is the record of changes; nil when no log is wired.
 	Log *LogData `json:"log,omitempty"`
+	// Names says whether host names may be missing after a DNS loss; nil
+	// when the sensor gives no host names.
+	Names *NamesData `json:"names,omitempty"`
 	// Person is the person check of this machine.
 	Person *PersonData `json:"person,omitempty"`
 }
@@ -341,4 +344,12 @@ type AuditCheckData struct {
 	Rows int64     `json:"rows"`
 	From AuditHead `json:"from"`
 	Head AuditHead `json:"head"`
+}
+
+// NamesData is whether host names are complete: Complete is false while a
+// DNS loss may have taken a name, and Message says for which addresses
+// and until when.
+type NamesData struct {
+	Complete bool   `json:"complete"`
+	Message  string `json:"message"`
 }

@@ -208,15 +208,15 @@ func TestReadResolvers(t *testing.T) {
 }
 
 func TestNamesCheck(t *testing.T) {
-	c := namesCheck(nil, []netip.Addr{netip.MustParseAddr("127.0.0.53")}, 3, names.Ignored{NotResolver: 2})
+	c := namesCheck(nil, []netip.Addr{netip.MustParseAddr("127.0.0.53")}, 3, names.Ignored{NotResolver: 2}, kernelDrops{tooMany: 7})
 	if c.Status != sensor.OK || !strings.Contains(c.Message, "127.0.0.53") || !strings.Contains(c.Message, "3 answer(s) gave names") ||
-		!strings.Contains(c.Message, "2 not from a resolver") {
+		!strings.Contains(c.Message, "2 not from a resolver") || !strings.Contains(c.Message, "7 queries past the share") {
 		t.Fatalf("%+v", c)
 	}
-	if c := namesCheck(errors.New("zoyyad runs in a network namespace of its own, not the host's"), nil, 0, names.Ignored{}); c.Status != sensor.Fail || c.Fix == "" {
+	if c := namesCheck(errors.New("zoyyad runs in a network namespace of its own, not the host's"), nil, 0, names.Ignored{}, kernelDrops{}); c.Status != sensor.Fail || c.Fix == "" {
 		t.Fatalf("%+v", c)
 	}
-	if c := namesCheck(nil, nil, 0, names.Ignored{}); c.Status != sensor.Fail || !strings.Contains(c.Message, "names a resolver") {
+	if c := namesCheck(nil, nil, 0, names.Ignored{}, kernelDrops{}); c.Status != sensor.Fail || !strings.Contains(c.Message, "names a resolver") {
 		t.Fatalf("%+v", c)
 	}
 	if c := dnsLostCheck(4, nil); c.Status != sensor.Fail || !strings.Contains(c.Message, "4 DNS") {
@@ -262,9 +262,10 @@ func TestProbeNames(t *testing.T) {
 }
 
 // The names count as whole only when no read let a record go within
-// names.MaxLife: a record lost on the ring, a count that cannot be read, a
-// read cut at dnsBatch, or a query turned away each keep every later
-// connect "name unknown" for that long, the same address included.
+// names.MaxLife: a record lost on the ring, a count that cannot be read, or
+// a read cut at dnsBatch each keep every later connect "name unknown" for
+// that long, the same address included. A query turned away does not: its
+// answer names the address it may lack (TestDNSReaderTurnedAwayIsPerAddress).
 func TestDNSReaderWhole(t *testing.T) {
 	query := func(id uint16) []byte {
 		return rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, dnsMsg(t, id, false, ""))
@@ -281,7 +282,7 @@ func TestDNSReaderWhole(t *testing.T) {
 		if err := d.drain(now); err != nil {
 			t.Fatal(err)
 		}
-		if got := d.Whole(now); got != want {
+		if got := d.Whole(netip.MustParseAddr("198.51.100.1"), now); got != want {
 			t.Fatalf("%s: Whole = %v, want %v", name, got, want)
 		}
 	}
@@ -301,11 +302,122 @@ func TestDNSReaderWhole(t *testing.T) {
 	}
 	step("a read cut at its limit", time.Second, false)
 	step("the rest, past the window", names.MaxLife, true)
-	// A table of waiting queries filled past MaxQueries turns one away.
-	for i := range names.MaxQueries {
-		ring.recs = append(ring.recs, query(uint16(20000+i)))
+}
+
+// A query the kernel turned away makes only the addresses of answers that
+// matched no query "name unknown"; a fresh whole answer for the name
+// clears that address, and no other.
+func TestDNSReaderTurnedAwayIsPerAddress(t *testing.T) {
+	res := []byte{127, 0, 0, 53}
+	var turned uint64
+	ring := &fakeRing{}
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), turnedAway: func() (uint64, error) { return turned, nil }}
+	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
+	a, b := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20")
+	now := t0()
+	drain := func() {
+		t.Helper()
+		now = now.Add(time.Second)
+		if err := d.drain(now); err != nil {
+			t.Fatal(err)
+		}
 	}
-	step("a query turned away", time.Second, false)
+	// Two queries the kernel dropped: their answers match nothing.
+	turned = 2
+	ring.recs = append(ring.recs,
+		rawDNS(dnsIn, afInet, res, 5, hostNS, dnsCreated, dnsMsg(t, 1, true, a.String())),
+		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated, dnsMsg(t, 2, true, b.String())))
+	drain()
+	if d.Whole(a, now) || d.Whole(b, now) {
+		t.Fatal("an address whose query was turned away reads whole")
+	}
+	if !d.Whole(netip.MustParseAddr("198.51.100.1"), now) {
+		t.Fatal("an address no lost answer named reads not whole")
+	}
+	// A fresh whole answer for a clears a only.
+	ring.recs = append(ring.recs,
+		rawDNS(dnsOut, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 3, false, "")),
+		rawDNS(dnsIn, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 3, true, a.String())))
+	drain()
+	if !d.Whole(a, now) || d.Whole(b, now) {
+		t.Fatalf("after a fresh answer for a: a %v, b %v", d.Whole(a, now), d.Whole(b, now))
+	}
+	// A cut answer clears nothing.
+	cut := rawDNS(dnsIn, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 4, true, b.String()))
+	binary.LittleEndian.PutUint32(cut[56:], 4000)
+	ring.recs = append(ring.recs, rawDNS(dnsOut, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 4, false, "")), cut)
+	drain()
+	if d.Whole(b, now) {
+		t.Fatal("a cut answer cleared the loss")
+	}
+	if d.tracker.LostAddrs() != 1 {
+		t.Fatalf("%d lost addresses, want 1", d.tracker.LostAddrs())
+	}
+	// A count that cannot be read counts as a query turned away.
+	d.turnedAway = func() (uint64, error) { return 0, errors.New("map gone") }
+	c := netip.MustParseAddr("192.0.2.30")
+	ring.recs = append(ring.recs, rawDNS(dnsIn, afInet, res, 9, hostNS, dnsCreated, dnsMsg(t, 5, true, c.String())))
+	drain()
+	if d.Whole(c, now) {
+		t.Fatal("an unread count let an unmatched answer read whole")
+	}
+}
+
+// The resolvers go to the kernel with the filter off while they are
+// written, and the filter turns on only when every resolver fits.
+func TestKernelResolvers(t *testing.T) {
+	res, filter := fakeMap{}, fakeMap{}
+	set := kernelResolvers(res, filter)
+	a, b := netip.MustParseAddr("127.0.0.53"), netip.MustParseAddr("2001:db8::53")
+	if err := set([]netip.Addr{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 2 || res[resolverKey(b)] != uint8(1) || filter[uint32(0)] != uint32(1) {
+		t.Fatalf("resolvers %v, filter %v", res, filter)
+	}
+	if k := resolverKey(netip.MustParseAddr("::ffff:127.0.0.53")); k.Family != afInet || k.Addr[0] != 127 || k.Addr[4] != 0 {
+		t.Fatalf("a mapped address: %+v", k)
+	}
+	if err := set([]netip.Addr{b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || filter[uint32(0)] != uint32(1) {
+		t.Fatalf("after a change: resolvers %v, filter %v", res, filter)
+	}
+	many := make([]netip.Addr, maxKernelResolvers+1)
+	for i := range many {
+		many[i] = netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)})
+	}
+	if err := set(many); err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 0 || filter[uint32(0)] != uint32(0) {
+		t.Fatalf("too many: resolvers %d, filter %v", len(res), filter)
+	}
+	if err := set(nil); err != nil || filter[uint32(0)] != uint32(0) {
+		t.Fatalf("none: filter %v, %v", filter, err)
+	}
+}
+
+type fakeMap map[any]any
+
+func (m fakeMap) Put(k, v any) error { m[k] = v; return nil }
+func (m fakeMap) Delete(k any) error { delete(m, k); return nil }
+
+func TestCompleteCheck(t *testing.T) {
+	now := t0()
+	if c := completeCheck(time.Time{}, 0, now); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
+		t.Fatalf("%+v", c)
+	}
+	if c := completeCheck(time.Time{}, 3, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "3 address(es)") {
+		t.Fatalf("%+v", c)
+	}
+	if c := completeCheck(now.Add(-time.Hour), 3, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "every address") {
+		t.Fatalf("%+v", c)
+	}
+	if c := completeCheck(now.Add(-names.MaxLife), 0, now); c.Status != sensor.OK {
+		t.Fatalf("a window that ended: %+v", c)
+	}
 }
 
 // After a loss, a later connect to the address whose answer was lost gets

@@ -61,9 +61,11 @@ type Event struct {
 	// own, so before that a name may only tighten a verdict.
 	Names []Name
 	// NamesWhole tells that Names holds every name DNS answers gave for IP
-	// that the sensor keeps: no DNS record was lost or turned away for as
-	// long as a name is kept. When it is false (names off, a record lost),
-	// a name of IP may be missing, so the host is not known, not absent.
+	// that the sensor keeps: no DNS record whose address is not known was
+	// lost for as long as a name is kept, and no answer gave IP for a name
+	// whose query was turned away since a whole answer for that name gave
+	// it again. When it is false (names off, a record lost), a name of IP
+	// may be missing, so the host is not known, not absent.
 	NamesWhole bool
 }
 
@@ -131,6 +133,10 @@ type Check struct {
 	Message string
 	Fix     string // how to put a failed check right; empty otherwise
 }
+
+// NamesCompleteCheck is the name of the check that says whether host names
+// may be missing after a DNS loss; `status` shows its message too.
+const NamesCompleteCheck = "complete host names"
 
 // Sensor is the platform's eyes.
 type Sensor interface {

@@ -231,7 +231,7 @@ func (r *records) handle(raw []byte, now time.Time) error {
 			r.dns.tracker.Sent(ev.Cookie, ev.Process, now)
 		}
 		ev.Names = r.dns.tracker.Names(ev.Process, ev.IP, now)
-		ev.NamesWhole = r.dns.Whole(now)
+		ev.NamesWhole = r.dns.Whole(ev.IP, now)
 	}
 	r.sink.Observe(ev)
 	return nil

@@ -25,7 +25,9 @@
 // below every hook. The DNS programs, on each packet a socket in the
 // cgroup tree sends to port 53 or receives from it, copy the DNS message
 // with the socket's cookie, network namespace and last connect onto a ring
-// of their own, from which the daemon reads host names.
+// of their own, from which the daemon reads host names. They drop a record
+// whose peer is not a resolver zoyyad takes answers from, and a query past
+// the share of its process, so one program cannot fill that ring.
 //
 // Every program has one exit. The exit of a socket program and of the DNS
 // ingress program returns 1 (allow); a process program's and the
@@ -659,6 +661,78 @@ struct {
 	__u64 *value;
 } dns_lost SEC(".maps");
 
+// DNS_RESOLVERS is how many resolvers dns_resolvers holds.
+#define DNS_RESOLVERS 64
+
+// dns_resolver is the address of one resolver the machine is configured to
+// use. internal/sensor/linux mirrors it.
+struct dns_resolver {
+	__u32 family;  // 2: IPv4, 10: IPv6
+	__u8 addr[16]; // network byte order; IPv4 in the first four bytes
+};
+
+// dns_resolvers holds the resolvers zoyyad takes answers from. While
+// dns_filter is 1, a DNS record whose peer is not among them is dropped
+// before the ring: zoyyad would ignore it anyway.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[DNS_RESOLVERS];
+	struct dns_resolver *key;
+	__u8 *value;
+} dns_resolvers SEC(".maps");
+
+// dns_filter is 1 while dns_resolvers holds every resolver zoyyad takes
+// answers from; 0 (at load, and while zoyyad rewrites the map) lets every
+// record through, and zoyyad sorts them.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u32 *value;
+} dns_filter SEC(".maps");
+
+// DNS_QUERIES is how many queries one process, or one socket with no last
+// connect, may put on the ring in DNS_QUERY_WINDOW ns. A query past it is
+// dropped and counted, and zoyyad treats the names of its answer as lost.
+// Answers are never dropped here: a dropped answer would hide its address.
+#define DNS_QUERIES 256
+#define DNS_QUERY_WINDOW 1000000000ULL
+
+// DNS_SENDERS is how many senders dns_rates holds; an LRU.
+#define DNS_SENDERS 8192
+
+// dns_sender names who sends a query: a process (its start and PID), or,
+// for a socket with no last connect, the socket (start 0 and its cookie).
+struct dns_sender {
+	__u64 start;
+	__u64 id;
+};
+
+// dns_rate is how many queries a sender put on the ring since since.
+struct dns_rate {
+	__u64 since; // ns, bpf_ktime_get_ns
+	__u64 n;
+};
+
+struct {
+	int (*type)[BPF_MAP_TYPE_LRU_HASH];
+	int (*max_entries)[DNS_SENDERS];
+	struct dns_sender *key;
+	struct dns_rate *value;
+} dns_rates SEC(".maps");
+
+// The slots of dns_dropped, which counts per CPU the DNS records dropped
+// before the ring.
+#define DNS_DROP_NOT_RESOLVER 0 // the peer is not in dns_resolvers
+#define DNS_DROP_TOO_MANY 1     // a query past DNS_QUERIES of its sender
+
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[2];
+	__u32 *key;
+	__u64 *value;
+} dns_dropped SEC(".maps");
+
 // dns_event is one DNS query or answer. internal/sensor/linux mirrors it.
 struct dns_event {
 	__u64 cookie;      // of the socket
@@ -702,6 +776,7 @@ struct conn_event *unused_conn_event __attribute__((unused));
 struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
+struct dns_resolver *unused_dns_resolver __attribute__((unused));
 struct fail_state *unused_fail_state __attribute__((unused));
 struct standing_value *unused_standing_value __attribute__((unused));
 struct standing_key4 *unused_standing_key4 __attribute__((unused));
@@ -1350,6 +1425,54 @@ int zoyya_sock_release(struct bpf_sock *ctx)
 	return 1;
 }
 
+// from_resolver tells whether peer, of family, is in dns_resolvers, or the
+// filter is off.
+static __always_inline int from_resolver(__u16 family, __u8 *peer)
+{
+	struct dns_resolver r = {};
+	__u32 zero = 0, *on = bpf_map_lookup_elem(&dns_filter, &zero);
+	int ok = 1;
+
+	if (on && *on == 1) {
+		r.family = family;
+		if (family == 2)
+			__builtin_memcpy(r.addr, peer, 4);
+		else
+			__builtin_memcpy(r.addr, peer, 16);
+		ok = bpf_map_lookup_elem(&dns_resolvers, &r) != 0;
+	}
+	return ok;
+}
+
+// query_allowed tells whether the sender of a query on the socket with
+// cookie, whose entry is s, has room for it within DNS_QUERIES, and counts
+// it.
+static __always_inline int query_allowed(__u64 cookie, struct sock_entry *s)
+{
+	struct dns_sender k = {.start = 0, .id = cookie};
+	struct dns_rate fresh = {}, *r;
+	__u64 now = bpf_ktime_get_ns();
+	int ok = 1;
+
+	if (s && s->last.time) {
+		k.start = s->last.start_boottime;
+		k.id = s->last.tgid;
+	}
+	r = bpf_map_lookup_elem(&dns_rates, &k);
+	if (r && now - r->since < DNS_QUERY_WINDOW) {
+		// The add returns nothing: an add that fetches needs Linux 5.12.
+		if (r->n >= DNS_QUERIES)
+			ok = 0;
+		else
+			__sync_fetch_and_add(&r->n, 1);
+	} else {
+		fresh.since = now;
+		fresh.n = 1;
+		bpf_map_update_elem(&dns_rates, &k, &fresh, BPF_ANY);
+	}
+	return ok;
+}
+
 // capture copies the DNS message of the packet at skb onto dns_events, when
 // the packet goes to port 53 (dir DNS_OUT) or comes from it (DNS_IN), over
 // UDP or TCP, as IPv4 that is not a fragment or as IPv6 with no extension
@@ -1360,11 +1483,11 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 	__u8 ip[40] = {}, ports[4] = {}, doff = 0;
 	__u8 *peer = 0;
 	__u32 l4 = 0, end = 0, off = 0, frag, len;
-	__u64 n = 0, cookie;
+	__u64 n = 0, cookie = 0;
 	__u16 family = 0, port;
 	__u8 proto = 0;
 	struct dns_event *e;
-	struct sock_entry *s;
+	struct sock_entry *s = 0;
 
 	if (bpf_skb_load_bytes(skb, 0, ip, 20) == 0) {
 		if ((ip[0] >> 4) == 4) {
@@ -1399,10 +1522,21 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 				n = end - off;
 		}
 	}
+	if (n > 0 && !from_resolver(family, peer)) {
+		count(&dns_dropped, DNS_DROP_NOT_RESOLVER);
+		n = 0;
+	}
+	if (n > 0) {
+		cookie = bpf_get_socket_cookie(skb);
+		s = bpf_map_lookup_elem(&sock_map, &cookie);
+		if (dir == DNS_OUT && !query_allowed(cookie, s)) {
+			count(&dns_dropped, DNS_DROP_TOO_MANY);
+			n = 0;
+		}
+	}
 	if (n > 0) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (e) {
-			cookie = bpf_get_socket_cookie(skb);
 			e->cookie = cookie;
 			e->netns = 0;
 			e->owner_start = 0;
@@ -1410,7 +1544,6 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 			e->flags = 0;
 			e->pad = 0;
 			e->pad2 = 0;
-			s = bpf_map_lookup_elem(&sock_map, &cookie);
 			if (s) {
 				if (s->created) {
 					e->netns = s->netns;

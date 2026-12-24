@@ -22,7 +22,42 @@ const (
 	// dnsLostMap counts, per CPU, the DNS records the ring "dns_events" had
 	// no room for: each is a query or an answer that gives no name.
 	dnsLostMap = "dns_lost"
+	// dnsResolversMap holds the resolvers the DNS programs let through
+	// while dnsFilterMap is 1; dnsDroppedMap counts, per CPU, the records
+	// they dropped, by why.
+	dnsResolversMap = "dns_resolvers"
+	dnsFilterMap    = "dns_filter"
+	dnsDroppedMap   = "dns_dropped"
+	dnsRatesMap     = "dns_rates"
 )
+
+// The slots of dnsDroppedMap.
+const (
+	dnsDropNotResolver = 0
+	dnsDropTooMany     = 1
+)
+
+// maxKernelResolvers is how many resolvers dnsResolversMap holds: with
+// more, the programs let every record through and zoyyad sorts them.
+const maxKernelResolvers = 64
+
+// dnsResolver mirrors struct dns_resolver of bpf/sensor.c.
+type dnsResolver struct {
+	Family uint32
+	Addr   [16]byte
+}
+
+// resolverKey is the key of a in dnsResolversMap.
+func resolverKey(a netip.Addr) dnsResolver {
+	a = a.Unmap()
+	if a.Is4() {
+		k := dnsResolver{Family: afInet}
+		b := a.As4()
+		copy(k.Addr[:], b[:])
+		return k
+	}
+	return dnsResolver{Family: afInet6, Addr: a.As16()}
+}
 
 // dnsEvent mirrors struct dns_event of bpf/sensor.c; a test compares the
 // two through the object's BTF.
@@ -80,7 +115,7 @@ func decodeDNS(raw []byte) (names.Packet, error) {
 		return names.Packet{}, fmt.Errorf("a DNS record of direction %d, protocol %d, flags %#x, %d bytes", dir, proto, flags, n)
 	}
 	p := names.Packet{Out: dir == dnsOut, Cookie: cookie, Peer: netip.AddrPortFrom(ip, port), TCP: proto == 6,
-		Payload: raw[64 : 64+n]}
+		Payload: raw[64 : 64+n], Cut: le.Uint32(raw[56:]) > n}
 	if flags&dnsCreated != 0 {
 		p.Netns = netns
 	}
@@ -142,6 +177,44 @@ func contains(list []netip.Addr, a netip.Addr) bool {
 	return false
 }
 
+// resolverMap is what kernelResolvers needs of a map: *ebpf.Map.
+type resolverMap interface {
+	Put(key, value any) error
+	Delete(key any) error
+}
+
+// kernelResolvers returns the function that gives the DNS programs the
+// resolvers: it turns the filter off, replaces the resolvers it wrote
+// before (the map is not pinned, so it starts empty), and turns the filter
+// on again only when every resolver fits. While it is off the programs let
+// every record through, so a failed write never drops an answer of a
+// resolver.
+func kernelResolvers(resolvers, filter resolverMap) func([]netip.Addr) error {
+	var written []dnsResolver
+	return func(addrs []netip.Addr) error {
+		if err := filter.Put(uint32(0), uint32(0)); err != nil {
+			return err
+		}
+		for len(written) > 0 {
+			if err := resolvers.Delete(written[0]); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+				return err
+			}
+			written = written[1:]
+		}
+		if len(addrs) == 0 || len(addrs) > maxKernelResolvers {
+			return nil
+		}
+		for _, a := range addrs {
+			k := resolverKey(a)
+			if err := resolvers.Put(k, uint8(1)); err != nil {
+				return err
+			}
+			written = append(written, k)
+		}
+		return filter.Put(uint32(0), uint32(1))
+	}
+}
+
 // dnsReader reads the DNS ring into the tracker. Only the reader of the
 // connect ring uses it: before each connect record, and when no record
 // came for dnsIdle.
@@ -155,25 +228,35 @@ type dnsReader struct {
 	// lost reads how many DNS records the ring had no room for; nil: none
 	// can be lost (tests).
 	lost func() (uint64, error)
-	// The counts of lost records and of queries turned away at the last
-	// read, and the time of the last read that let a record go; zero:
-	// none.
-	lostSeen, tooManySeen uint64
-	gapAt                 time.Time
+	// turnedAway reads how many queries the programs dropped past their
+	// sender's share; nil: none (tests).
+	turnedAway func() (uint64, error)
+	// setKernel gives the programs the resolvers; nil: no programs (tests).
+	setKernel func([]netip.Addr) error
+	// The counts of lost records and of queries the programs turned away
+	// at the last read.
+	lostSeen, turnedSeen uint64
 }
 
-// Whole tells whether the names the tracker holds at now are all the names
-// DNS answers gave: no read let a record go (lost on the ring, a query
-// turned away, a read cut at dnsBatch) within names.MaxLife before now. A
-// name lost then could still be held by now had it come in, so until that
-// long has passed any address may lack a name.
-func (d *dnsReader) Whole(now time.Time) bool {
-	return d.gapAt.IsZero() || now.Sub(d.gapAt) >= names.MaxLife
+// gap notes at now that a read let a record go whose address is not known.
+func (d *dnsReader) gap(now time.Time) { d.tracker.NoteGap(now) }
+
+// Whole tells whether the names the tracker holds at now for ip are all
+// the names DNS answers gave. They are not when a read let a record go
+// whose address is not known (lost on the ring, a read cut at dnsBatch)
+// within names.MaxLife before now: a name lost then could still be held by
+// now had it come in. Nor are they while ip is in the tracker's loss set:
+// an answer gave ip for a name whose query was turned away, and no whole
+// answer for that name gave it since.
+func (d *dnsReader) Whole(ip netip.Addr, now time.Time) bool {
+	at := d.tracker.GapAt()
+	return (at.IsZero() || now.Sub(at) >= names.MaxLife) && !d.tracker.Lost(ip, now)
 }
 
 // mark notes at now what the last read let go: records lost on the ring,
-// queries turned away, or a read cut at its limit. A count that cannot be
-// read counts as a loss.
+// or a read cut at its limit, make every address lack a name; queries
+// turned away make the addresses of answers that matched no query lack
+// it. A count that cannot be read counts as a loss.
 func (d *dnsReader) mark(cut bool, now time.Time) {
 	gap := cut
 	if d.lost != nil {
@@ -185,11 +268,29 @@ func (d *dnsReader) mark(cut bool, now time.Time) {
 			d.lostSeen = n
 		}
 	}
-	if _, ign := d.tracker.Counts(); ign.TooMany != d.tooManySeen {
-		gap, d.tooManySeen = true, ign.TooMany
+	turned := false
+	if d.turnedAway != nil {
+		n, err := d.turnedAway()
+		if err != nil || n != d.turnedSeen {
+			turned = true
+		}
+		if err == nil {
+			d.turnedSeen = n
+		}
+	}
+	if !d.tracker.Settle(turned, now) {
+		gap = true
 	}
 	if gap {
-		d.gapAt = now
+		d.gap(now)
+	}
+}
+
+// setResolvers gives the tracker, and the programs, the resolvers.
+func (d *dnsReader) setResolvers(addrs []netip.Addr) {
+	d.tracker.SetResolvers(addrs)
+	if d.setKernel != nil {
+		_ = d.setKernel(d.tracker.Resolvers()) // on an error the programs let every record through
 	}
 }
 
@@ -198,7 +299,7 @@ func (d *dnsReader) mark(cut bool, now time.Time) {
 // due.
 func (d *dnsReader) drain(now time.Time) error {
 	if d.resolvers != nil && !now.Before(d.nextRead) {
-		d.tracker.SetResolvers(d.resolvers())
+		d.setResolvers(d.resolvers())
 		d.nextRead = now.Add(resolversEvery)
 	}
 	if d.rd.AvailableBytes() == 0 {
@@ -214,12 +315,12 @@ func (d *dnsReader) drain(now time.Time) error {
 			return nil
 		}
 		if err != nil {
-			d.gapAt = now
+			d.gap(now)
 			return fmt.Errorf("reading the DNS ring: %w", err)
 		}
 		p, err := decodeDNS(d.rec.RawSample)
 		if err != nil {
-			d.gapAt = now
+			d.gap(now)
 			return err
 		}
 		d.tracker.Packet(p, now)
@@ -230,7 +331,8 @@ func (d *dnsReader) drain(now time.Time) error {
 
 // dnsHelpers are the helpers the DNS programs call.
 var dnsHelpers = []asm.BuiltinFunc{asm.FnSkbLoadBytes, asm.FnGetSocketCookie, asm.FnMapLookupElem,
-	asm.FnRingbufReserve, asm.FnRingbufSubmit, asm.FnRingbufDiscard}
+	asm.FnRingbufReserve, asm.FnRingbufSubmit, asm.FnRingbufDiscard,
+	asm.FnMapUpdateElem, asm.FnKtimeGetNs}
 
 // probeNames tells whether the kernel has what the DNS programs need: the
 // program type cgroup_skb, its two hooks and its helpers. They are not
@@ -263,7 +365,7 @@ func probeNames(k kernelFeatures) error {
 // how many answers gave names, and how many DNS packets gave none, by why.
 // off is why no connection gets a name: the DNS programs do not run, or
 // the host network namespace is not known.
-func namesCheck(off error, resolvers []netip.Addr, gave uint64, ign names.Ignored) sensor.Check {
+func namesCheck(off error, resolvers []netip.Addr, gave uint64, ign names.Ignored, dropped kernelDrops) sensor.Check {
 	const name = "host names"
 	if off != nil {
 		return sensor.Check{Name: name, Message: "no connection gets a host name: " + off.Error(),
@@ -281,8 +383,34 @@ func namesCheck(off error, resolvers []netip.Addr, gave uint64, ign names.Ignore
 	return sensor.Check{Name: name, Status: sensor.OK, Message: fmt.Sprintf(
 		"names come from DNS answers of %s to sockets of the host network namespace: %d answer(s) gave names; "+
 			"DNS packets that gave none: %d from a socket of another network namespace or made before zoyyad started, "+
-			"%d not from a resolver, %d with no query that matched, %d not readable, %d past the %d queries that may wait",
-		strings.Join(list, ", "), gave, ign.NotHost, ign.NotResolver, ign.NoQuery, ign.Unreadable, ign.TooMany, names.MaxQueries)}
+			"%d not from a resolver, %d with no query that matched, %d not readable, %d past the %d queries that may wait or the %d of one program; "+
+			"dropped in the kernel: %d not from a resolver, %d queries past the share of one program",
+		strings.Join(list, ", "), gave, ign.NotHost, ign.NotResolver, ign.NoQuery, ign.Unreadable, ign.TooMany, names.MaxQueries,
+		names.QueriesPerSender, dropped.notResolver, dropped.tooMany)}
+}
+
+// kernelDrops are the DNS records the programs dropped before the ring.
+type kernelDrops struct {
+	notResolver, tooMany uint64
+}
+
+// completeCheck is the doctor line, also shown by status, of whether host
+// names may be missing after a DNS loss: since gapAt (zero: none) for every
+// address, and for lost addresses one by one. While they may be missing, a
+// rule by host that holds back still matches, and one that allows does not.
+func completeCheck(gapAt time.Time, lost int, now time.Time) sensor.Check {
+	const fix = "a DNS record was lost or a query turned away, so a host allow rule does not match these addresses until a fresh answer comes; " +
+		"if this stays, look in `zoyya doctor` for the program that sends too many DNS queries"
+	if !gapAt.IsZero() && now.Sub(gapAt) < names.MaxLife {
+		return sensor.Check{Name: sensor.NamesCompleteCheck, Fix: fix, Message: fmt.Sprintf(
+			"host names may be missing for every address until %s: a DNS record was lost at %s",
+			gapAt.Add(names.MaxLife).UTC().Format(time.RFC3339), gapAt.UTC().Format(time.RFC3339))}
+	}
+	if lost > 0 {
+		return sensor.Check{Name: sensor.NamesCompleteCheck, Fix: fix, Message: fmt.Sprintf(
+			"host names may be missing for %d address(es), each until a fresh answer for it comes", lost)}
+	}
+	return sensor.Check{Name: sensor.NamesCompleteCheck, Status: sensor.OK, Message: "no DNS answer was lost: host names are complete"}
 }
 
 // dnsLostCheck is the doctor line of the DNS records lost since the
