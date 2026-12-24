@@ -33,7 +33,17 @@ func openProcHost() (*procHost, error) {
 		return nil, fmt.Errorf("opening /proc/1/root: %w", err)
 	}
 	return &procHost{root: os.NewFile(uintptr(fd), "/proc/1/root"), hashes: newHashes(openExe),
-		proofs: sensor.NewProofs(sensor.ProofFiles)}, nil
+		proofs: sensor.NewProofs(sensor.ProofFiles, bootNS)}, nil
+}
+
+// bootNS is the time since boot in ns, on the clock of process start
+// times; 0 when it cannot be read, which proves no program that ended.
+func bootNS() uint64 {
+	var ts unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts) != nil || ts.Nano() <= 0 {
+		return 0
+	}
+	return uint64(ts.Nano())
 }
 
 // Hash is the hash of exe from the cache, or "" while a worker hashes it.
@@ -181,6 +191,28 @@ func (h *procHost) InRoot(path string) (sensor.FileID, error) {
 	}
 	defer unix.Close(fd)
 	return fileID(fd)
+}
+
+// LookUp is InRoot with the size and birth time, from the same descriptor.
+func (h *procHost) LookUp(path string) (sensor.HostFile, error) {
+	fd, err := unix.Openat2(int(h.root.Fd()), path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return sensor.HostFile{}, err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return sensor.HostFile{}, err
+	}
+	f := sensor.HostFile{File: sensor.FileID{Dev: uint64(st.Dev), Ino: st.Ino}, Size: st.Size}
+	var stx unix.Statx_t
+	if unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_BTIME, &stx) == nil && stx.Mask&unix.STATX_BTIME != 0 {
+		f.Birth, f.HasBirth = stx.Btime.Sec*1_000_000_000+int64(stx.Btime.Nsec), true
+	}
+	return f, nil
 }
 
 // rootOnBtrfs tells whether pid 1's root is on btrfs.
