@@ -224,7 +224,7 @@ func TestZoyyadReportsATamperedLogFoundAtStart(t *testing.T) {
 	if err := log.Close(); err != nil {
 		t.Fatal(err)
 	}
-	u := url.URL{Scheme: "file", Path: filepath.Join(opts.Paths.State, store.FileName)}
+	u := url.URL{Scheme: "file", Path: filepath.Join(opts.Paths.State, store.FileName), RawQuery: "_busy_timeout=5000"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		t.Fatal(err)
