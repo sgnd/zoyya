@@ -35,6 +35,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/net/dns/dnsmessage"
@@ -2868,7 +2869,26 @@ func dnsFloodClient() error {
 	cmd := exec.Command(os.Getenv(publicBinEnv), "-test.run=^$")
 	cmd.Env, cmd.Stderr = withMode("dnsfloodchild"), os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
+	sub := os.Getenv(floodUIDEnv)
+	if sub != "" {
+		// Root of a user namespace whose uid 0 is the host's uid sub, as
+		// newuidmap maps a subordinate uid.
+		id, err := strconv.Atoi(sub)
+		if err != nil {
+			return err
+		}
+		m := []syscall.SysProcIDMap{{ContainerID: 0, HostID: id, Size: 1}}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, UidMappings: m, GidMappings: m}
+	}
 	out, err := cmd.Output()
+	if err != nil && sub != "" {
+		res.Missing = "a user namespace with a mapped uid: " + err.Error()
+		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+			return err
+		}
+		waitForTheTest(in)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("the flooding child: %w", err)
 	}
@@ -2885,6 +2905,77 @@ func dnsFloodClient() error {
 	}
 	waitForTheTest(in)
 	return nil
+}
+
+// floodUIDEnv names, for mode dnsflood, the host uid the flooding child
+// runs as, as root of a user namespace; "": nobody, with no namespace.
+const floodUIDEnv = "ZOYYA_SENSOR_TEST_FLOOD_UID"
+
+// A subordinate uid counts as the person who owns its range: a child that
+// runs as uid 200042, which a test /etc/subuid gives to nobody, floods the
+// resolver from a user namespace; the kernel charges nobody, so the
+// child's connect reads "name unknown", and root's name stays whole. Were
+// the uid charged on its own, the connect would read whole: the reader
+// judges it by its owner.
+func TestADNSFloodOfASubordinateUIDMarksItsOwner(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, bin := publicCopy(t)
+	dir := t.TempDir()
+	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subuid, []byte("nobody:200000:65536\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const flooder = 200042
+	c := startClient(t, cg, clientSpec{mode: "dnsflood", env: []string{publicBinEnv + "=" + bin, floodUIDEnv + "=" + strconv.Itoa(flooder)}})
+	sink := make(chanSink, 4096)
+	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns, Accounts: account.NewTable(passwd, subuid),
+		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
+	if _, err := io.WriteString(c.stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := c.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	if res.Missing != "" {
+		skipWithout(t, "user_namespaces", res.Missing)
+	}
+	var flooded, asked bool
+	timeout := time.After(5 * time.Second)
+	for !flooded || !asked {
+		select {
+		case ev := <-sink:
+			if ev.Port != 443 {
+				continue
+			}
+			switch {
+			case ev.Process.PID == uint32(res.Child) && ev.IP.String() == res.Flooded:
+				flooded = true
+				if ev.UID != flooder || ev.NamesWhole {
+					t.Errorf("the subordinate uid's connect: uid %d, whole %v; want %d, not whole", ev.UID, ev.NamesWhole, flooder)
+				}
+			case ev.Process.PID == uint32(res.PID) && ev.IP.String() == res.Real:
+				asked = true
+				if !ev.NamesWhole || len(ev.Names) != 1 {
+					t.Errorf("root's connect: whole %v, names %+v; want whole, one name", ev.NamesWhole, ev.Names)
+				}
+			}
+		case <-timeout:
+			t.Fatalf("no connect: flooded %v, asked %v", flooded, asked)
+		}
+	}
+	for _, ch := range s.Checks() {
+		if ch.Name == sensor.NamesCompleteCheck && !strings.Contains(ch.Message, "1 account(s): "+names.WhyOver.Text()) {
+			t.Errorf("doctor: %q; want one account past its budget", ch.Message)
+		}
+	}
 }
 
 // The DNS programs hold one account to its budget: a child of nobody that

@@ -3,9 +3,7 @@ package linux
 import (
 	"errors"
 	"fmt"
-	"os/user"
 	"runtime"
-	"strconv"
 
 	"github.com/cilium/ebpf"
 
@@ -68,23 +66,4 @@ func readDNSAccounts(accounts, other *ebpf.Map) (map[uint32]dnsAccount, dnsAccou
 		return nil, dnsAccount{}, fmt.Errorf("reading the other DNS accounts: %w", err)
 	}
 	return out, o, nil
-}
-
-// resolverAccounts are the accounts a local resolver runs as.
-var resolverAccounts = []string{"systemd-resolve", "unbound", "dnsmasq", "named", "bind"}
-
-// bigDNSAccounts are root and the accounts of local resolvers that exist
-// here: they send DNS for every account.
-func bigDNSAccounts() []uint32 {
-	out := []uint32{0}
-	for _, name := range resolverAccounts {
-		u, err := user.Lookup(name)
-		if err != nil {
-			continue
-		}
-		if id, err := strconv.ParseUint(u.Uid, 10, 32); err == nil {
-			out = append(out, uint32(id))
-		}
-	}
-	return out
 }

@@ -53,6 +53,9 @@ type Options struct {
 	// their entries while zoyyad restarts or upgrades. "" pins nothing:
 	// the programs end with zoyyad, and its maps with them.
 	Pins string
+	// Accounts names the person each uid counts as for the DNS budget; nil:
+	// the system's /etc/passwd and /etc/subuid.
+	Accounts *account.Table
 }
 
 // Sensor sees each outgoing connect, each UDP send with an address, and the
@@ -63,6 +66,7 @@ type Sensor struct {
 	netns     uint64
 	resolvers []netip.Addr
 	pins      *pinFolders // nil: nothing is pinned
+	accounts  *account.Table
 	// beforeRetire runs once the new links are attached and pinned, before
 	// the older ones are removed; an error ends Run there, as a crash
 	// would. Only tests set it.
@@ -113,7 +117,10 @@ func New(o Options) *Sensor {
 	if cg == "" {
 		cg = rootCgroup
 	}
-	s := &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found)}
+	s := &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found), accounts: o.Accounts}
+	if s.accounts == nil {
+		s.accounts = account.System()
+	}
 	if o.Pins != "" {
 		p := newPinFolders(o.Pins, layoutVersion)
 		s.pins = &p
@@ -398,14 +405,13 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		dns.setResolvers(dns.tracker.Resolvers())
 		// Root and the resolver's account send for everyone: a budget of
 		// their own. A write that fails leaves them the common budget.
-		for _, uid := range bigDNSAccounts() {
+		big, relays := dnsAccounts(lookupAccount)
+		for _, uid := range big {
 			_ = m.dnsBig.Put(uid, uint8(1))
-			if uid != 0 {
-				dns.relays = append(dns.relays, uid)
-			}
 		}
+		dns.setRelays(relays)
 		// One person's subordinate uids share the budget of the person.
-		table := account.System()
+		table := s.accounts
 		dns.ranges, dns.setOwners = table.Ranges, writeOwners(m.dnsOwners)
 		dns.setRanges(table.Ranges(time.Now()))
 	}

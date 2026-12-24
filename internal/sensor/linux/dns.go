@@ -7,7 +7,9 @@ import (
 	"math/bits"
 	"net/netip"
 	"os"
+	"os/user"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,30 +57,89 @@ type dnsOwnerKey struct {
 // or for a range with no owner in /etc/passwd the range's first uid.
 func kernelAccount(a account.ID) uint32 { return uint32(a) }
 
+// rangesOverflow is the one account of every uid of the subuid ranges when
+// they need more prefixes than the programs' map holds. No account has it:
+// (uid_t)-2 is never given out.
+const rangesOverflow = 0xFFFFFFFE
+
 // ownerPrefixes are the uid prefixes that cover ranges, each mapped to the
-// kernel key of its range's owner. A range of a uid that is already its
-// own owner is left out. It returns false when they do not fit in max.
+// kernel key of its range's owner. It returns false when they do not fit
+// in max.
 func ownerPrefixes(ranges []account.Range, max int) (map[dnsOwnerKey]uint32, bool) {
 	out := make(map[dnsOwnerKey]uint32)
 	for _, r := range ranges {
-		owner := kernelAccount(r.Owner)
-		start, end := r.Start, r.Start+r.Count // end is past the range
-		for start < end && start <= 1<<32-1 {
-			// The largest aligned block from start that stays in the range.
-			size := uint64(1)
-			for size < 1<<32 && start%(size*2) == 0 && start+size*2 <= end {
-				size *= 2
-			}
-			k := dnsOwnerKey{PrefixLen: 32 - uint32(bits.TrailingZeros64(size))}
-			binary.BigEndian.PutUint32(k.UID[:], uint32(start))
-			out[k] = owner
-			if len(out) > max {
-				return nil, false
-			}
-			start += size
+		if !addPrefixes(out, r.Start, r.Start+r.Count, kernelAccount(r.Owner), max) {
+			return nil, false
 		}
 	}
 	return out, true
+}
+
+// addPrefixes puts the aligned uid blocks that cover [start, end) into out,
+// mapped to owner; false when out would hold more than max.
+func addPrefixes(out map[dnsOwnerKey]uint32, start, end uint64, owner uint32, max int) bool {
+	end = min(end, 1<<32)
+	for start < end {
+		// The largest aligned block from start that stays below end.
+		size := uint64(1)
+		for size < 1<<32 && start%(size*2) == 0 && start+size*2 <= end {
+			size *= 2
+		}
+		k := dnsOwnerKey{PrefixLen: 32 - uint32(bits.TrailingZeros64(size))}
+		binary.BigEndian.PutUint32(k.UID[:], uint32(start))
+		out[k] = owner
+		if len(out) > max {
+			return false
+		}
+		start += size
+	}
+	return true
+}
+
+// owners is how the programs were last told to count uids: by the owner of
+// each subuid range, or, when the ranges did not fit, every uid from the
+// first range's start to the last range's end as rangesOverflow. That span
+// may hold a uid of no range, which then shares the overflow account too:
+// the side that fails closed.
+type owners struct {
+	ranges   []account.Range
+	overflow bool
+	lo, hi   uint64 // the span of the ranges, end past the last
+}
+
+// of is the account uid counts as, as the programs count it.
+func (o owners) of(uid uint32) uint32 {
+	if o.overflow {
+		if u := uint64(uid); u >= o.lo && u < o.hi {
+			return rangesOverflow
+		}
+		return uid
+	}
+	return kernelAccount(account.In(o.ranges, uid))
+}
+
+// span is the uids from the lowest range start to the highest range end.
+func span(ranges []account.Range) (lo, hi uint64) {
+	for i, r := range ranges {
+		if i == 0 || r.Start < lo {
+			lo = r.Start
+		}
+		hi = max(hi, r.Start+r.Count)
+	}
+	return lo, min(hi, 1<<32)
+}
+
+// countAs is how the programs count uids for ranges: by owner when the
+// prefixes fit in max, and else every uid of their span as rangesOverflow,
+// which at most 64 prefixes cover. It returns the prefixes too.
+func countAs(ranges []account.Range, max int) (owners, map[dnsOwnerKey]uint32) {
+	if p, ok := ownerPrefixes(ranges, max); ok {
+		return owners{ranges: ranges}, p
+	}
+	lo, hi := span(ranges)
+	p := make(map[dnsOwnerKey]uint32)
+	addPrefixes(p, lo, hi, rangesOverflow, 64) // a span never needs more
+	return owners{overflow: true, lo: lo, hi: hi}, p
 }
 
 // ownerMap is what writeOwners needs of a map: *ebpf.Map.
@@ -87,23 +148,19 @@ type ownerMap interface {
 	Delete(key any) error
 }
 
-// writeOwners returns the function that writes ranges to owners, in place
-// of the prefixes it wrote before. Ranges that do not fit are not written:
-// each uid of them then counts as its own account, as before ranges were
-// known.
-func writeOwners(owners ownerMap) func([]account.Range) error {
+// writeOwners returns the function that writes ranges to m, in place of
+// the prefixes it wrote before (countAs), and says how the programs now
+// count uids. On an error some prefixes may be missing.
+func writeOwners(m ownerMap) func([]account.Range) (owners, error) {
 	written := map[dnsOwnerKey]uint32{}
-	return func(ranges []account.Range) error {
-		want, ok := ownerPrefixes(ranges, maxOwnerPrefixes)
-		if !ok {
-			return fmt.Errorf("the subuid ranges need more than %d prefixes", maxOwnerPrefixes)
-		}
+	return func(ranges []account.Range) (owners, error) {
+		o, want := countAs(ranges, maxOwnerPrefixes)
 		var err error
 		for k, v := range want {
-			if written[k] == v {
+			if w, ok := written[k]; ok && w == v {
 				continue
 			}
-			if perr := owners.Put(k, v); perr != nil {
+			if perr := m.Put(k, v); perr != nil {
 				err = errors.Join(err, perr)
 				continue
 			}
@@ -111,14 +168,14 @@ func writeOwners(owners ownerMap) func([]account.Range) error {
 		}
 		for k := range written {
 			if _, keep := want[k]; !keep {
-				if derr := owners.Delete(k); derr != nil && !errors.Is(derr, ebpf.ErrKeyNotExist) {
+				if derr := m.Delete(k); derr != nil && !errors.Is(derr, ebpf.ErrKeyNotExist) {
 					err = errors.Join(err, derr)
 					continue
 				}
 				delete(written, k)
 			}
 		}
-		return err
+		return o, err
 	}
 }
 
@@ -332,10 +389,13 @@ type dnsReader struct {
 	// ranges reads the subuid ranges again with the resolvers, and
 	// setOwners gives them to the programs; nil: none (tests).
 	ranges    func(time.Time) []account.Range
-	setOwners func([]account.Range) error
-	// owners are the ranges the programs were last given: a connect counts
-	// as the account of its uid among them, as the programs count it.
-	owners []account.Range
+	setOwners func([]account.Range) (owners, error)
+	// owners is how the programs were last told to count uids: a connect
+	// counts as its uid's account the same way.
+	owners owners
+	// stale is how the programs counted before a write of the ranges that
+	// failed, which may still hold for some uids.
+	stale []owners
 	// relays are the accounts of local resolvers other than root, which
 	// fetch names for every account (nss-resolve, nscd).
 	relays []uint32
@@ -364,8 +424,13 @@ type dnsReader struct {
 // account is marked, a connect with no name of its own (Own) is not whole.
 func (d *dnsReader) Whole(uid uint32, names []sensor.Name, now time.Time) bool {
 	losses := d.tracker.Losses()
-	if losses.Lost(kernelAccount(account.In(d.owners, uid)), now) {
+	if losses.Lost(d.owners.of(uid), now) {
 		return false
+	}
+	for _, o := range d.stale {
+		if losses.Lost(o.of(uid), now) {
+			return false
+		}
 	}
 	if slices.ContainsFunc(names, func(n sensor.Name) bool { return n.Own }) {
 		return true
@@ -442,13 +507,58 @@ func (d *dnsReader) charge(acc map[uint32]dnsAccount, other dnsAccount, now time
 	d.accSeen, d.otherSeen = acc, other
 }
 
-// setRanges gives the programs the subuid ranges. When they cannot all be
-// written, the reader keeps the ranges the programs hold, so a connect
-// counts as the account the programs charge.
-func (d *dnsReader) setRanges(ranges []account.Range) {
-	if d.setOwners == nil || d.setOwners(ranges) == nil {
-		d.owners = ranges
+// resolverAccounts are the accounts local resolvers run as: those that
+// fetch names for every account over port 53 (systemd-resolved, unbound,
+// dnsmasq, BIND), and nscd, which caches them.
+var resolverAccounts = []string{"systemd-resolve", "unbound", "dnsmasq", "named", "bind", "nscd", "unscd"}
+
+// dnsAccounts are the accounts with the larger DNS budget, root and the
+// local resolvers that lookup finds, and of those the relays: the
+// resolvers, whose loss makes borrowed names unknown.
+func dnsAccounts(lookup func(name string) (uint32, bool)) (big, relays []uint32) {
+	big = []uint32{0}
+	for _, name := range resolverAccounts {
+		if uid, ok := lookup(name); ok && uid != 0 && !slices.Contains(big, uid) {
+			big = append(big, uid)
+			relays = append(relays, uid)
+		}
 	}
+	return big, relays
+}
+
+// lookupAccount finds the uid of a login name on this machine.
+func lookupAccount(name string) (uint32, bool) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(u.Uid, 10, 32)
+	return uint32(id), err == nil
+}
+
+// setRelays names the local resolvers' accounts, to the reader and to the
+// losses.
+func (d *dnsReader) setRelays(relays []uint32) {
+	d.relays = relays
+	d.tracker.Losses().SetRelays(relays)
+}
+
+// setRanges gives the programs the subuid ranges, and counts connects as
+// the programs count their uids. A write that failed may leave the
+// programs between the old prefixes and the new: the reader then keeps
+// both ways and a connect is marked when either way's account is.
+func (d *dnsReader) setRanges(ranges []account.Range) {
+	if d.setOwners == nil {
+		d.owners, _ = countAs(ranges, maxOwnerPrefixes)
+		return
+	}
+	o, err := d.setOwners(ranges)
+	if err != nil {
+		d.stale = append(d.stale[:0], d.owners)
+	} else {
+		d.stale = d.stale[:0]
+	}
+	d.owners = o
 }
 
 // setResolvers gives the tracker, and the programs, the resolvers.

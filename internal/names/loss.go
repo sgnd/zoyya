@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// RelayTail is how long a relay's mark lasts after its last loss. A
+// resolver fetches names for every account that resolves through it, so
+// its mark makes every borrowed name unknown: it holds while losses go on,
+// and a little after, never MaxLife.
+const RelayTail = 5 * time.Minute
+
 // MaxMarked is how many accounts the loss marks hold. An account that finds
 // them full counts as one of the "other accounts" (Losses.LoseOthers).
 const MaxMarked = 8192
@@ -24,6 +30,9 @@ const (
 	// WhyUnread: a count of losses could not be read, and the account had
 	// DNS traffic then.
 	WhyUnread
+	// WhyRelay: a local resolver's account lost records (any of the reasons
+	// above); its mark is short (RelayTail).
+	WhyRelay
 	// NumWhy is the number of reasons.
 	NumWhy
 )
@@ -37,6 +46,8 @@ func (w Why) Text() string {
 		return "the DNS ring was full"
 	case WhyQueries:
 		return "too many DNS queries waiting"
+	case WhyRelay:
+		return "resolver over budget"
 	}
 	return "a count of lost DNS records could not be read"
 }
@@ -58,6 +69,17 @@ type Losses struct {
 	known     map[uint32]bool
 	counts    atomic.Pointer[[NumWhy]int] // live marks by why, as of the last change
 	othersSet atomic.Bool
+	// relays are the accounts whose marks last RelayTail and count as
+	// WhyRelay.
+	relays map[uint32]bool
+}
+
+// SetRelays names the accounts of local resolvers.
+func (l *Losses) SetRelays(uids []uint32) {
+	l.relays = make(map[uint32]bool, len(uids))
+	for _, u := range uids {
+		l.relays[u] = true
+	}
 }
 
 // NewLosses makes empty losses.
@@ -69,16 +91,20 @@ func NewLosses() *Losses {
 
 // Lose marks uid as perhaps lacking names, from now, for why.
 func (l *Losses) Lose(uid uint32, why Why, now time.Time) {
+	life := MaxLife
+	if l.relays[uid] {
+		why, life = WhyRelay, RelayTail
+	}
 	if _, ok := l.marked[uid]; !ok && len(l.marked) >= MaxMarked {
 		l.prune(now)
 		if len(l.marked) >= MaxMarked {
-			l.others = mark{now.Add(MaxLife), why}
+			l.others = mark{now.Add(life), why}
 			delete(l.known, uid)
 			l.count(now)
 			return
 		}
 	}
-	l.marked[uid] = mark{now.Add(MaxLife), why}
+	l.marked[uid] = mark{now.Add(life), why}
 	l.count(now)
 }
 

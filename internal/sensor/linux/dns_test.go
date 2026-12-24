@@ -543,11 +543,11 @@ func TestOwnerPrefixesCoverTheRanges(t *testing.T) {
 func TestWriteOwners(t *testing.T) {
 	m := fakeMap{}
 	write := writeOwners(m)
-	if err := write([]account.Range{{Owner: 1000, Start: 100000, Count: 65536}}); err != nil {
+	if _, err := write([]account.Range{{Owner: 1000, Start: 100000, Count: 65536}}); err != nil {
 		t.Fatal(err)
 	}
 	first := len(m)
-	if err := write([]account.Range{{Owner: 1001, Start: 1 << 20, Count: 1 << 16}}); err != nil {
+	if _, err := write([]account.Range{{Owner: 1001, Start: 1 << 20, Count: 1 << 16}}); err != nil {
 		t.Fatal(err)
 	}
 	if first == 0 || len(m) != 1 {
@@ -582,7 +582,7 @@ func TestDNSReaderResolverLossFailsClosedForBorrowedNames(t *testing.T) {
 	const resolved, alice = 990, 1000
 	f := &fakeAccounts{acc: map[uint32]dnsAccount{resolved: {}, alice: {}}}
 	d := f.reader(&fakeRing{})
-	d.relays = []uint32{resolved}
+	d.setRelays([]uint32{resolved})
 	borrowed := []sensor.Name{{Host: "denied.example", TTL: 60}}
 	own := []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}
 	if err := d.drain(t0()); err != nil {
@@ -601,7 +601,98 @@ func TestDNSReaderResolverLossFailsClosedForBorrowedNames(t *testing.T) {
 	if !d.Whole(alice, own, t0()) {
 		t.Fatal("a connect with its own name lost it to the resolver's mark")
 	}
-	if !d.Whole(alice, borrowed, t0().Add(names.MaxLife)) {
-		t.Fatal("the resolver's mark outlived MaxLife")
+	if !d.Whole(alice, borrowed, t0().Add(names.RelayTail)) {
+		t.Fatal("the resolver's mark outlived RelayTail")
+	}
+}
+
+// A resolver's mark holds while its losses go on and ends RelayTail after
+// the last one; doctor names it as the resolver over budget. An ordinary
+// account's mark still lasts names.MaxLife.
+func TestDNSReaderResolverMarkIsShortAndRenews(t *testing.T) {
+	const resolved, alice, bob = 990, 1000, 1001
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{resolved: {}, alice: {}, bob: {}}}
+	d := f.reader(&fakeRing{})
+	d.setRelays([]uint32{resolved})
+	now := t0()
+	lose := func(uid uint32, after time.Duration) {
+		t.Helper()
+		now = now.Add(after)
+		a := f.acc[uid]
+		a.Over++
+		f.acc[uid], f.over = a, f.over+1
+		if err := d.drain(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lose(resolved, 0)
+	lose(bob, 0)
+	if c, _ := d.tracker.Losses().Counts(); c[names.WhyRelay] != 1 || c[names.WhyOver] != 1 {
+		t.Fatalf("counts %v", c)
+	}
+	for range 10 { // a flood that goes on for 40 minutes
+		lose(resolved, 4*time.Minute)
+	}
+	if d.Whole(alice, nil, now.Add(names.RelayTail-time.Second)) {
+		t.Fatal("the resolver's mark ended while its losses went on")
+	}
+	if !d.Whole(alice, nil, now.Add(names.RelayTail)) {
+		t.Fatal("the resolver's mark outlived its tail")
+	}
+	if d.Whole(bob, nil, now.Add(names.RelayTail)) {
+		t.Fatal("bob's ordinary mark ended with the resolver's")
+	}
+	if c := completeCheck(d.tracker.Losses().Counts()); !strings.Contains(c.Message, "1 account(s): resolver over budget") {
+		t.Fatalf("doctor: %q", c.Message)
+	}
+}
+
+// The relays are the resolvers' accounts that exist here, nscd among them;
+// root is in the larger budget but is no relay.
+func TestDNSAccountsFindTheRelays(t *testing.T) {
+	logins := map[string]uint32{"systemd-resolve": 990, "nscd": 28, "root": 0, "dnsmasq": 0}
+	big, relays := dnsAccounts(func(name string) (uint32, bool) { uid, ok := logins[name]; return uid, ok })
+	if !slices.Equal(big, []uint32{0, 990, 28}) || !slices.Equal(relays, []uint32{990, 28}) {
+		t.Fatalf("big %v, relays %v", big, relays)
+	}
+}
+
+// When the ranges need more prefixes than the map holds, every uid of
+// their span counts as one account (fail closed), never each as its own;
+// a uid outside the span keeps its own account; the reader counts the same
+// way as the prefixes it wrote.
+func TestRangesPastTheMapShareOneAccount(t *testing.T) {
+	ranges := []account.Range{{Owner: 1000, Start: 100001, Count: 3}, {Owner: 1001, Start: 200003, Count: 5}}
+	o, prefixes := countAs(ranges, 3)
+	if !o.overflow || len(prefixes) > 64 {
+		t.Fatalf("overflow %v, %d prefixes", o.overflow, len(prefixes))
+	}
+	for uid, want := range map[uint32]uint32{100001: rangesOverflow, 150000: rangesOverflow, 200007: rangesOverflow,
+		100000: 100000, 200008: 200008, 1000: 1000} {
+		got, in := lookupOwner(prefixes, uid)
+		if !in {
+			got = uid
+		}
+		if got != want || o.of(uid) != want {
+			t.Errorf("uid %d: kernel %d, reader %d; want %d", uid, got, o.of(uid), want)
+		}
+	}
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{rangesOverflow: {}}}
+	d := f.reader(&fakeRing{})
+	m := fakeMap{}
+	d.setOwners = func(r []account.Range) (owners, error) {
+		o, p := countAs(r, 3)
+		for k, v := range p {
+			m[k] = v
+		}
+		return o, nil
+	}
+	d.setRanges(ranges)
+	f.over, f.acc[rangesOverflow] = 1, dnsAccount{Over: 1}
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
+	}
+	if d.Whole(100002, nil, t0()) || d.Whole(200004, nil, t0()) || !d.Whole(1000, nil, t0()) {
+		t.Fatal("the shared overflow account is not marked for its uids alone")
 	}
 }
