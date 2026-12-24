@@ -2872,13 +2872,16 @@ func dnsFloodClient() error {
 	sub := os.Getenv(floodUIDEnv)
 	if sub != "" {
 		// Root of a user namespace whose uid 0 is the host's uid sub, as
-		// newuidmap maps a subordinate uid.
+		// newuidmap maps a subordinate uid. A new user namespace changes
+		// no uid: the child keeps the host's root until it sets uid 0
+		// inside, which the mapping makes the host's uid sub.
 		id, err := strconv.Atoi(sub)
 		if err != nil {
 			return err
 		}
 		m := []syscall.SysProcIDMap{{ContainerID: 0, HostID: id, Size: 1}}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, UidMappings: m, GidMappings: m}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, UidMappings: m, GidMappings: m,
+			Credential: &syscall.Credential{Uid: 0, Gid: 0, NoSetGroups: true}}
 	}
 	out, err := cmd.Output()
 	if err != nil && sub != "" {

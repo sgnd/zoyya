@@ -317,28 +317,28 @@ func TestDNSReaderMarksTheAccountThatLost(t *testing.T) {
 		}
 	}
 	step(0)
-	if !d.Whole(alice, nil, now) || !d.Whole(bob, nil, now) {
+	if !d.Whole(alice, now) || !d.Whole(bob, now) {
 		t.Fatal("not whole before any loss")
 	}
 	f.over, f.acc[bob] = 3, dnsAccount{Over: 3}
 	step(time.Second)
-	if !d.Whole(alice, nil, now) || d.Whole(bob, nil, now) {
-		t.Fatalf("after bob's drops: alice %v, bob %v", d.Whole(alice, nil, now), d.Whole(bob, nil, now))
+	if !d.Whole(alice, now) || d.Whole(bob, now) {
+		t.Fatalf("after bob's drops: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 {
 		t.Fatalf("counts %v", c)
 	}
 	f.lost, f.acc[alice] = 1, dnsAccount{Full: 1}
 	step(time.Second)
-	if d.Whole(alice, nil, now) || d.Whole(bob, nil, now) {
+	if d.Whole(alice, now) || d.Whole(bob, now) {
 		t.Fatal("after alice's ring loss both should read not whole")
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 || c[names.WhyFull] != 1 {
 		t.Fatalf("counts %v", c)
 	}
 	step(names.MaxLife - time.Second)
-	if d.Whole(alice, nil, now) || !d.Whole(bob, nil, now) {
-		t.Fatalf("after bob's window: alice %v, bob %v", d.Whole(alice, nil, now), d.Whole(bob, nil, now))
+	if d.Whole(alice, now) || !d.Whole(bob, now) {
+		t.Fatalf("after bob's window: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
 	}
 }
 
@@ -352,7 +352,7 @@ func TestDNSReaderOtherAccounts(t *testing.T) {
 	if err := d.drain(t0()); err != nil {
 		t.Fatal(err)
 	}
-	if !d.Whole(alice, nil, t0()) || d.Whole(stranger, nil, t0()) {
+	if !d.Whole(alice, t0()) || d.Whole(stranger, t0()) {
 		t.Fatal("the shared slot's loss marked the wrong accounts")
 	}
 }
@@ -373,8 +373,8 @@ func TestDNSReaderUnreadMarksTheAccountsWithTraffic(t *testing.T) {
 	if err := d.drain(t0()); err != nil {
 		t.Fatal(err)
 	}
-	if d.Whole(alice, nil, t0()) || d.Whole(bob, nil, t0()) || !d.Whole(carol, nil, t0()) {
-		t.Fatalf("alice %v, bob %v, carol %v", d.Whole(alice, nil, t0()), d.Whole(bob, nil, t0()), d.Whole(carol, nil, t0()))
+	if d.Whole(alice, t0()) || d.Whole(bob, t0()) || !d.Whole(carol, t0()) {
+		t.Fatalf("alice %v, bob %v, carol %v", d.Whole(alice, t0()), d.Whole(bob, t0()), d.Whole(carol, t0()))
 	}
 	if c, _ := d.tracker.Losses().Counts(); c[names.WhyUnread] != 2 {
 		t.Fatalf("counts %v", c)
@@ -568,92 +568,9 @@ func TestDNSReaderChargesTheOwnerOfASubordinateUID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for uid, want := range map[uint32]bool{ann: false, 100042: false, 165535: false, ben: true, 165536: true} {
-		if got := d.Whole(uid, nil, t0()); got != want {
+		if got := d.Whole(uid, t0()); got != want {
 			t.Errorf("uid %d: whole %v, want %v", uid, got, want)
 		}
-	}
-}
-
-// While a local resolver's account is marked, a connect with no name of
-// its own is not whole: its names came through that resolver. A connect
-// whose own answer gave its name stays whole, and so does every connect
-// once the resolver's mark ends.
-func TestDNSReaderResolverLossFailsClosedForBorrowedNames(t *testing.T) {
-	const resolved, alice = 990, 1000
-	f := &fakeAccounts{acc: map[uint32]dnsAccount{resolved: {}, alice: {}}}
-	d := f.reader(&fakeRing{})
-	d.setRelays([]uint32{resolved})
-	borrowed := []sensor.Name{{Host: "denied.example", TTL: 60}}
-	own := []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}
-	if err := d.drain(t0()); err != nil {
-		t.Fatal(err)
-	}
-	if !d.Whole(alice, borrowed, t0()) || !d.Whole(alice, nil, t0()) {
-		t.Fatal("not whole before any loss")
-	}
-	f.over, f.acc[resolved] = 9, dnsAccount{Over: 9}
-	if err := d.drain(t0()); err != nil {
-		t.Fatal(err)
-	}
-	if d.Whole(alice, borrowed, t0()) || d.Whole(alice, nil, t0()) {
-		t.Fatal("a connect with names from the marked resolver reads whole")
-	}
-	if !d.Whole(alice, own, t0()) {
-		t.Fatal("a connect with its own name lost it to the resolver's mark")
-	}
-	if !d.Whole(alice, borrowed, t0().Add(names.RelayTail)) {
-		t.Fatal("the resolver's mark outlived RelayTail")
-	}
-}
-
-// A resolver's mark holds while its losses go on and ends RelayTail after
-// the last one; doctor names it as the resolver over budget. An ordinary
-// account's mark still lasts names.MaxLife.
-func TestDNSReaderResolverMarkIsShortAndRenews(t *testing.T) {
-	const resolved, alice, bob = 990, 1000, 1001
-	f := &fakeAccounts{acc: map[uint32]dnsAccount{resolved: {}, alice: {}, bob: {}}}
-	d := f.reader(&fakeRing{})
-	d.setRelays([]uint32{resolved})
-	now := t0()
-	lose := func(uid uint32, after time.Duration) {
-		t.Helper()
-		now = now.Add(after)
-		a := f.acc[uid]
-		a.Over++
-		f.acc[uid], f.over = a, f.over+1
-		if err := d.drain(now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	lose(resolved, 0)
-	lose(bob, 0)
-	if c, _ := d.tracker.Losses().Counts(); c[names.WhyRelay] != 1 || c[names.WhyOver] != 1 {
-		t.Fatalf("counts %v", c)
-	}
-	for range 10 { // a flood that goes on for 40 minutes
-		lose(resolved, 4*time.Minute)
-	}
-	if d.Whole(alice, nil, now.Add(names.RelayTail-time.Second)) {
-		t.Fatal("the resolver's mark ended while its losses went on")
-	}
-	if !d.Whole(alice, nil, now.Add(names.RelayTail)) {
-		t.Fatal("the resolver's mark outlived its tail")
-	}
-	if d.Whole(bob, nil, now.Add(names.RelayTail)) {
-		t.Fatal("bob's ordinary mark ended with the resolver's")
-	}
-	if c := completeCheck(d.tracker.Losses().Counts()); !strings.Contains(c.Message, "1 account(s): resolver over budget") {
-		t.Fatalf("doctor: %q", c.Message)
-	}
-}
-
-// The relays are the resolvers' accounts that exist here, nscd among them;
-// root is in the larger budget but is no relay.
-func TestDNSAccountsFindTheRelays(t *testing.T) {
-	logins := map[string]uint32{"systemd-resolve": 990, "nscd": 28, "root": 0, "dnsmasq": 0}
-	big, relays := dnsAccounts(func(name string) (uint32, bool) { uid, ok := logins[name]; return uid, ok })
-	if !slices.Equal(big, []uint32{0, 990, 28}) || !slices.Equal(relays, []uint32{990, 28}) {
-		t.Fatalf("big %v, relays %v", big, relays)
 	}
 }
 
@@ -692,7 +609,7 @@ func TestRangesPastTheMapShareOneAccount(t *testing.T) {
 	if err := d.drain(t0()); err != nil {
 		t.Fatal(err)
 	}
-	if d.Whole(100002, nil, t0()) || d.Whole(200004, nil, t0()) || !d.Whole(1000, nil, t0()) {
+	if d.Whole(100002, t0()) || d.Whole(200004, t0()) || !d.Whole(1000, t0()) {
 		t.Fatal("the shared overflow account is not marked for its uids alone")
 	}
 }

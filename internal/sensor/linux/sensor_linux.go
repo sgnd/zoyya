@@ -405,11 +405,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		dns.setResolvers(dns.tracker.Resolvers())
 		// Root and the resolver's account send for everyone: a budget of
 		// their own. A write that fails leaves them the common budget.
-		big, relays := dnsAccounts(lookupAccount)
-		for _, uid := range big {
+		for _, uid := range bigDNSAccounts() {
 			_ = m.dnsBig.Put(uid, uint8(1))
 		}
-		dns.setRelays(relays)
 		// One person's subordinate uids share the budget of the person.
 		table := s.accounts
 		dns.ranges, dns.setOwners = table.Ranges, writeOwners(m.dnsOwners)

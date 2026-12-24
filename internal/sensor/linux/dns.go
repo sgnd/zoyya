@@ -7,9 +7,6 @@ import (
 	"math/bits"
 	"net/netip"
 	"os"
-	"os/user"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -396,9 +393,6 @@ type dnsReader struct {
 	// stale is how the programs counted before a write of the ranges that
 	// failed, which may still hold for some uids.
 	stale []owners
-	// relays are the accounts of local resolvers other than root, which
-	// fetch names for every account (nss-resolve, nscd).
-	relays []uint32
 	// lost and over read how many DNS records the ring had no room for,
 	// and how many the programs dropped past an account's budget; nil:
 	// none (tests).
@@ -415,14 +409,11 @@ type dnsReader struct {
 }
 
 // Whole tells whether the names the tracker holds at now are all the names
-// DNS answers gave, for a connect of uid with names: none of the DNS
-// records of its account (the owner of its subuid range) was lost within
-// names.MaxLife (names.Losses). Another account's loss does not count,
-// since the names that matter to a connect are the ones its own account
-// asked for, with one exception: a local resolver asks for every account
-// that resolves through it rather than over port 53, so while a resolver's
-// account is marked, a connect with no name of its own (Own) is not whole.
-func (d *dnsReader) Whole(uid uint32, names []sensor.Name, now time.Time) bool {
+// DNS answers gave, for a connect of uid: none of the DNS records of its
+// account (the owner of its subuid range) was lost within names.MaxLife
+// (names.Losses). Another account's loss does not count: the names that
+// matter to a connect are the ones its own account asked for.
+func (d *dnsReader) Whole(uid uint32, now time.Time) bool {
 	losses := d.tracker.Losses()
 	if losses.Lost(d.owners.of(uid), now) {
 		return false
@@ -432,10 +423,7 @@ func (d *dnsReader) Whole(uid uint32, names []sensor.Name, now time.Time) bool {
 			return false
 		}
 	}
-	if slices.ContainsFunc(names, func(n sensor.Name) bool { return n.Own }) {
-		return true
-	}
-	return !slices.ContainsFunc(d.relays, func(r uint32) bool { return losses.Lost(r, now) })
+	return true
 }
 
 // mark charges at now each DNS record the last read let go to its
@@ -505,42 +493,6 @@ func (d *dnsReader) charge(acc map[uint32]dnsAccount, other dnsAccount, now time
 		losses.LoseOthers(known, why, now)
 	}
 	d.accSeen, d.otherSeen = acc, other
-}
-
-// resolverAccounts are the accounts local resolvers run as: those that
-// fetch names for every account over port 53 (systemd-resolved, unbound,
-// dnsmasq, BIND), and nscd, which caches them.
-var resolverAccounts = []string{"systemd-resolve", "unbound", "dnsmasq", "named", "bind", "nscd", "unscd"}
-
-// dnsAccounts are the accounts with the larger DNS budget, root and the
-// local resolvers that lookup finds, and of those the relays: the
-// resolvers, whose loss makes borrowed names unknown.
-func dnsAccounts(lookup func(name string) (uint32, bool)) (big, relays []uint32) {
-	big = []uint32{0}
-	for _, name := range resolverAccounts {
-		if uid, ok := lookup(name); ok && uid != 0 && !slices.Contains(big, uid) {
-			big = append(big, uid)
-			relays = append(relays, uid)
-		}
-	}
-	return big, relays
-}
-
-// lookupAccount finds the uid of a login name on this machine.
-func lookupAccount(name string) (uint32, bool) {
-	u, err := user.Lookup(name)
-	if err != nil {
-		return 0, false
-	}
-	id, err := strconv.ParseUint(u.Uid, 10, 32)
-	return uint32(id), err == nil
-}
-
-// setRelays names the local resolvers' accounts, to the reader and to the
-// losses.
-func (d *dnsReader) setRelays(relays []uint32) {
-	d.relays = relays
-	d.tracker.Losses().SetRelays(relays)
 }
 
 // setRanges gives the programs the subuid ranges, and counts connects as
