@@ -3,8 +3,9 @@ package rules
 import "strings"
 
 // Package managers that put the version in the path of a program. A rule on
-// such a path keeps matching after an upgrade: both paths are read without
-// their version part, and the rest must be equal byte for byte.
+// such a path with an identity pin keeps matching after an upgrade: both
+// paths are read without their version part, the rest must be equal byte for
+// byte, and the pin must match.
 const nixStore = "/nix/store/"
 
 var cellars = []string{
@@ -71,11 +72,10 @@ func nixName(dir string) (string, bool) {
 	return "", false
 }
 
-// samePath compares the path of a rule with the path of a program on Unix.
-func samePath(rule, path string) bool {
-	if rule == path {
-		return true
-	}
+// sameStoreProgram reports whether two paths name the same program of a Nix
+// or Homebrew store, of any version. Paths outside a store are never the
+// same here: they compare exactly elsewhere.
+func sameStoreProgram(rule, path string) bool {
 	a, ok := versionless(rule)
 	if !ok {
 		return false

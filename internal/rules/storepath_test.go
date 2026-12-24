@@ -10,8 +10,8 @@ const (
 	hashB = "9q2xya5k1rjc7sdgvhm3np0lwfz8b4ia"
 )
 
-// A rule on a versioned store path matches the same program of another
-// version, and never a different program.
+// A rule on a versioned store path with a matching hash pin matches the
+// same program of another version, and never a different program.
 func TestMatchStorePathIgnoresVersion(t *testing.T) {
 	nix := "/nix/store/" + hashA + "-curl-8.5.0/bin/curl"
 	brew := "/opt/homebrew/Cellar/curl/8.5.0/bin/curl"
@@ -52,7 +52,7 @@ func TestMatchStorePathIgnoresVersion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := matcherFor(t, ruleDoc("program = \""+tc.rule+"\"\naction = \"deny\""))
+			m := matcherFor(t, ruleDoc("program = \""+tc.rule+"\"\nidentity = \"sha256:"+strings.Repeat("ab", 32)+"\"\naction = \"deny\""))
 			c := baseConn()
 			c.Program.Path = tc.path
 			if d := m.Match(Query{}, c); d.Matched != tc.want {
@@ -62,19 +62,42 @@ func TestMatchStorePathIgnoresVersion(t *testing.T) {
 	}
 }
 
-// The identity pin still decides when the version part is ignored: the
-// package's hash matches, another hash does not.
-func TestMatchStorePathKeepsThePin(t *testing.T) {
-	for _, tc := range []struct {
-		hash string
-		want bool
-	}{{strings.Repeat("ab", 32), true}, {strings.Repeat("cd", 32), false}} {
-		rule := "program = \"/nix/store/" + hashA + "-curl-8.5.0/bin/curl\"\nidentity = \"sha256:" + tc.hash + "\"\naction = \"allow\""
-		m := matcherFor(t, ruleDoc(rule))
-		c := baseConn()
-		c.Program.Path = "/nix/store/" + hashB + "-curl-8.6.0/bin/curl"
-		if d := m.Match(Query{}, c); d.Matched != tc.want {
-			t.Fatalf("pin %s: Matched = %v, want %v", tc.hash[:4], d.Matched, tc.want)
-		}
+// The identity pin decides across versions: the package's signer or hash
+// matches, another does not, and a rule without a pin keeps its exact path.
+func TestMatchStorePathNeedsThePin(t *testing.T) {
+	nix := "/nix/store/" + hashA + "-curl-8.5.0/bin/curl"
+	brew := "/opt/homebrew/Cellar/curl/8.5.0/bin/curl"
+	nixNew := "/nix/store/" + hashB + "-curl-8.6.0/bin/curl"
+	brewNew := "/opt/homebrew/Cellar/curl/8.6.0/bin/curl"
+	hashAB := "\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\""
+	hashCD := "\nidentity = \"sha256:" + strings.Repeat("cd", 32) + "\""
+	signer := "\nidentity = \"signer:Example Corp (ABCDE12345)\""
+	cases := []struct {
+		name, rule, path string
+		change           func(*Program)
+		want             bool
+	}{
+		{"nix path only, other version", "program = \"" + nix + "\"", nixNew, nil, false},
+		{"nix path only, same path", "program = \"" + nix + "\"", nix, nil, true},
+		{"brew path only, other version", "program = \"" + brew + "\"", brewNew, nil, false},
+		{"nix hash matches", "program = \"" + nix + "\"" + hashAB, nixNew, nil, true},
+		{"nix hash differs", "program = \"" + nix + "\"" + hashCD, nixNew, nil, false},
+		{"nix hash not known", "program = \"" + nix + "\"" + hashAB, nixNew, func(p *Program) { p.Hash = "" }, false},
+		{"brew signer matches", "program = \"" + brew + "\"" + signer, brewNew, nil, true},
+		{"brew signer differs", "program = \"" + brew + "\"\nidentity = \"signer:Someone Else\"", brewNew, nil, false},
+		{"brew unsigned", "program = \"" + brew + "\"" + signer, brewNew, func(p *Program) { p.Signature = SignatureNone }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := matcherFor(t, ruleDoc(tc.rule+"\naction = \"allow\""))
+			c := baseConn()
+			c.Program.Path = tc.path
+			if tc.change != nil {
+				tc.change(&c.Program)
+			}
+			if d := m.Match(Query{}, c); d.Matched != tc.want {
+				t.Fatalf("Matched = %v, want %v (decision %+v)", d.Matched, tc.want, d)
+			}
+		})
 	}
 }
