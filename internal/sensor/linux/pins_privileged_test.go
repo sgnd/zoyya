@@ -272,11 +272,18 @@ func TestARestartKeepsTheExecEntriesTheKernelWrote(t *testing.T) {
 // exec_uids is pinned, so a count left behind (a charged entry the sweep
 // removed, an exit that did not uncharge) would outlive a restart. The
 // start rebuilds it from the exec map: an account with no entry goes, and
-// a count far past the entries comes back down to them.
+// a count far past the entries comes back down to them. A process root
+// starts while the programs run holds a charged entry, so root's count is
+// at least 1 after the rebuild: a rebuild that dropped every account would
+// fail too.
 func TestARestartRebuildsTheAccountCounts(t *testing.T) {
 	path, _ := testCgroup(t)
 	pins := pinRoot(t)
 	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
+	pid := sleeper(t) // its exec runs the pinned exec program, which charges root
+	if _, v, ok := pinnedExecEntry(t, pins, layoutVersion, pid); !ok || v.Flags&execCharged == 0 || v.UID != 0 {
+		t.Fatalf("the process root started: entry %+v, %v; want one charged to root", v, ok)
+	}
 	m, err := ebpf.LoadPinnedMap(filepath.Join(newPinFolders(pins, layoutVersion).maps(), execAccountsName), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +301,7 @@ func TestARestartRebuildsTheAccountCounts(t *testing.T) {
 	if err := m.Lookup(ghost, &n); !errors.Is(err, ebpf.ErrKeyNotExist) {
 		t.Fatalf("account %d holds no entry and still counts %d (%v)", ghost, n, err)
 	}
-	if err := m.Lookup(uint32(0), &n); err != nil || n >= leaked {
+	if err := m.Lookup(uint32(0), &n); err != nil || n == 0 || n >= leaked {
 		t.Fatalf("root's count is %d (%v) after the restart, want it rebuilt from its entries", n, err)
 	}
 	t.Logf("root's count after the restart: %d", n)
