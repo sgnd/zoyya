@@ -2,7 +2,7 @@
 
 A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
 
-> **v0.1.1, Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and prunes its log by the `retention` setting. It blocks nothing yet: blocking, macOS and Windows are Coming soon. The changes of each release are in the [changelog](CHANGELOG.md); open work is in the [issues](https://github.com/sgnd/zoyya/issues).
+> **v0.1.2, Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and prunes its log by the `retention` setting. It blocks nothing yet: blocking, macOS and Windows are Coming soon. The changes of each release are in the [changelog](CHANGELOG.md); open work is in the [issues](https://github.com/sgnd/zoyya/issues).
 
 ## What it does
 

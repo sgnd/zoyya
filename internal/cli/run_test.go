@@ -77,8 +77,9 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 		if e.Command != l.Command() {
 			t.Errorf("%q command = %q", l.Command(), e.Command)
 		}
-		if !strings.Contains(e.Error.Hint, "Coming soon") {
-			t.Errorf("%q hint = %q, want it to say Coming soon", l.Command(), e.Error.Hint)
+		// The message says Coming soon; the hint says what to do, once.
+		if e.Error.Message != l.Command()+": Coming soon" || strings.Contains(e.Error.Hint, "Coming soon") {
+			t.Errorf("%q message %q, hint %q; want Coming soon in the message only", l.Command(), e.Error.Message, e.Error.Hint)
 		}
 		if e.Meta.Contract != 1 || e.Meta.Version != "9.9.9" {
 			t.Errorf("%q meta = %+v", l.Command(), e.Meta)

@@ -78,7 +78,7 @@ var systemChecks = map[tier.Key]bool{
 
 func notBuilt(c call) (Result, *out.Error) {
 	return Result{}, out.Errf(out.NotBuilt,
-		"Coming soon: run `zoyya schema` to see every command",
+		"run `zoyya schema` to see every command",
 		"%s: Coming soon", c.leaf.Command())
 }
 
