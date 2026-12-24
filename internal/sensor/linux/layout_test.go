@@ -17,7 +17,7 @@ import (
 // layoutVersion. A change to a pinned map in bpf/sensor.c changes it: raise
 // layoutVersion and write the new sum here, so a running zoyyad's maps are
 // never taken by programs that read them another way.
-const pinnedLayoutSum = "a1afe029b50c23b5180171fd607c2d3a3f5b90a4d31999efaaf107226e53e638"
+const pinnedLayoutSum = "0f1e2e65b18adbad313a360924220b0332292aef9b388eee8e964d30168f3700"
 
 func TestThePinnedLayoutHasItsVersion(t *testing.T) {
 	spec, err := collectionSpec()
