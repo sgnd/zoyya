@@ -103,10 +103,27 @@ func pinnedExecEntry(t *testing.T, pins string, version int, pid int) (execKey, 
 	return execKey{}, execEntry{}, false
 }
 
-// sleeper runs sleep until the test ends, and returns its PID.
+// sleeper runs a copy of sleep on a tmpfs until the test ends, and returns
+// its PID. Not sleep itself: in the VM of the kernel matrix it is on an
+// overlayfs, where the seed writes no exec entry on purpose (stat and the
+// kernel may name another file there), so the seed would have nothing to
+// refill.
 func sleeper(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command(tool("sleep"), "60")
+	src := tool("sleep")
+	var fs unix.Statfs_t
+	if err := unix.Statfs(src, &fs); err == nil {
+		t.Logf("%s is on a file system of type %#x (overlayfs is %#x); the test runs a copy on a tmpfs", src, fs.Type, overlayfsMagic)
+	}
+	bin := filepath.Join(tmpfsDir(t), "sleep")
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "60")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -251,3 +268,4 @@ func TestARestartKeepsTheExecEntriesTheKernelWrote(t *testing.T) {
 		t.Fatalf("after the restart the entry is %+v (%v), want %+v as it was", got, ok, swapped)
 	}
 }
+
