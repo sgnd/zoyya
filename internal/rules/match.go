@@ -176,7 +176,7 @@ func compile(num int, r Rule) (compiled, error) {
 
 	c.kind = rk[rkDest]
 	rk[rkDest] = destClass[c.kind]
-	if c.kind == destRange && wholeSpace(c.spec) {
+	if (c.kind == destRange && wholeSpace(c.spec)) || c.matchesEveryName() {
 		rk[rkDest], rk[rkDestSub1] = destClass[destAny], 0
 	}
 
@@ -210,6 +210,18 @@ func compile(num int, r Rule) (compiled, error) {
 		rk[rkAction] = 3
 	}
 	return c, nil
+}
+
+// matchesEveryName reports whether a glob or a regular expression matches
+// every name, judged by the probe names. Such a pattern ranks as any host.
+func (c *compiled) matchesEveryName() bool {
+	switch c.kind {
+	case destGlob:
+		return matchesEveryName(func(n string) bool { return globMatch(c.glob, n) })
+	case destRegex:
+		return matchesEveryName(c.re.MatchString)
+	}
+	return false
 }
 
 // wholeSpace reports whether a range covers every address of its family. It

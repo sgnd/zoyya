@@ -60,18 +60,22 @@
 //  9. deny over allow over ask.
 //
 // When all of that is equal, the rule that comes first in the file wins.
-// Hide and notify rules never decide: they mark the connection.
+// Hide and notify rules never decide: they never pass or deny a connection,
+// they change only what is shown (hide) or told (notify). The verdict comes
+// from the allow, deny and ask rules alone.
 //
 // # Hosts
 //
 // A host is read as a domain (example.com is that name and every name below
 // it; *.example.com is every name below it), as an exact name, as a glob or as
 // a regular expression. A glob is matched against the whole name, blind to
-// case: * is any run of characters, dots included, and ? is any one
-// character, so example.* matches example.com and also example.attacker.net.
-// A glob ranks as a glob and a regular expression as a regular expression,
-// whatever they match: a pattern that matches every name (?* or .+) still
-// ranks above every address range, so such an allow beats a deny on a range.
+// case: * is any run of characters within one label and ? is any one
+// character, neither crossing a dot, so example.* matches example.com and not
+// example.attacker.net. A glob ranks as a glob and a regular expression as a
+// regular expression, except a pattern that matches every name (a regular
+// expression such as .+): it ranks as any host, below every address range,
+// so a deny on a range beats it. A pattern counts as matching every name when
+// it matches each of a fixed set of unrelated probe names.
 // Write a pattern as narrow as you mean it.
 //
 // Regular expressions are RE2, which runs in time linear in the host, are
