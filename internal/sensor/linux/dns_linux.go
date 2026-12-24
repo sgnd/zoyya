@@ -3,7 +3,11 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"os/user"
 	"runtime"
+	"strconv"
+
+	"github.com/cilium/ebpf"
 
 	"golang.org/x/sys/unix"
 )
@@ -42,4 +46,45 @@ func hostNetns() (uint64, error) {
 		return 0, fmt.Errorf("reading the network namespace's cookie (SO_NETNS_COOKIE, Linux 5.14): %w", err)
 	}
 	return cookie, nil
+}
+
+// readDNSAccounts reads what each account of accounts put on the DNS ring
+// and lost, and the one slot of other.
+func readDNSAccounts(accounts, other *ebpf.Map) (map[uint32]dnsAccount, dnsAccount, error) {
+	out := make(map[uint32]dnsAccount)
+	var (
+		uid uint32
+		a   dnsAccount
+	)
+	it := accounts.Iterate()
+	for it.Next(&uid, &a) && len(out) <= maxDNSAccounts {
+		out[uid] = a
+	}
+	if err := it.Err(); err != nil {
+		return nil, dnsAccount{}, fmt.Errorf("reading the DNS accounts: %w", err)
+	}
+	var o dnsAccount
+	if err := other.Lookup(uint32(0), &o); err != nil {
+		return nil, dnsAccount{}, fmt.Errorf("reading the other DNS accounts: %w", err)
+	}
+	return out, o, nil
+}
+
+// resolverAccounts are the accounts a local resolver runs as.
+var resolverAccounts = []string{"systemd-resolve", "unbound", "dnsmasq", "named", "bind"}
+
+// bigDNSAccounts are root and the accounts of local resolvers that exist
+// here: they send DNS for every account.
+func bigDNSAccounts() []uint32 {
+	out := []uint32{0}
+	for _, name := range resolverAccounts {
+		u, err := user.Lookup(name)
+		if err != nil {
+			continue
+		}
+		if id, err := strconv.ParseUint(u.Uid, 10, 32); err == nil {
+			out = append(out, uint32(id))
+		}
+	}
+	return out
 }

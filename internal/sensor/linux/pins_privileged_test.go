@@ -248,7 +248,20 @@ func TestARestartKeepsTheExecEntriesTheKernelWrote(t *testing.T) {
 	pins := pinRoot(t)
 	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
 	pid := sleeper(t)
-	k, v, ok := pinnedExecEntry(t, pins, layoutVersion, pid)
+	// exec.Cmd.Start returns when the child's close-on-exec pipe closes,
+	// which the kernel does before the exec tracepoint: until the exec
+	// program runs, the entry is the one the fork copied from this
+	// process, which the seed wrote (time 0).
+	var (
+		k  execKey
+		v  execEntry
+		ok bool
+	)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if k, v, ok = pinnedExecEntry(t, pins, layoutVersion, pid); ok && v.Time != 0 || time.Now().After(deadline) {
+			break
+		}
+	}
 	if !ok || v.Time == 0 {
 		t.Fatalf("a process started while zoyyad was stopped: entry %+v, %v; want one the exec program wrote", v, ok)
 	}

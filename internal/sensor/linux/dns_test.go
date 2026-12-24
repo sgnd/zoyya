@@ -166,13 +166,28 @@ func TestHandleRecordTakesTheNamesOfTheDNSRing(t *testing.T) {
 	}
 }
 
-// The reader stops after dnsBatch records, so a flood of DNS records
-// cannot hold up the connect records, and reads the resolvers again
-// every resolversEvery.
+// growingRing adds a record on each read, as a ring a flood keeps filling.
+type growingRing struct {
+	fakeRing
+	add []byte
+}
+
+func (r *growingRing) ReadInto(rec *ringbuf.Record) error {
+	err := r.fakeRing.ReadInto(rec)
+	if err == nil {
+		r.recs = append(r.recs, r.add)
+	}
+	return err
+}
+
+// The reader takes the records that were on the ring when it began, so a
+// ring a flood keeps filling cannot hold up the connect records, and it
+// reads the resolvers again every resolversEvery.
 func TestDNSReaderBounds(t *testing.T) {
-	ring := &fakeRing{}
-	for range dnsBatch + 10 {
-		ring.recs = append(ring.recs, rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, []byte("x")))
+	q := rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, []byte("x"))
+	ring := &growingRing{add: q}
+	for range 10 {
+		ring.recs = append(ring.recs, q)
 	}
 	reads := 0
 	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), resolvers: func() []netip.Addr { reads++; return nil }}
@@ -180,7 +195,7 @@ func TestDNSReaderBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(ring.recs) != 10 {
-		t.Fatalf("%d records left, want 10", len(ring.recs))
+		t.Fatalf("%d records left, want the 10 that came during the read", len(ring.recs))
 	}
 	_ = d.drain(t0().Add(resolversEvery - time.Second))
 	_ = d.drain(t0().Add(resolversEvery))
@@ -208,9 +223,9 @@ func TestReadResolvers(t *testing.T) {
 }
 
 func TestNamesCheck(t *testing.T) {
-	c := namesCheck(nil, []netip.Addr{netip.MustParseAddr("127.0.0.53")}, 3, names.Ignored{NotResolver: 2}, kernelDrops{tooMany: 7})
+	c := namesCheck(nil, []netip.Addr{netip.MustParseAddr("127.0.0.53")}, 3, names.Ignored{NotResolver: 2}, kernelDrops{over: 7})
 	if c.Status != sensor.OK || !strings.Contains(c.Message, "127.0.0.53") || !strings.Contains(c.Message, "3 answer(s) gave names") ||
-		!strings.Contains(c.Message, "2 not from a resolver") || !strings.Contains(c.Message, "7 queries past the share") {
+		!strings.Contains(c.Message, "2 not from a resolver") || !strings.Contains(c.Message, "7 records past the budget") {
 		t.Fatalf("%+v", c)
 	}
 	if c := namesCheck(errors.New("zoyyad runs in a network namespace of its own, not the host's"), nil, 0, names.Ignored{}, kernelDrops{}); c.Status != sensor.Fail || c.Fix == "" {
@@ -261,102 +276,115 @@ func TestProbeNames(t *testing.T) {
 	}
 }
 
-// The names count as whole only when no read let a record go within
-// names.MaxLife: a record lost on the ring, a count that cannot be read, or
-// a read cut at dnsBatch each keep every later connect "name unknown" for
-// that long, the same address included. A query turned away does not: its
-// answer names the address it may lack (TestDNSReaderTurnedAwayIsPerAddress).
-func TestDNSReaderWhole(t *testing.T) {
-	query := func(id uint16) []byte {
-		return rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, dnsMsg(t, id, false, ""))
-	}
-	var lost uint64
-	var lostErr error
-	ring := &fakeRing{}
-	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), lost: func() (uint64, error) { return lost, lostErr }}
+// withUID sets the account of a DNS record.
+func withUID(raw []byte, uid uint32) []byte {
+	binary.LittleEndian.PutUint32(raw[60:], uid)
+	return raw
+}
+
+// fakeAccounts are the kernel's DNS accounts as a test sets them.
+type fakeAccounts struct {
+	acc   map[uint32]dnsAccount
+	other dnsAccount
+	err   error
+	lost  uint64
+	over  uint64
+}
+
+func (f *fakeAccounts) reader(ring ringReader) *dnsReader {
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS),
+		lost:     func() (uint64, error) { return f.lost, f.err },
+		over:     func() (uint64, error) { return f.over, nil },
+		accounts: func() (map[uint32]dnsAccount, dnsAccount, error) { return cloneAccounts(f.acc), f.other, f.err }}
 	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
+	return d
+}
+
+// A record dropped past an account's budget, or lost on a full ring, marks
+// that account alone for names.MaxLife; the other accounts keep whole
+// names. A later loss of another reason updates the reason.
+func TestDNSReaderMarksTheAccountThatLost(t *testing.T) {
+	const alice, bob = 1000, 1001
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{alice: {}, bob: {}}}
+	d := f.reader(&fakeRing{})
 	now := t0()
-	step := func(name string, after time.Duration, want bool) {
+	step := func(after time.Duration) {
 		t.Helper()
 		now = now.Add(after)
 		if err := d.drain(now); err != nil {
 			t.Fatal(err)
 		}
-		if got := d.Whole(curlKey, 9, netip.MustParseAddr("198.51.100.1"), now); got != want {
-			t.Fatalf("%s: Whole = %v, want %v", name, got, want)
-		}
 	}
-	step("nothing happened", 0, true)
-	lost = 3
-	step("records lost", time.Second, false)
-	step("a later connect", time.Minute, false)
-	step("just before the window ends", names.MaxLife-time.Minute-time.Nanosecond, false)
-	step("the window ended", time.Nanosecond, true)
-	lostErr = errors.New("map gone")
-	step("the count cannot be read", time.Second, false)
-	lostErr = nil
-	step("the count reads again, still in the window", time.Second, false)
-	step("past the window", names.MaxLife, true)
-	for i := range dnsBatch + 1 {
-		ring.recs = append(ring.recs, query(uint16(i)))
+	step(0)
+	if !d.Whole(alice, now) || !d.Whole(bob, now) {
+		t.Fatal("not whole before any loss")
 	}
-	step("a read cut at its limit", time.Second, false)
-	step("the rest, past the window", names.MaxLife, true)
+	f.over, f.acc[bob] = 3, dnsAccount{Over: 3}
+	step(time.Second)
+	if !d.Whole(alice, now) || d.Whole(bob, now) {
+		t.Fatalf("after bob's drops: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
+	}
+	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 {
+		t.Fatalf("counts %v", c)
+	}
+	f.lost, f.acc[alice] = 1, dnsAccount{Full: 1}
+	step(time.Second)
+	if d.Whole(alice, now) || d.Whole(bob, now) {
+		t.Fatal("after alice's ring loss both should read not whole")
+	}
+	if c, _ := d.tracker.Losses().Counts(); c[names.WhyOver] != 1 || c[names.WhyFull] != 1 {
+		t.Fatalf("counts %v", c)
+	}
+	step(names.MaxLife - time.Second)
+	if d.Whole(alice, now) || !d.Whole(bob, now) {
+		t.Fatalf("after bob's window: alice %v, bob %v", d.Whole(alice, now), d.Whole(bob, now))
+	}
 }
 
-// curlKey is the owner rawDNS writes.
-var curlKey = sensor.ProcessKey{PID: 42, Start: 12_340_000_000}
+// A loss of the kernel's shared slot marks every account not in its map;
+// an account in the map keeps whole names.
+func TestDNSReaderOtherAccounts(t *testing.T) {
+	const alice, stranger = 1000, 4242
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{alice: {}}}
+	d := f.reader(&fakeRing{})
+	f.over, f.other = 1, dnsAccount{Over: 1}
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Whole(alice, t0()) || d.Whole(stranger, t0()) {
+		t.Fatal("the shared slot's loss marked the wrong accounts")
+	}
+}
 
-// An answer the kernel marks as following a dropped query of its sender
-// makes only its addresses "name unknown"; a fresh whole answer for the
-// name clears that address and no other; a cut answer clears nothing; an
-// unmarked stray answer marks nothing.
-func TestDNSReaderTurnedAwayIsPerAddress(t *testing.T) {
+// When a count or the accounts cannot be read, every account that had a
+// DNS record in this read or the one before is marked, and no other.
+func TestDNSReaderUnreadMarksTheAccountsWithTraffic(t *testing.T) {
+	const alice, bob, carol = 1000, 1001, 1002
 	res := []byte{127, 0, 0, 53}
-	ring := &fakeRing{}
-	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS)}
-	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
-	a, b := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20")
-	now := t0()
-	drain := func() {
-		t.Helper()
-		now = now.Add(time.Second)
-		if err := d.drain(now); err != nil {
-			t.Fatal(err)
-		}
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{}}
+	ring := &fakeRing{recs: [][]byte{withUID(rawDNS(dnsOut, afInet, res, 5, hostNS, dnsCreated, dnsMsg(t, 1, false, "")), alice)}}
+	d := f.reader(ring)
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
 	}
-	whole := func(ip netip.Addr) bool { return d.Whole(sensor.ProcessKey{PID: 7, Start: 1}, 99, ip, now) }
-	ring.recs = append(ring.recs,
-		rawDNS(dnsIn, afInet, res, 5, hostNS, dnsCreated|dnsTurned, dnsMsg(t, 1, true, a.String())),
-		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated|dnsTurned, dnsMsg(t, 2, true, b.String())),
-		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated, dnsMsg(t, 3, true, "192.0.2.30")))
-	drain()
-	if whole(a) || whole(b) {
-		t.Fatal("an address whose query was turned away reads whole")
+	ring.recs = [][]byte{withUID(rawDNS(dnsOut, afInet, res, 6, hostNS, dnsCreated, dnsMsg(t, 2, false, "")), bob)}
+	f.err = errors.New("map gone")
+	if err := d.drain(t0()); err != nil {
+		t.Fatal(err)
 	}
-	if !whole(netip.MustParseAddr("192.0.2.30")) || !whole(netip.MustParseAddr("198.51.100.1")) {
-		t.Fatal("an address no turned answer named reads not whole")
+	if d.Whole(alice, t0()) || d.Whole(bob, t0()) || !d.Whole(carol, t0()) {
+		t.Fatalf("alice %v, bob %v, carol %v", d.Whole(alice, t0()), d.Whole(bob, t0()), d.Whole(carol, t0()))
 	}
-	ring.recs = append(ring.recs,
-		rawDNS(dnsOut, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 4, false, "")),
-		rawDNS(dnsIn, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 4, true, a.String())))
-	drain()
-	if !whole(a) || whole(b) {
-		t.Fatalf("after a fresh answer for a: a %v, b %v", whole(a), whole(b))
+	if c, _ := d.tracker.Losses().Counts(); c[names.WhyUnread] != 2 {
+		t.Fatalf("counts %v", c)
 	}
-	cut := rawDNS(dnsIn, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 5, true, b.String()))
-	binary.LittleEndian.PutUint32(cut[56:], 4000)
-	ring.recs = append(ring.recs, rawDNS(dnsOut, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 5, false, "")), cut)
-	drain()
-	if whole(b) {
-		t.Fatal("a cut answer cleared the loss")
-	}
-	if at, _ := d.tracker.GapAt(); !at.IsZero() {
-		t.Fatal("a turned answer made a machine-wide gap")
-	}
-	// The turned flag on a query is a fault of the object.
-	if _, err := decodeDNS(rawDNS(dnsOut, afInet, res, 8, hostNS, 4, dnsMsg(t, 6, false, ""))); err == nil {
-		t.Fatal("an unknown flag decoded")
+}
+
+// The account of a DNS record is decoded.
+func TestDecodeDNSAccount(t *testing.T) {
+	p, err := decodeDNS(withUID(rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, dnsMsg(t, 1, false, "")), 4242))
+	if err != nil || p.UID != 4242 {
+		t.Fatalf("%+v, %v", p, err)
 	}
 }
 
@@ -402,48 +430,56 @@ func (m fakeMap) Put(k, v any) error { m[k] = v; return nil }
 func (m fakeMap) Delete(k any) error { delete(m, k); return nil }
 
 func TestCompleteCheck(t *testing.T) {
-	now := t0()
-	if c := completeCheck(time.Time{}, "", 0, 0, now); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
+	if c := completeCheck([names.NumWhy]int{}, false); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
 		t.Fatalf("%+v", c)
 	}
-	if c := completeCheck(time.Time{}, "", 3, 1, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "3 address(es)") ||
-		!strings.Contains(c.Message, "1 program(s)") {
-		t.Fatalf("%+v", c)
-	}
-	if c := completeCheck(now.Add(-time.Hour), names.GapManySenders, 3, 0, now); c.Status != sensor.Fail ||
-		!strings.Contains(c.Message, "every address") || !strings.Contains(c.Message, names.GapManySenders) {
-		t.Fatalf("%+v", c)
-	}
-	if c := completeCheck(now.Add(-names.MaxLife), names.GapRing, 0, 0, now); c.Status != sensor.OK {
-		t.Fatalf("a window that ended: %+v", c)
+	var by [names.NumWhy]int
+	by[names.WhyOver], by[names.WhyFull] = 2, 1
+	c := completeCheck(by, true)
+	for _, part := range []string{"2 account(s): " + names.WhyOver.Text(), "1 account(s): " + names.WhyFull.Text(), "every account past the first 4096"} {
+		if c.Status != sensor.Fail || !strings.Contains(c.Message, part) {
+			t.Errorf("%q lacks %q", c.Message, part)
+		}
 	}
 }
 
-// After a loss, a later connect to the address whose answer was lost gets
-// "name unknown", not "no name".
+// After a loss of the connect's account, its connects read "name
+// unknown", not "no name", for names.MaxLife; another account's connects
+// keep whole names.
 func TestHandleRecordAfterALossNamesUnknown(t *testing.T) {
-	var lost uint64
-	ring := &fakeRing{}
-	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), lost: func() (uint64, error) { return lost, nil }}
-	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
+	f := &fakeAccounts{acc: map[uint32]dnsAccount{1000: {}}}
+	d := f.reader(&fakeRing{})
 	var sink sliceSink
 	recs := &records{host: fakeProcs{}, lineage: sensor.NewLineage(16), sink: &sink,
 		procLost: func() (uint64, error) { return 0, nil }, dns: d}
-	connect := func(at time.Time) sensor.Event {
+	connect := func(uid uint32, at time.Time) sensor.Event {
 		t.Helper()
-		if err := recs.handle(rawEvent(afInet, 6, []byte{192, 0, 2, 10}, 443), at); err != nil {
+		raw := rawEvent(afInet, 6, []byte{192, 0, 2, 10}, 443)
+		binary.LittleEndian.PutUint32(raw[60:], uid)
+		if err := recs.handle(raw, at); err != nil {
 			t.Fatal(err)
 		}
 		return sink[len(sink)-1]
 	}
-	if ev := connect(t0()); !ev.NamesWhole {
+	if ev := connect(1000, t0()); !ev.NamesWhole {
 		t.Fatal("whole before any loss")
 	}
-	lost = 1 // the answer for 192.0.2.10 found no room on the ring
-	if ev := connect(t0().Add(time.Second)); ev.NamesWhole || len(ev.Names) != 0 {
+	f.lost, f.acc[1000] = 1, dnsAccount{Full: 1} // its answer found no room on the ring
+	if ev := connect(1000, t0().Add(time.Second)); ev.NamesWhole || len(ev.Names) != 0 {
 		t.Fatalf("connect at the loss %+v", ev)
 	}
-	if ev := connect(t0().Add(time.Hour)); ev.NamesWhole {
-		t.Fatal("a later connect to the same address read no name")
+	if ev := connect(1000, t0().Add(time.Hour)); ev.NamesWhole {
+		t.Fatal("a later connect of the account read no name")
 	}
+	if ev := connect(1001, t0().Add(time.Hour)); !ev.NamesWhole {
+		t.Fatal("another account lost its whole names")
+	}
+}
+
+func cloneAccounts(m map[uint32]dnsAccount) map[uint32]dnsAccount {
+	out := make(map[uint32]dnsAccount, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

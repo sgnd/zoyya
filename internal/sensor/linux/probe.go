@@ -85,6 +85,7 @@ var helperNames = map[asm.BuiltinFunc]string{
 	asm.FnCurrentTaskUnderCgroup: "bpf_current_task_under_cgroup",
 	asm.FnKtimeGetBootNs:         "bpf_ktime_get_boot_ns",
 	asm.FnKtimeGetNs:             "bpf_ktime_get_ns",
+	asm.FnGetSocketUid:           "bpf_get_socket_uid",
 	asm.FnSkbLoadBytes:           "bpf_skb_load_bytes",
 	asm.FnRingbufReserve:         "bpf_ringbuf_reserve",
 	asm.FnRingbufSubmit:          "bpf_ringbuf_submit",

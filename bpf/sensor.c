@@ -26,8 +26,9 @@
 // cgroup tree sends to port 53 or receives from it, copy the DNS message
 // with the socket's cookie, network namespace and last connect onto a ring
 // of their own, from which the daemon reads host names. They drop a record
-// whose peer is not a resolver zoyyad takes answers from, and a query past
-// the share of its process, so one program cannot fill that ring.
+// whose peer is not a resolver zoyyad takes answers from, and a record
+// past the budget of the account that owns its socket, so one account
+// cannot fill that ring.
 //
 // Every program has one exit. The exit of a socket program and of the DNS
 // ingress program returns 1 (allow); a process program's and the
@@ -227,6 +228,7 @@ static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
 static __u64 (*bpf_get_current_task)(void) = (void *)35;
 static long (*bpf_current_task_under_cgroup)(void *map, __u32 index) = (void *)37;
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)46;
+static __u32 (*bpf_get_socket_uid)(void *skb) = (void *)47;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)80;
 static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (void *)113;
 static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
@@ -645,14 +647,10 @@ struct kernel_udp {
 // namespace it lives in for its whole life.
 #define DNS_CREATED 1
 
-// DNS_TURNED: an answer to a sender that had a query dropped within
-// DNS_TURNED_WINDOW ns, so it may be the answer of the dropped query.
-#define DNS_TURNED 2
-#define DNS_TURNED_WINDOW 10000000000ULL
-
 // dns_events is the ring of the DNS records, apart from events, so that a
 // flood of packets from port 53 can push out no connect or process record.
-// A full ring loses the DNS record, and dns_lost counts it.
+// A full ring loses the DNS record: dns_lost counts it, and so does the
+// account of the record's socket.
 struct {
 	int (*type)[BPF_MAP_TYPE_RINGBUF];
 	int (*max_entries)[DNS_RING_SIZE];
@@ -696,42 +694,57 @@ struct {
 	__u32 *value;
 } dns_filter SEC(".maps");
 
-// DNS_QUERIES is how many queries one process, or one socket with no last
-// connect, may put on the ring in DNS_QUERY_WINDOW ns. A query past it is
-// dropped and counted, and zoyyad treats the names of its answer as lost.
-// Answers are never dropped here: a dropped answer would hide its address.
-#define DNS_QUERIES 256
-#define DNS_QUERY_WINDOW 1000000000ULL
+// DNS_RECORDS is how many DNS records one account may put on the ring in
+// DNS_WINDOW ns, queries and answers alike; DNS_RECORDS_BIG for an account
+// in dns_big (root and the resolver's account). A record past it is dropped
+// and counted against its account, so one account cannot fill the ring.
+#define DNS_RECORDS 256
+#define DNS_RECORDS_BIG 2048
+#define DNS_WINDOW 1000000000ULL
 
-// DNS_SENDERS is how many senders dns_rates holds; an LRU.
-#define DNS_SENDERS 8192
+// DNS_ACCOUNTS is how many accounts dns_accounts holds. An account past
+// them shares the one slot of dns_other_accounts.
+#define DNS_ACCOUNTS 4096
 
-// dns_sender names who sends a query: a process (its start and PID), or,
-// for a socket with no last connect, the socket (start 0 and its cookie).
-struct dns_sender {
-	__u64 start;
-	__u64 id;
+// dns_account is what one account put on the ring, and what it lost.
+// internal/sensor/linux mirrors it.
+struct dns_account {
+	__u64 since; // ns, bpf_ktime_get_ns: the start of the window
+	__u64 n;     // records in the window
+	__u64 over;  // records dropped past the account's budget, since the load
+	__u64 full;  // records the ring had no room for, since the load
 };
 
-// dns_rate is how many queries a sender put on the ring since since, and
-// when it last had one dropped.
-struct dns_rate {
-	__u64 since;  // ns, bpf_ktime_get_ns
-	__u64 n;
-	__u64 turned; // ns, bpf_ktime_get_ns; 0: never
-};
-
+// dns_accounts: the account (the uid that owns the socket) to its records.
 struct {
-	int (*type)[BPF_MAP_TYPE_LRU_HASH];
-	int (*max_entries)[DNS_SENDERS];
-	struct dns_sender *key;
-	struct dns_rate *value;
-} dns_rates SEC(".maps");
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[DNS_ACCOUNTS];
+	__u32 *key;
+	struct dns_account *value;
+} dns_accounts SEC(".maps");
+
+// dns_other_accounts is the one slot of every account dns_accounts had no
+// room for.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	struct dns_account *value;
+} dns_other_accounts SEC(".maps");
+
+// dns_big holds the accounts with the budget DNS_RECORDS_BIG; zoyyad
+// writes it.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[16];
+	__u32 *key;
+	__u8 *value;
+} dns_big SEC(".maps");
 
 // The slots of dns_dropped, which counts per CPU the DNS records dropped
 // before the ring.
 #define DNS_DROP_NOT_RESOLVER 0 // the peer is not in dns_resolvers
-#define DNS_DROP_TOO_MANY 1     // a query past DNS_QUERIES of its sender
+#define DNS_DROP_OVER 1         // a record past its account's budget
 
 struct {
 	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
@@ -752,10 +765,10 @@ struct dns_event {
 	__u16 family;      // 2: IPv4, 10: IPv6
 	__u8 dir;          // DNS_OUT or DNS_IN
 	__u8 protocol;     // 6: TCP, 17: UDP
-	__u8 flags;        // DNS_CREATED, DNS_TURNED
+	__u8 flags;        // DNS_CREATED
 	__u8 pad;
 	__u32 wire_len;    // bytes of the message in the packet, before the cut to DNS_DATA
-	__u32 pad2;
+	__u32 uid;         // the account that owns the socket
 	__u8 data[DNS_DATA]; // UDP: the message; TCP: the segment, with the message's length first
 };
 
@@ -1451,60 +1464,49 @@ static __always_inline int from_resolver(__u16 family, __u8 *peer)
 	return ok;
 }
 
-// sender_of is who sends on the socket with cookie, whose entry is s: the
-// process of its last connect, or the socket.
-static __always_inline void sender_of(__u64 cookie, struct sock_entry *s, struct dns_sender *k)
+// account_of is the entry of the account uid: its own, a new one, or the
+// slot of the accounts dns_accounts has no room for. NULL only when a map
+// lookup fails.
+static __always_inline struct dns_account *account_of(__u32 uid)
 {
-	k->start = 0;
-	k->id = cookie;
-	if (s && s->last.time) {
-		k->start = s->last.start_boottime;
-		k->id = s->last.tgid;
+	struct dns_account fresh = {}, *a;
+	__u32 zero = 0;
+
+	a = bpf_map_lookup_elem(&dns_accounts, &uid);
+	if (!a) {
+		bpf_map_update_elem(&dns_accounts, &uid, &fresh, BPF_NOEXIST);
+		a = bpf_map_lookup_elem(&dns_accounts, &uid);
 	}
+	if (!a)
+		a = bpf_map_lookup_elem(&dns_other_accounts, &zero);
+	return a;
 }
 
-// query_allowed tells whether the sender of a query on the socket with
-// cookie, whose entry is s, has room for it within DNS_QUERIES, and counts
-// it. A query past it notes the time it was dropped.
-static __always_inline int query_allowed(__u64 cookie, struct sock_entry *s)
+// within_budget tells whether account a, of uid, has room for one more
+// record in its window, and counts it; a record past it counts as over.
+// A NULL a has no room.
+static __always_inline int within_budget(struct dns_account *a, __u32 uid)
 {
-	struct dns_sender k = {};
-	struct dns_rate fresh = {}, *r;
-	__u64 now = bpf_ktime_get_ns();
-	int ok = 1;
+	__u64 now = bpf_ktime_get_ns(), budget = DNS_RECORDS;
+	int ok = 0;
 
-	sender_of(cookie, s, &k);
-	r = bpf_map_lookup_elem(&dns_rates, &k);
-	if (r && now - r->since < DNS_QUERY_WINDOW) {
-		// The add returns nothing: an add that fetches needs Linux 5.12.
-		if (r->n >= DNS_QUERIES) {
-			ok = 0;
-			r->turned = now;
-		} else {
-			__sync_fetch_and_add(&r->n, 1);
+	if (bpf_map_lookup_elem(&dns_big, &uid))
+		budget = DNS_RECORDS_BIG;
+	if (a) {
+		if (now - a->since >= DNS_WINDOW) {
+			// A race between CPUs here lets a few records more through.
+			a->since = now;
+			a->n = 0;
 		}
-	} else {
-		fresh.since = now;
-		fresh.n = 1;
-		fresh.turned = r ? r->turned : 0;
-		bpf_map_update_elem(&dns_rates, &k, &fresh, BPF_ANY);
+		// The adds return nothing: an add that fetches needs Linux 5.12.
+		if (a->n < budget) {
+			__sync_fetch_and_add(&a->n, 1);
+			ok = 1;
+		} else {
+			__sync_fetch_and_add(&a->over, 1);
+		}
 	}
 	return ok;
-}
-
-// was_turned tells whether the sender on the socket with cookie, whose
-// entry is s, had a query dropped within DNS_TURNED_WINDOW.
-static __always_inline int was_turned(__u64 cookie, struct sock_entry *s)
-{
-	struct dns_sender k = {};
-	struct dns_rate *r;
-	int turned = 0;
-
-	sender_of(cookie, s, &k);
-	r = bpf_map_lookup_elem(&dns_rates, &k);
-	if (r && r->turned && bpf_ktime_get_ns() - r->turned < DNS_TURNED_WINDOW)
-		turned = 1;
-	return turned;
 }
 
 // capture copies the DNS message of the packet at skb onto dns_events, when
@@ -1522,6 +1524,8 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 	__u8 proto = 0;
 	struct dns_event *e;
 	struct sock_entry *s = 0;
+	struct dns_account *a = 0;
+	__u32 uid = 0;
 
 	if (bpf_skb_load_bytes(skb, 0, ip, 20) == 0) {
 		if ((ip[0] >> 4) == 4) {
@@ -1561,29 +1565,29 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 		n = 0;
 	}
 	if (n > 0) {
-		cookie = bpf_get_socket_cookie(skb);
-		s = bpf_map_lookup_elem(&sock_map, &cookie);
-		if (dir == DNS_OUT && !query_allowed(cookie, s)) {
-			count(&dns_dropped, DNS_DROP_TOO_MANY);
+		uid = bpf_get_socket_uid(skb);
+		a = account_of(uid);
+		if (!within_budget(a, uid)) {
+			count(&dns_dropped, DNS_DROP_OVER);
 			n = 0;
 		}
 	}
 	if (n > 0) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (e) {
+			cookie = bpf_get_socket_cookie(skb);
+			s = bpf_map_lookup_elem(&sock_map, &cookie);
 			e->cookie = cookie;
+			e->uid = uid;
 			e->netns = 0;
 			e->owner_start = 0;
 			e->owner_tgid = 0;
 			e->flags = 0;
 			e->pad = 0;
-			e->pad2 = 0;
-			if (dir == DNS_IN && was_turned(cookie, s))
-				e->flags = DNS_TURNED;
 			if (s) {
 				if (s->created) {
 					e->netns = s->netns;
-					e->flags |= DNS_CREATED;
+					e->flags = DNS_CREATED;
 				}
 				if (s->last.time) {
 					e->owner_tgid = s->last.tgid;
@@ -1619,6 +1623,8 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 				bpf_ringbuf_discard(e, 0);
 		} else {
 			count(&dns_lost, 0);
+			if (a)
+				__sync_fetch_and_add(&a->full, 1);
 		}
 	}
 }

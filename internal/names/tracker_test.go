@@ -176,7 +176,7 @@ func TestTrackerBoundsTheQueries(t *testing.T) {
 	tr := newTracker()
 	q := query(t, 1, "a.example.")
 	for i := range MaxQueries + 1 {
-		tr.Packet(Packet{Out: true, Cookie: uint64(i), Netns: hostNS, Peer: resolver, Payload: q}, t0)
+		tr.Packet(Packet{Out: true, Cookie: uint64(i), Netns: hostNS, UID: uint32(i / QueriesPerAccount), Peer: resolver, Payload: q}, t0)
 	}
 	if _, ign := tr.Counts(); ign.TooMany != 1 || len(tr.queries) != MaxQueries {
 		t.Fatalf("ignored %+v, %d waiting", ign, len(tr.queries))

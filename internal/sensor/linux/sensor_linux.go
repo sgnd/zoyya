@@ -142,13 +142,11 @@ func (s *Sensor) Checks() []sensor.Check {
 		var dropped kernelDrops
 		if m := s.live; m != nil {
 			dropped.notResolver, _ = perCPUSum(m.dnsDropped, dnsDropNotResolver)
-			dropped.tooMany, _ = perCPUSum(m.dnsDropped, dnsDropTooMany)
+			dropped.over, _ = perCPUSum(m.dnsDropped, dnsDropOver)
 		}
 		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign, dropped))
 		if s.namesOff == nil {
-			at, why := s.names.GapAt()
-			addrs, senders := s.names.LostCounts()
-			checks = append(checks, completeCheck(at, why, addrs, senders, time.Now()))
+			checks = append(checks, completeCheck(s.names.Losses().Counts()))
 		}
 	}
 	if s.host != nil {
@@ -184,7 +182,9 @@ type objectMaps struct {
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
 	dnsResolvers, dnsFilter  *ebpf.Map
-	dnsRates, dnsDropped     *ebpf.Map
+	dnsDropped               *ebpf.Map
+	dnsAccounts, dnsOther    *ebpf.Map
+	dnsBig                   *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -198,7 +198,8 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
-		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsRatesMap: &m.dnsRates, dnsDroppedMap: &m.dnsDropped,
+		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
+		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig,
 		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
@@ -390,11 +391,15 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	dns := s.openNames(dnsRd, namesErr)
 	if dns != nil {
 		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
+		dns.over = func() (uint64, error) { return perCPUSum(m.dnsDropped, dnsDropOver) }
+		dns.accounts = func() (map[uint32]dnsAccount, dnsAccount, error) { return readDNSAccounts(m.dnsAccounts, m.dnsOther) }
 		dns.setKernel = kernelResolvers(m.dnsResolvers, m.dnsFilter)
 		dns.setResolvers(dns.tracker.Resolvers())
-		// The pinned count may hold losses of an earlier run: start from it.
-		dns.mark(false, time.Now())
-		dns.tracker.NoteGap(time.Time{}, "")
+		// Root and the resolver's account send for everyone: a budget of
+		// their own. A write that fails leaves them the common budget.
+		for _, uid := range bigDNSAccounts() {
+			_ = m.dnsBig.Put(uid, uint8(1))
+		}
 	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
@@ -457,7 +462,8 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 func dnsMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
-		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsRatesMap: m.dnsRates, dnsDroppedMap: m.dnsDropped,
+		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsDroppedMap: m.dnsDropped,
+		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig,
 		standing4Name: m.standing4, standing6Name: m.standing6,
 	}
 }

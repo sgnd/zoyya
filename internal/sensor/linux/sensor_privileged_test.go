@@ -35,6 +35,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
@@ -2792,12 +2793,13 @@ func TestTheHostNamespaceIsJudgedPerThread(t *testing.T) {
 	}
 }
 
-// floodQueries is how many queries the flooding child sends at once: past
-// the kernel's 256 a second for one program, and with their answers still
-// within the DNS ring (about 800 records), so no record is lost.
-const floodQueries = 280
+// floodQueries is how many queries the flooding child sends at once: far
+// past the kernel's budget of one account (dnsRecords a second), so drops
+// come however slow the machine is.
+const floodQueries = 4 * dnsRecords
 
-// dnsFloodChild, a child of dnsFloodClient in its network namespace, sends
+// dnsFloodChild, a child of dnsFloodClient in its network namespace that
+// runs as nobody, sends
 // floodQueries queries for flood.example on one connected socket, takes
 // the answers that come within a second, connects to 127.0.0.20 port 443
 // and says its PID.
@@ -2833,7 +2835,9 @@ func dnsFloodChild() error {
 
 // dnsFloodClient, in its new network namespace, starts the test resolver,
 // says the cookie of its namespace, and waits for the test. Then a child
-// floods the resolver (dnsFloodChild); after it, this process asks for
+// that runs as nobody, from the copy of the test binary every account may
+// run (publicBinEnv), floods the resolver (dnsFloodChild); after it, this
+// process, root, asks for
 // allowed.example and connects to its address (127.0.0.10). It says what
 // both did, and waits for the end of stdin.
 func dnsFloodClient() error {
@@ -2861,12 +2865,9 @@ func dnsFloodClient() error {
 	}
 	in := bufio.NewReader(os.Stdin)
 	waitForTheTest(in)
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(self, "-test.run=^$")
+	cmd := exec.Command(os.Getenv(publicBinEnv), "-test.run=^$")
 	cmd.Env, cmd.Stderr = withMode("dnsfloodchild"), os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("the flooding child: %w", err)
@@ -2886,14 +2887,15 @@ func dnsFloodClient() error {
 	return nil
 }
 
-// The DNS programs hold one program to its share of queries: a child that
-// floods the resolver has queries dropped in the kernel, and its connect
-// after the flood reads "name unknown" (its names are not whole). A
-// program that asks after the flood still gets its name, whole, and the
-// machine-wide window stays shut; doctor counts the dropped queries.
-func TestADNSFloodStaysWithItsProgram(t *testing.T) {
+// The DNS programs hold one account to its budget: a child of nobody that
+// floods the resolver has records dropped in the kernel, and nobody's
+// connect after the flood reads "name unknown" (its names are not whole),
+// whatever later answers say. Root, which asks after the flood, still gets
+// its name, whole; doctor counts the drops and names one account.
+func TestADNSFloodStaysWithItsAccount(t *testing.T) {
 	path, cg := testCgroup(t)
-	c := startClient(t, cg, clientSpec{mode: "dnsflood"})
+	_, bin := publicCopy(t)
+	c := startClient(t, cg, clientSpec{mode: "dnsflood", env: []string{publicBinEnv + "=" + bin}})
 	sink := make(chanSink, 4096)
 	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns,
 		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
@@ -2922,8 +2924,8 @@ func TestADNSFloodStaysWithItsProgram(t *testing.T) {
 			switch {
 			case ev.Process.PID == uint32(res.Child) && ev.IP.String() == res.Flooded:
 				flooded = true
-				if ev.NamesWhole {
-					t.Errorf("the flooder's connect reads whole names: %+v", ev)
+				if ev.UID != nobody || ev.NamesWhole {
+					t.Errorf("the flooder's connect: uid %d, whole %v; want nobody, not whole", ev.UID, ev.NamesWhole)
 				}
 			case ev.Process.PID == uint32(res.PID) && ev.IP.String() == res.Real:
 				asked = true
@@ -2936,7 +2938,7 @@ func TestADNSFloodStaysWithItsProgram(t *testing.T) {
 			t.Fatalf("no connect: flooded %v, asked %v", flooded, asked)
 		}
 	}
-	dropped := regexp.MustCompile(`(\d+) queries past the share of one program`)
+	dropped := regexp.MustCompile(`(\d+) records past the budget of one account`)
 	var seen bool
 	for _, ch := range s.Checks() {
 		switch ch.Name {
@@ -2947,8 +2949,8 @@ func TestADNSFloodStaysWithItsProgram(t *testing.T) {
 			}
 		case sensor.NamesCompleteCheck:
 			seen = true
-			if strings.Contains(ch.Message, "every address") {
-				t.Errorf("one program's flood opened the machine-wide window: %q", ch.Message)
+			if !strings.Contains(ch.Message, "1 account(s): "+names.WhyOver.Text()) || strings.Contains(ch.Message, "every account") {
+				t.Errorf("doctor: %q; want one account past its budget, no other accounts", ch.Message)
 			}
 		}
 	}

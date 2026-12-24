@@ -196,8 +196,9 @@ type records struct {
 //
 // Before a connect takes its host names, the DNS ring is read: a program
 // received its answer before it connected, so the answer is on that ring
-// already. The names count as whole only when no record was let go for as
-// long as a name is kept (dnsReader.Whole).
+// already. The names count as whole only when no DNS record of the
+// connect's account was let go for as long as a name is kept
+// (dnsReader.Whole).
 func (r *records) handle(raw []byte, now time.Time) error {
 	if len(raw) == procRecordSize {
 		p, err := decodeProcRecord(raw)
@@ -231,7 +232,7 @@ func (r *records) handle(raw []byte, now time.Time) error {
 			r.dns.tracker.Sent(ev.Cookie, ev.Process, now)
 		}
 		ev.Names = r.dns.tracker.Names(ev.Process, ev.IP, now)
-		ev.NamesWhole = r.dns.Whole(ev.Process, ev.Cookie, ev.IP, now)
+		ev.NamesWhole = r.dns.Whole(ev.UID, now)
 	}
 	r.sink.Observe(ev)
 	return nil
