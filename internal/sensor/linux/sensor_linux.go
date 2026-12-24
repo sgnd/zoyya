@@ -18,6 +18,7 @@ import (
 	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -52,6 +53,9 @@ type Options struct {
 	// their entries while zoyyad restarts or upgrades. "" pins nothing:
 	// the programs end with zoyyad, and its maps with them.
 	Pins string
+	// Accounts names the person each uid counts as for the DNS budget; nil:
+	// the system's /etc/passwd and /etc/subuid.
+	Accounts *account.Table
 }
 
 // Sensor sees each outgoing connect, each UDP send with an address, and the
@@ -62,6 +66,7 @@ type Sensor struct {
 	netns     uint64
 	resolvers []netip.Addr
 	pins      *pinFolders // nil: nothing is pinned
+	accounts  *account.Table
 	// beforeRetire runs once the new links are attached and pinned, before
 	// the older ones are removed; an error ends Run there, as a crash
 	// would. Only tests set it.
@@ -84,17 +89,17 @@ type Sensor struct {
 // liveMaps are the maps of the object that Checks, Socket, KernelSockets
 // and LastLoss read.
 type liveMaps struct {
-	connLost, procLost *ebpf.Map
-	connLostTime       *ebpf.Map
-	sendSkipped        *ebpf.Map
-	execMisses         *ebpf.Map
-	execShareUID       *ebpf.Map
-	sockMap, execMap   *ebpf.Map
-	unmarkedFull       *ebpf.Map
-	dnsLost            *ebpf.Map
-	fail               *ebpf.Map  // Beat writes it
-	kernelUDP          *link.Iter // nil where the iterator is not loaded
-	seedMissed         uint64     // processes the seed could not write to the exec map
+	connLost, procLost  *ebpf.Map
+	connLostTime        *ebpf.Map
+	sendSkipped         *ebpf.Map
+	execMisses          *ebpf.Map
+	execShareUID        *ebpf.Map
+	sockMap, execMap    *ebpf.Map
+	unmarkedFull        *ebpf.Map
+	dnsLost, dnsDropped *ebpf.Map
+	fail                *ebpf.Map  // Beat writes it
+	kernelUDP           *link.Iter // nil where the iterator is not loaded
+	seedMissed          uint64     // processes the seed could not write to the exec map
 }
 
 // execCheck reads the counts of processes without an exec record.
@@ -112,7 +117,10 @@ func New(o Options) *Sensor {
 	if cg == "" {
 		cg = rootCgroup
 	}
-	s := &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found)}
+	s := &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found), accounts: o.Accounts}
+	if s.accounts == nil {
+		s.accounts = account.System()
+	}
 	if o.Pins != "" {
 		p := newPinFolders(o.Pins, layoutVersion)
 		s.pins = &p
@@ -139,7 +147,15 @@ func (s *Sensor) Checks() []sensor.Check {
 	}
 	if s.names != nil {
 		gave, ign := s.names.Counts()
-		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign))
+		var dropped kernelDrops
+		if m := s.live; m != nil {
+			dropped.notResolver, _ = perCPUSum(m.dnsDropped, dnsDropNotResolver)
+			dropped.over, _ = perCPUSum(m.dnsDropped, dnsDropOver)
+		}
+		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign, dropped))
+		if s.namesOff == nil {
+			checks = append(checks, completeCheck(s.names.Losses().Counts()))
+		}
 	}
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
@@ -173,6 +189,10 @@ type objectMaps struct {
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
+	dnsResolvers, dnsFilter  *ebpf.Map
+	dnsDropped               *ebpf.Map
+	dnsAccounts, dnsOther    *ebpf.Map
+	dnsBig, dnsOwners        *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -186,6 +206,8 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
+		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
+		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig, dnsOwnersMap: &m.dnsOwners,
 		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
@@ -377,14 +399,24 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	dns := s.openNames(dnsRd, namesErr)
 	if dns != nil {
 		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
-		// The pinned count may hold losses of an earlier run: start from it.
-		dns.mark(false, time.Now())
-		dns.gapAt = time.Time{}
+		dns.over = func() (uint64, error) { return perCPUSum(m.dnsDropped, dnsDropOver) }
+		dns.accounts = func() (map[uint32]dnsAccount, dnsAccount, error) { return readDNSAccounts(m.dnsAccounts, m.dnsOther) }
+		dns.setKernel = kernelResolvers(m.dnsResolvers, m.dnsFilter)
+		dns.setResolvers(dns.tracker.Resolvers())
+		// Root and the resolver's account send for everyone: a budget of
+		// their own. A write that fails leaves them the common budget.
+		for _, uid := range bigDNSAccounts() {
+			_ = m.dnsBig.Put(uid, uint8(1))
+		}
+		// One person's subordinate uids share the budget of the person.
+		table := s.accounts
+		dns.ranges, dns.setOwners = table.Ranges, writeOwners(m.dnsOwners)
+		dns.setRanges(table.Ranges(time.Now()))
 	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
-		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
+		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -442,6 +474,8 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 func dnsMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
+		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsDroppedMap: m.dnsDropped,
+		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig, dnsOwnersMap: m.dnsOwners,
 		standing4Name: m.standing4, standing6Name: m.standing6,
 	}
 }

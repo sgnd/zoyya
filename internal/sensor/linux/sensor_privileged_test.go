@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -34,6 +35,8 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/sgnd/zoyya/internal/account"
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
@@ -76,6 +79,9 @@ type clientResult struct {
 	// answer, of a forged answer, and of an answer in another network
 	// namespace.
 	Real, Forged, Elsewhere string
+	// Mode dnsflood: the address the flooding child connected to after its
+	// flood.
+	Flooded string
 	// Missing is the kernel feature (or tool) the client could not use, and
 	// what it got instead; the test then skips, or fails where the run
 	// requires the feature. NoL2TP is the same for the L2TP tunnel of mode
@@ -193,6 +199,10 @@ func helper(mode string) error {
 		return tunnelsClient()
 	case "dns":
 		return dnsClient()
+	case "dnsflood":
+		return dnsFloodClient()
+	case "dnsfloodchild":
+		return dnsFloodChild()
 	case "hostns":
 		return hostNetnsFromTwoThreads()
 	}
@@ -2696,7 +2706,7 @@ func TestHostNamesComeOnlyFromEvidence(t *testing.T) {
 			}
 		}
 	}
-	for _, part := range []string{"1 answer(s) gave names", "1 not from a resolver"} {
+	for _, part := range []string{"1 answer(s) gave names", "dropped in the kernel: 1 not from a resolver"} {
 		if !strings.Contains(doctor, part) {
 			t.Errorf("doctor says %q, want %q", doctor, part)
 		}
@@ -2781,5 +2791,264 @@ func TestTheHostNamespaceIsJudgedPerThread(t *testing.T) {
 	}
 	if res.Here != "" {
 		t.Errorf("on another thread (the moved one the first: %v) hostNetns said %q, want the host's namespace", res.OnLeader, res.Here)
+	}
+}
+
+// floodQueries is how many queries the flooding child sends at once: far
+// past the kernel's budget of one account (dnsRecords a second), so drops
+// come however slow the machine is.
+const floodQueries = 4 * dnsRecords
+
+// dnsFloodChild, a child of dnsFloodClient in its network namespace that
+// runs as nobody, sends
+// floodQueries queries for flood.example on one connected socket, takes
+// the answers that come within a second, connects to 127.0.0.20 port 443
+// and says its PID.
+func dnsFloodChild() error {
+	c, err := net.Dial("udp4", testResolver)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	for i := range floodQueries {
+		q, err := dnsMessage(uint16(100+i), "flood.example.", "")
+		if err != nil {
+			return err
+		}
+		if _, err := c.Write(q); err != nil {
+			return err
+		}
+	}
+	buf := make([]byte, 1500)
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		if _, err := c.Read(buf); err != nil {
+			break
+		}
+	}
+	conn, err := net.Dial("udp4", "127.0.0.20:443")
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid()})
+}
+
+// dnsFloodClient, in its new network namespace, starts the test resolver,
+// says the cookie of its namespace, and waits for the test. Then a child
+// that runs as nobody, from the copy of the test binary every account may
+// run (publicBinEnv), floods the resolver (dnsFloodChild); after it, this
+// process, root, asks for
+// allowed.example and connects to its address (127.0.0.10). It says what
+// both did, and waits for the end of stdin.
+func dnsFloodClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	resolver, err := net.ListenPacket("udp4", testResolver)
+	if err != nil {
+		return err
+	}
+	defer resolver.Close()
+	go serveDNS(resolver, map[string]string{"allowed.example.": "127.0.0.10", "flood.example.": "127.0.0.20"})
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	_, res.Netns, err = cookieOf(fd)
+	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	waitForTheTest(in)
+	cmd := exec.Command(os.Getenv(publicBinEnv), "-test.run=^$")
+	cmd.Env, cmd.Stderr = withMode("dnsfloodchild"), os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: nobody, Gid: nobody}}
+	sub := os.Getenv(floodUIDEnv)
+	if sub != "" {
+		// Root of a user namespace whose uid 0 is the host's uid sub, as
+		// newuidmap maps a subordinate uid. A new user namespace changes
+		// no uid: the child keeps the host's root until it sets uid 0
+		// inside, which the mapping makes the host's uid sub.
+		id, err := strconv.Atoi(sub)
+		if err != nil {
+			return err
+		}
+		m := []syscall.SysProcIDMap{{ContainerID: 0, HostID: id, Size: 1}}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER, UidMappings: m, GidMappings: m,
+			Credential: &syscall.Credential{Uid: 0, Gid: 0, NoSetGroups: true}}
+	}
+	out, err := cmd.Output()
+	if err != nil && sub != "" {
+		res.Missing = "a user namespace with a mapped uid: " + err.Error()
+		if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+			return err
+		}
+		waitForTheTest(in)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the flooding child: %w", err)
+	}
+	var child clientResult
+	if err := json.Unmarshal(out, &child); err != nil {
+		return fmt.Errorf("the flooding child said %q: %w", out, err)
+	}
+	res.Child, res.Flooded = child.PID, "127.0.0.20"
+	if res.Real, err = ask(11, "allowed.example.", true, nil); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(in)
+	return nil
+}
+
+// floodUIDEnv names, for mode dnsflood, the host uid the flooding child
+// runs as, as root of a user namespace; "": nobody, with no namespace.
+const floodUIDEnv = "ZOYYA_SENSOR_TEST_FLOOD_UID"
+
+// A subordinate uid counts as the person who owns its range: a child that
+// runs as uid 200042, which a test /etc/subuid gives to nobody, floods the
+// resolver from a user namespace; the kernel charges nobody, so the
+// child's connect reads "name unknown", and root's name stays whole. Were
+// the uid charged on its own, the connect would read whole: the reader
+// judges it by its owner.
+func TestADNSFloodOfASubordinateUIDMarksItsOwner(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, bin := publicCopy(t)
+	dir := t.TempDir()
+	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subuid, []byte("nobody:200000:65536\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const flooder = 200042
+	c := startClient(t, cg, clientSpec{mode: "dnsflood", env: []string{publicBinEnv + "=" + bin, floodUIDEnv + "=" + strconv.Itoa(flooder)}})
+	sink := make(chanSink, 4096)
+	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns, Accounts: account.NewTable(passwd, subuid),
+		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
+	if _, err := io.WriteString(c.stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := c.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	if res.Missing != "" {
+		skipWithout(t, "user_namespaces", res.Missing)
+	}
+	var flooded, asked bool
+	timeout := time.After(5 * time.Second)
+	for !flooded || !asked {
+		select {
+		case ev := <-sink:
+			if ev.Port != 443 {
+				continue
+			}
+			switch {
+			case ev.Process.PID == uint32(res.Child) && ev.IP.String() == res.Flooded:
+				flooded = true
+				if ev.UID != flooder || ev.NamesWhole {
+					t.Errorf("the subordinate uid's connect: uid %d, whole %v; want %d, not whole", ev.UID, ev.NamesWhole, flooder)
+				}
+			case ev.Process.PID == uint32(res.PID) && ev.IP.String() == res.Real:
+				asked = true
+				if !ev.NamesWhole || len(ev.Names) != 1 {
+					t.Errorf("root's connect: whole %v, names %+v; want whole, one name", ev.NamesWhole, ev.Names)
+				}
+			}
+		case <-timeout:
+			t.Fatalf("no connect: flooded %v, asked %v", flooded, asked)
+		}
+	}
+	for _, ch := range s.Checks() {
+		if ch.Name == sensor.NamesCompleteCheck && !strings.Contains(ch.Message, "1 account(s): "+names.WhyOver.Text()) {
+			t.Errorf("doctor: %q; want one account past its budget", ch.Message)
+		}
+	}
+}
+
+// The DNS programs hold one account to its budget: a child of nobody that
+// floods the resolver has records dropped in the kernel, and nobody's
+// connect after the flood reads "name unknown" (its names are not whole),
+// whatever later answers say. Root, which asks after the flood, still gets
+// its name, whole; doctor counts the drops and names one account.
+func TestADNSFloodStaysWithItsAccount(t *testing.T) {
+	path, cg := testCgroup(t)
+	_, bin := publicCopy(t)
+	c := startClient(t, cg, clientSpec{mode: "dnsflood", env: []string{publicBinEnv + "=" + bin}})
+	sink := make(chanSink, 4096)
+	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns,
+		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
+	if _, err := io.WriteString(c.stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := c.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	if res.Real != "127.0.0.10" || res.Flooded != "127.0.0.20" || res.Child == 0 {
+		t.Fatalf("the client did %+v", res)
+	}
+	var flooded, asked bool
+	timeout := time.After(5 * time.Second)
+	for !flooded || !asked {
+		select {
+		case ev := <-sink:
+			if ev.Port != 443 {
+				continue
+			}
+			switch {
+			case ev.Process.PID == uint32(res.Child) && ev.IP.String() == res.Flooded:
+				flooded = true
+				if ev.UID != nobody || ev.NamesWhole {
+					t.Errorf("the flooder's connect: uid %d, whole %v; want nobody, not whole", ev.UID, ev.NamesWhole)
+				}
+			case ev.Process.PID == uint32(res.PID) && ev.IP.String() == res.Real:
+				asked = true
+				want := []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}
+				if !ev.NamesWhole || !slices.Equal(ev.Names, want) {
+					t.Errorf("the other program's connect: whole %v, names %+v; want whole, %+v", ev.NamesWhole, ev.Names, want)
+				}
+			}
+		case <-timeout:
+			t.Fatalf("no connect: flooded %v, asked %v", flooded, asked)
+		}
+	}
+	dropped := regexp.MustCompile(`(\d+) records past the budget of one account`)
+	var seen bool
+	for _, ch := range s.Checks() {
+		switch ch.Name {
+		case "host names":
+			m := dropped.FindStringSubmatch(ch.Message)
+			if m == nil || m[1] == "0" {
+				t.Errorf("doctor counts no query dropped in the kernel: %q", ch.Message)
+			}
+		case sensor.NamesCompleteCheck:
+			seen = true
+			if !strings.Contains(ch.Message, "1 account(s): "+names.WhyOver.Text()) || strings.Contains(ch.Message, "every account") {
+				t.Errorf("doctor: %q; want one account past its budget, no other accounts", ch.Message)
+			}
+		}
+	}
+	if !seen {
+		t.Error("doctor has no line on complete host names")
 	}
 }

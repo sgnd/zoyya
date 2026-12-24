@@ -92,6 +92,9 @@ func statusText(cliVersion string, d api.StatusData) string {
 			w.more("  why: " + plain(d.Person.Problem))
 		}
 	}
+	if d.Names != nil {
+		w.line("names", plain(d.Names.Message))
+	}
 	w.line("caller", plain(d.Caller.Account)+", "+plain(d.Caller.Kind))
 	return w.b.String()
 }

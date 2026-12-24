@@ -25,7 +25,10 @@
 // below every hook. The DNS programs, on each packet a socket in the
 // cgroup tree sends to port 53 or receives from it, copy the DNS message
 // with the socket's cookie, network namespace and last connect onto a ring
-// of their own, from which the daemon reads host names.
+// of their own, from which the daemon reads host names. They drop a record
+// whose peer is not a resolver zoyyad takes answers from, and a record
+// past the budget of the account that owns its socket, so one account
+// cannot fill that ring.
 //
 // Every program has one exit. The exit of a socket program and of the DNS
 // ingress program returns 1 (allow); a process program's and the
@@ -225,6 +228,7 @@ static long (*bpf_get_current_comm)(void *buf, __u32 size) = (void *)16;
 static __u64 (*bpf_get_current_task)(void) = (void *)35;
 static long (*bpf_current_task_under_cgroup)(void *map, __u32 index) = (void *)37;
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)46;
+static __u32 (*bpf_get_socket_uid)(void *skb) = (void *)47;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)80;
 static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (void *)113;
 static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
@@ -645,7 +649,8 @@ struct kernel_udp {
 
 // dns_events is the ring of the DNS records, apart from events, so that a
 // flood of packets from port 53 can push out no connect or process record.
-// A full ring loses the DNS record, and dns_lost counts it.
+// A full ring loses the DNS record: dns_lost counts it, and so does the
+// account of the record's socket.
 struct {
 	int (*type)[BPF_MAP_TYPE_RINGBUF];
 	int (*max_entries)[DNS_RING_SIZE];
@@ -658,6 +663,133 @@ struct {
 	__u32 *key;
 	__u64 *value;
 } dns_lost SEC(".maps");
+
+// DNS_RESOLVERS is how many resolvers dns_resolvers holds.
+#define DNS_RESOLVERS 64
+
+// dns_resolver is the address of one resolver the machine is configured to
+// use. internal/sensor/linux mirrors it.
+struct dns_resolver {
+	__u32 family;  // 2: IPv4, 10: IPv6
+	__u8 addr[16]; // network byte order; IPv4 in the first four bytes
+};
+
+// dns_resolvers holds the resolvers zoyyad takes answers from. While
+// dns_filter is 1, a DNS record whose peer is not among them is dropped
+// before the ring: zoyyad would ignore it anyway.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[DNS_RESOLVERS];
+	struct dns_resolver *key;
+	__u8 *value;
+} dns_resolvers SEC(".maps");
+
+// dns_filter is 1 while dns_resolvers holds every resolver zoyyad takes
+// answers from; 0 (at load, and while zoyyad rewrites the map) lets every
+// record through, and zoyyad sorts them.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u32 *value;
+} dns_filter SEC(".maps");
+
+// DNS_RECORDS is how many DNS records one account may put on the ring in
+// DNS_WINDOW ns, queries and answers alike; DNS_RECORDS_BIG for an account
+// in dns_big (root and the resolver's account). A record past it is dropped
+// and counted against its account, so one account cannot fill the ring.
+#define DNS_RECORDS 256
+#define DNS_RECORDS_BIG 2048
+#define DNS_WINDOW 1000000000ULL
+
+// DNS_ACCOUNTS is how many accounts dns_accounts holds. An account past
+// them shares the one slot of dns_other_accounts.
+#define DNS_ACCOUNTS 4096
+
+// dns_account is what one account put on the ring, and what it lost.
+// internal/sensor/linux mirrors it.
+struct dns_account {
+	__u64 since; // ns, bpf_ktime_get_ns: the start of the window
+	__u64 n;     // records in the window
+	__u64 over;  // records dropped past the account's budget, since the load
+	__u64 full;  // records the ring had no room for, since the load
+};
+
+// dns_accounts: the account (the uid that owns the socket) to its records.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[DNS_ACCOUNTS];
+	__u32 *key;
+	struct dns_account *value;
+} dns_accounts SEC(".maps");
+
+// dns_other_accounts is the one slot of every account dns_accounts had no
+// room for.
+struct {
+	int (*type)[BPF_MAP_TYPE_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	struct dns_account *value;
+} dns_other_accounts SEC(".maps");
+
+// DNS_OWNER_PREFIXES is how many uid prefixes dns_owners holds.
+#define DNS_OWNER_PREFIXES 65536
+
+// dns_owner_key is a uid prefix: the uid in network byte order, so that the
+// trie matches its high bits first. internal/sensor/linux mirrors it.
+struct dns_owner_key {
+	__u32 prefixlen;
+	__u8 uid[4];
+};
+
+// dns_owners maps the uids of each range of /etc/subuid to the account of
+// the range's owner, so one person's subordinate uids share one budget.
+// zoyyad writes it; a uid in no range is its own account.
+struct {
+	int (*type)[BPF_MAP_TYPE_LPM_TRIE];
+	int (*max_entries)[DNS_OWNER_PREFIXES];
+	int (*map_flags)[BPF_F_NO_PREALLOC];
+	struct dns_owner_key *key;
+	__u32 *value;
+} dns_owners SEC(".maps");
+
+// owner_of is the account uid counts as: the owner of its subuid range, or
+// uid itself.
+static __always_inline __u32 owner_of(__u32 uid)
+{
+	struct dns_owner_key k = {.prefixlen = 32};
+	__u32 *owner;
+
+	k.uid[0] = uid >> 24;
+	k.uid[1] = uid >> 16;
+	k.uid[2] = uid >> 8;
+	k.uid[3] = uid;
+	owner = bpf_map_lookup_elem(&dns_owners, &k);
+	if (owner)
+		uid = *owner;
+	return uid;
+}
+
+// dns_big holds the accounts with the budget DNS_RECORDS_BIG; zoyyad
+// writes it.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[16];
+	__u32 *key;
+	__u8 *value;
+} dns_big SEC(".maps");
+
+// The slots of dns_dropped, which counts per CPU the DNS records dropped
+// before the ring.
+#define DNS_DROP_NOT_RESOLVER 0 // the peer is not in dns_resolvers
+#define DNS_DROP_OVER 1         // a record past its account's budget
+
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[2];
+	__u32 *key;
+	__u64 *value;
+} dns_dropped SEC(".maps");
 
 // dns_event is one DNS query or answer. internal/sensor/linux mirrors it.
 struct dns_event {
@@ -674,7 +806,7 @@ struct dns_event {
 	__u8 flags;        // DNS_CREATED
 	__u8 pad;
 	__u32 wire_len;    // bytes of the message in the packet, before the cut to DNS_DATA
-	__u32 pad2;
+	__u32 uid;         // the account that owns the socket: the owner of its subuid range
 	__u8 data[DNS_DATA]; // UDP: the message; TCP: the segment, with the message's length first
 };
 
@@ -702,6 +834,8 @@ struct conn_event *unused_conn_event __attribute__((unused));
 struct proc_event *unused_proc_event __attribute__((unused));
 struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
+struct dns_resolver *unused_dns_resolver __attribute__((unused));
+struct dns_owner_key *unused_dns_owner_key __attribute__((unused));
 struct fail_state *unused_fail_state __attribute__((unused));
 struct standing_value *unused_standing_value __attribute__((unused));
 struct standing_key4 *unused_standing_key4 __attribute__((unused));
@@ -1350,6 +1484,70 @@ int zoyya_sock_release(struct bpf_sock *ctx)
 	return 1;
 }
 
+// from_resolver tells whether peer, of family, is in dns_resolvers, or the
+// filter is off.
+static __always_inline int from_resolver(__u16 family, __u8 *peer)
+{
+	struct dns_resolver r = {};
+	__u32 zero = 0, *on = bpf_map_lookup_elem(&dns_filter, &zero);
+	int ok = 1;
+
+	if (on && *on == 1) {
+		r.family = family;
+		if (family == 2)
+			__builtin_memcpy(r.addr, peer, 4);
+		else
+			__builtin_memcpy(r.addr, peer, 16);
+		ok = bpf_map_lookup_elem(&dns_resolvers, &r) != 0;
+	}
+	return ok;
+}
+
+// account_of is the entry of the account uid: its own, a new one, or the
+// slot of the accounts dns_accounts has no room for. NULL only when a map
+// lookup fails.
+static __always_inline struct dns_account *account_of(__u32 uid)
+{
+	struct dns_account fresh = {}, *a;
+	__u32 zero = 0;
+
+	a = bpf_map_lookup_elem(&dns_accounts, &uid);
+	if (!a) {
+		bpf_map_update_elem(&dns_accounts, &uid, &fresh, BPF_NOEXIST);
+		a = bpf_map_lookup_elem(&dns_accounts, &uid);
+	}
+	if (!a)
+		a = bpf_map_lookup_elem(&dns_other_accounts, &zero);
+	return a;
+}
+
+// within_budget tells whether account a, of uid, has room for one more
+// record in its window, and counts it; a record past it counts as over.
+// A NULL a has no room.
+static __always_inline int within_budget(struct dns_account *a, __u32 uid)
+{
+	__u64 now = bpf_ktime_get_ns(), budget = DNS_RECORDS;
+	int ok = 0;
+
+	if (bpf_map_lookup_elem(&dns_big, &uid))
+		budget = DNS_RECORDS_BIG;
+	if (a) {
+		if (now - a->since >= DNS_WINDOW) {
+			// A race between CPUs here lets a few records more through.
+			a->since = now;
+			a->n = 0;
+		}
+		// The adds return nothing: an add that fetches needs Linux 5.12.
+		if (a->n < budget) {
+			__sync_fetch_and_add(&a->n, 1);
+			ok = 1;
+		} else {
+			__sync_fetch_and_add(&a->over, 1);
+		}
+	}
+	return ok;
+}
+
 // capture copies the DNS message of the packet at skb onto dns_events, when
 // the packet goes to port 53 (dir DNS_OUT) or comes from it (DNS_IN), over
 // UDP or TCP, as IPv4 that is not a fragment or as IPv6 with no extension
@@ -1360,11 +1558,13 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 	__u8 ip[40] = {}, ports[4] = {}, doff = 0;
 	__u8 *peer = 0;
 	__u32 l4 = 0, end = 0, off = 0, frag, len;
-	__u64 n = 0, cookie;
+	__u64 n = 0, cookie = 0;
 	__u16 family = 0, port;
 	__u8 proto = 0;
 	struct dns_event *e;
-	struct sock_entry *s;
+	struct sock_entry *s = 0;
+	struct dns_account *a = 0;
+	__u32 uid = 0;
 
 	if (bpf_skb_load_bytes(skb, 0, ip, 20) == 0) {
 		if ((ip[0] >> 4) == 4) {
@@ -1399,18 +1599,30 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 				n = end - off;
 		}
 	}
+	if (n > 0 && !from_resolver(family, peer)) {
+		count(&dns_dropped, DNS_DROP_NOT_RESOLVER);
+		n = 0;
+	}
+	if (n > 0) {
+		uid = owner_of(bpf_get_socket_uid(skb));
+		a = account_of(uid);
+		if (!within_budget(a, uid)) {
+			count(&dns_dropped, DNS_DROP_OVER);
+			n = 0;
+		}
+	}
 	if (n > 0) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (e) {
 			cookie = bpf_get_socket_cookie(skb);
+			s = bpf_map_lookup_elem(&sock_map, &cookie);
 			e->cookie = cookie;
+			e->uid = uid;
 			e->netns = 0;
 			e->owner_start = 0;
 			e->owner_tgid = 0;
 			e->flags = 0;
 			e->pad = 0;
-			e->pad2 = 0;
-			s = bpf_map_lookup_elem(&sock_map, &cookie);
 			if (s) {
 				if (s->created) {
 					e->netns = s->netns;
@@ -1450,6 +1662,8 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 				bpf_ringbuf_discard(e, 0);
 		} else {
 			count(&dns_lost, 0);
+			if (a)
+				__sync_fetch_and_add(&a->full, 1);
 		}
 	}
 }

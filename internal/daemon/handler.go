@@ -9,6 +9,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -186,7 +187,7 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 		cd.Account = "admin"
 	}
 	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx),
-		Person: s.personData(ctx)}
+		Person: s.personData(ctx), Names: s.namesData()}
 	if snap := s.configSnapshot(ctx); snap != nil {
 		// The mode in force, which the sensor applies; a mode the files name
 		// that is not built yet is shown apart, never as in force.
@@ -205,4 +206,17 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 		sd.Files = snap.Files()
 	}
 	return sd, nil
+}
+
+// namesData is the sensor's check of complete host names, for status.
+func (s *Server) namesData() *api.NamesData {
+	if s.cfg.Sensor == nil {
+		return nil
+	}
+	for _, c := range s.cfg.Sensor.Checks() {
+		if c.Name == sensor.NamesCompleteCheck {
+			return &api.NamesData{Complete: c.Status == sensor.OK, Message: c.Message}
+		}
+	}
+	return nil
 }

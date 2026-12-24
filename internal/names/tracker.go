@@ -14,6 +14,9 @@ const (
 	// MaxQueries is how many queries wait at once. A query past it is not
 	// kept, so its answer gives no name.
 	MaxQueries = 4096
+	// QueriesPerAccount is how many of them one account may hold, so one
+	// account cannot take every place.
+	QueriesPerAccount = 256
 	// queryLife is how long a query waits for its answer.
 	queryLife = 10 * time.Second
 	// MaxSenders is how many sockets the tracker keeps the sender of, for
@@ -42,6 +45,8 @@ type Packet struct {
 	// message's length first.
 	TCP     bool
 	Payload []byte
+	// UID is the account that owns the socket.
+	UID uint32
 }
 
 type queryKey struct {
@@ -53,6 +58,7 @@ type waiting struct {
 	q     Query
 	peer  netip.AddrPort
 	owner sensor.ProcessKey
+	uid   uint32
 	until time.Time
 }
 
@@ -67,7 +73,7 @@ type Ignored struct {
 	NotResolver uint64 `json:"not_resolver"` // the answer did not come from a configured resolver
 	NoQuery     uint64 `json:"no_query"`     // no query on that socket waits for this answer
 	Unreadable  uint64 `json:"unreadable"`   // not a DNS message the sensor reads
-	TooMany     uint64 `json:"too_many"`     // a query found MaxQueries waiting already
+	TooMany     uint64 `json:"too_many"`     // a query found MaxQueries waiting already, or QueriesPerAccount of its account
 }
 
 // Tracker turns DNS packets into names. An answer is evidence only when
@@ -81,6 +87,8 @@ type Tracker struct {
 	queries   map[queryKey]waiting
 	senders   *lru[uint64, sender]
 	maps      *Maps
+	held      map[uint32]int // waiting queries by account
+	losses    *Losses
 	// The counts, read by doctor from another goroutine.
 	notHost, notResolver, noQuery, unreadable, tooMany atomic.Uint64
 	names                                              atomic.Uint64 // answers that gave names
@@ -89,7 +97,8 @@ type Tracker struct {
 // NewTracker makes a tracker for the network namespace with cookie host,
 // with no resolver yet.
 func NewTracker(host uint64) *Tracker {
-	return &Tracker{host: host, queries: make(map[queryKey]waiting), senders: newLRU[uint64, sender](MaxSenders), maps: NewMaps()}
+	return &Tracker{host: host, queries: make(map[queryKey]waiting), senders: newLRU[uint64, sender](MaxSenders), maps: NewMaps(),
+		held: make(map[uint32]int), losses: NewLosses()}
 }
 
 // SetResolvers sets the addresses of the resolvers the machine uses.
@@ -150,7 +159,7 @@ func (t *Tracker) Packet(p Packet, now time.Time) {
 		t.noQuery.Add(1)
 		return
 	}
-	delete(t.queries, k)
+	t.drop(k, w)
 	owner := p.Owner
 	if owner == (sensor.ProcessKey{}) {
 		owner = w.owner
@@ -164,24 +173,41 @@ func (t *Tracker) Packet(p Packet, now time.Time) {
 	}
 }
 
+// Losses are the accounts whose answers may have been lost.
+func (t *Tracker) Losses() *Losses { return t.losses }
+
+// drop removes the waiting query k.
+func (t *Tracker) drop(k queryKey, w waiting) {
+	delete(t.queries, k)
+	if t.held[w.uid]--; t.held[w.uid] <= 0 {
+		delete(t.held, w.uid)
+	}
+}
+
 func (t *Tracker) query(p Packet, peer netip.AddrPort, msg []byte, now time.Time) {
 	q, err := ParseQuery(msg)
 	if err != nil {
 		t.unreadable.Add(1)
 		return
 	}
-	if len(t.queries) >= MaxQueries {
+	if len(t.queries) >= MaxQueries || t.held[p.UID] >= QueriesPerAccount {
 		for k, w := range t.queries {
 			if !w.until.After(now) {
-				delete(t.queries, k)
+				t.drop(k, w)
 			}
 		}
-		if len(t.queries) >= MaxQueries {
+		if len(t.queries) >= MaxQueries || t.held[p.UID] >= QueriesPerAccount {
 			t.tooMany.Add(1)
+			t.losses.Lose(p.UID, WhyQueries, now)
 			return
 		}
 	}
-	t.queries[queryKey{p.Cookie, q.ID}] = waiting{q: q, peer: peer, owner: p.Owner, until: now.Add(queryLife)}
+	k := queryKey{p.Cookie, q.ID}
+	if old, ok := t.queries[k]; ok {
+		t.drop(k, old)
+	}
+	t.queries[k] = waiting{q: q, peer: peer, owner: p.Owner, uid: p.UID, until: now.Add(queryLife)}
+	t.held[p.UID]++
 }
 
 // Names are the names DNS answers gave for ip, for an event of proc at now
