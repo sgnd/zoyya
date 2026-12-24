@@ -645,6 +645,11 @@ struct kernel_udp {
 // namespace it lives in for its whole life.
 #define DNS_CREATED 1
 
+// DNS_TURNED: an answer to a sender that had a query dropped within
+// DNS_TURNED_WINDOW ns, so it may be the answer of the dropped query.
+#define DNS_TURNED 2
+#define DNS_TURNED_WINDOW 10000000000ULL
+
 // dns_events is the ring of the DNS records, apart from events, so that a
 // flood of packets from port 53 can push out no connect or process record.
 // A full ring loses the DNS record, and dns_lost counts it.
@@ -708,10 +713,12 @@ struct dns_sender {
 	__u64 id;
 };
 
-// dns_rate is how many queries a sender put on the ring since since.
+// dns_rate is how many queries a sender put on the ring since since, and
+// when it last had one dropped.
 struct dns_rate {
-	__u64 since; // ns, bpf_ktime_get_ns
+	__u64 since;  // ns, bpf_ktime_get_ns
 	__u64 n;
+	__u64 turned; // ns, bpf_ktime_get_ns; 0: never
 };
 
 struct {
@@ -745,7 +752,7 @@ struct dns_event {
 	__u16 family;      // 2: IPv4, 10: IPv6
 	__u8 dir;          // DNS_OUT or DNS_IN
 	__u8 protocol;     // 6: TCP, 17: UDP
-	__u8 flags;        // DNS_CREATED
+	__u8 flags;        // DNS_CREATED, DNS_TURNED
 	__u8 pad;
 	__u32 wire_len;    // bytes of the message in the packet, before the cut to DNS_DATA
 	__u32 pad2;
@@ -1444,33 +1451,60 @@ static __always_inline int from_resolver(__u16 family, __u8 *peer)
 	return ok;
 }
 
+// sender_of is who sends on the socket with cookie, whose entry is s: the
+// process of its last connect, or the socket.
+static __always_inline void sender_of(__u64 cookie, struct sock_entry *s, struct dns_sender *k)
+{
+	k->start = 0;
+	k->id = cookie;
+	if (s && s->last.time) {
+		k->start = s->last.start_boottime;
+		k->id = s->last.tgid;
+	}
+}
+
 // query_allowed tells whether the sender of a query on the socket with
 // cookie, whose entry is s, has room for it within DNS_QUERIES, and counts
-// it.
+// it. A query past it notes the time it was dropped.
 static __always_inline int query_allowed(__u64 cookie, struct sock_entry *s)
 {
-	struct dns_sender k = {.start = 0, .id = cookie};
+	struct dns_sender k = {};
 	struct dns_rate fresh = {}, *r;
 	__u64 now = bpf_ktime_get_ns();
 	int ok = 1;
 
-	if (s && s->last.time) {
-		k.start = s->last.start_boottime;
-		k.id = s->last.tgid;
-	}
+	sender_of(cookie, s, &k);
 	r = bpf_map_lookup_elem(&dns_rates, &k);
 	if (r && now - r->since < DNS_QUERY_WINDOW) {
 		// The add returns nothing: an add that fetches needs Linux 5.12.
-		if (r->n >= DNS_QUERIES)
+		if (r->n >= DNS_QUERIES) {
 			ok = 0;
-		else
+			r->turned = now;
+		} else {
 			__sync_fetch_and_add(&r->n, 1);
+		}
 	} else {
 		fresh.since = now;
 		fresh.n = 1;
+		fresh.turned = r ? r->turned : 0;
 		bpf_map_update_elem(&dns_rates, &k, &fresh, BPF_ANY);
 	}
 	return ok;
+}
+
+// was_turned tells whether the sender on the socket with cookie, whose
+// entry is s, had a query dropped within DNS_TURNED_WINDOW.
+static __always_inline int was_turned(__u64 cookie, struct sock_entry *s)
+{
+	struct dns_sender k = {};
+	struct dns_rate *r;
+	int turned = 0;
+
+	sender_of(cookie, s, &k);
+	r = bpf_map_lookup_elem(&dns_rates, &k);
+	if (r && r->turned && bpf_ktime_get_ns() - r->turned < DNS_TURNED_WINDOW)
+		turned = 1;
+	return turned;
 }
 
 // capture copies the DNS message of the packet at skb onto dns_events, when
@@ -1544,10 +1578,12 @@ static __always_inline void capture(struct __sk_buff *skb, __u8 dir)
 			e->flags = 0;
 			e->pad = 0;
 			e->pad2 = 0;
+			if (dir == DNS_IN && was_turned(cookie, s))
+				e->flags = DNS_TURNED;
 			if (s) {
 				if (s->created) {
 					e->netns = s->netns;
-					e->flags = DNS_CREATED;
+					e->flags |= DNS_CREATED;
 				}
 				if (s->last.time) {
 					e->owner_tgid = s->last.tgid;

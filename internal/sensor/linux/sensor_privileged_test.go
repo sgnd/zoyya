@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -76,6 +77,9 @@ type clientResult struct {
 	// answer, of a forged answer, and of an answer in another network
 	// namespace.
 	Real, Forged, Elsewhere string
+	// Mode dnsflood: the address the flooding child connected to after its
+	// flood.
+	Flooded string
 	// Missing is the kernel feature (or tool) the client could not use, and
 	// what it got instead; the test then skips, or fails where the run
 	// requires the feature. NoL2TP is the same for the L2TP tunnel of mode
@@ -193,6 +197,10 @@ func helper(mode string) error {
 		return tunnelsClient()
 	case "dns":
 		return dnsClient()
+	case "dnsflood":
+		return dnsFloodClient()
+	case "dnsfloodchild":
+		return dnsFloodChild()
 	case "hostns":
 		return hostNetnsFromTwoThreads()
 	}
@@ -2696,7 +2704,7 @@ func TestHostNamesComeOnlyFromEvidence(t *testing.T) {
 			}
 		}
 	}
-	for _, part := range []string{"1 answer(s) gave names", "1 not from a resolver"} {
+	for _, part := range []string{"1 answer(s) gave names", "dropped in the kernel: 1 not from a resolver"} {
 		if !strings.Contains(doctor, part) {
 			t.Errorf("doctor says %q, want %q", doctor, part)
 		}
@@ -2781,5 +2789,170 @@ func TestTheHostNamespaceIsJudgedPerThread(t *testing.T) {
 	}
 	if res.Here != "" {
 		t.Errorf("on another thread (the moved one the first: %v) hostNetns said %q, want the host's namespace", res.OnLeader, res.Here)
+	}
+}
+
+// floodQueries is how many queries the flooding child sends at once: past
+// the kernel's 256 a second for one program, and with their answers still
+// within the DNS ring (about 800 records), so no record is lost.
+const floodQueries = 280
+
+// dnsFloodChild, a child of dnsFloodClient in its network namespace, sends
+// floodQueries queries for flood.example on one connected socket, takes
+// the answers that come within a second, connects to 127.0.0.20 port 443
+// and says its PID.
+func dnsFloodChild() error {
+	c, err := net.Dial("udp4", testResolver)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	for i := range floodQueries {
+		q, err := dnsMessage(uint16(100+i), "flood.example.", "")
+		if err != nil {
+			return err
+		}
+		if _, err := c.Write(q); err != nil {
+			return err
+		}
+	}
+	buf := make([]byte, 1500)
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		if _, err := c.Read(buf); err != nil {
+			break
+		}
+	}
+	conn, err := net.Dial("udp4", "127.0.0.20:443")
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid()})
+}
+
+// dnsFloodClient, in its new network namespace, starts the test resolver,
+// says the cookie of its namespace, and waits for the test. Then a child
+// floods the resolver (dnsFloodChild); after it, this process asks for
+// allowed.example and connects to its address (127.0.0.10). It says what
+// both did, and waits for the end of stdin.
+func dnsFloodClient() error {
+	if err := loopbackUp(); err != nil {
+		return err
+	}
+	resolver, err := net.ListenPacket("udp4", testResolver)
+	if err != nil {
+		return err
+	}
+	defer resolver.Close()
+	go serveDNS(resolver, map[string]string{"allowed.example.": "127.0.0.10", "flood.example.": "127.0.0.20"})
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	res := clientResult{PID: os.Getpid()}
+	_, res.Netns, err = cookieOf(fd)
+	_ = unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	in := bufio.NewReader(os.Stdin)
+	waitForTheTest(in)
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env, cmd.Stderr = withMode("dnsfloodchild"), os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the flooding child: %w", err)
+	}
+	var child clientResult
+	if err := json.Unmarshal(out, &child); err != nil {
+		return fmt.Errorf("the flooding child said %q: %w", out, err)
+	}
+	res.Child, res.Flooded = child.PID, "127.0.0.20"
+	if res.Real, err = ask(11, "allowed.example.", true, nil); err != nil {
+		return err
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		return err
+	}
+	waitForTheTest(in)
+	return nil
+}
+
+// The DNS programs hold one program to its share of queries: a child that
+// floods the resolver has queries dropped in the kernel, and its connect
+// after the flood reads "name unknown" (its names are not whole). A
+// program that asks after the flood still gets its name, whole, and the
+// machine-wide window stays shut; doctor counts the dropped queries.
+func TestADNSFloodStaysWithItsProgram(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startClient(t, cg, clientSpec{mode: "dnsflood"})
+	sink := make(chanSink, 4096)
+	s := runSensorWith(t, New(Options{Cgroup: path, Netns: c.res.Netns,
+		Resolvers: []netip.Addr{netip.MustParseAddrPort(testResolver).Addr()}}), sink)
+	if _, err := io.WriteString(c.stdin, "go\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := c.out.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	var res clientResult
+	if err := json.Unmarshal(line, &res); err != nil {
+		t.Fatalf("the client said %q: %v", line, err)
+	}
+	if res.Real != "127.0.0.10" || res.Flooded != "127.0.0.20" || res.Child == 0 {
+		t.Fatalf("the client did %+v", res)
+	}
+	var flooded, asked bool
+	timeout := time.After(5 * time.Second)
+	for !flooded || !asked {
+		select {
+		case ev := <-sink:
+			if ev.Port != 443 {
+				continue
+			}
+			switch {
+			case ev.Process.PID == uint32(res.Child) && ev.IP.String() == res.Flooded:
+				flooded = true
+				if ev.NamesWhole {
+					t.Errorf("the flooder's connect reads whole names: %+v", ev)
+				}
+			case ev.Process.PID == uint32(res.PID) && ev.IP.String() == res.Real:
+				asked = true
+				want := []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}
+				if !ev.NamesWhole || !slices.Equal(ev.Names, want) {
+					t.Errorf("the other program's connect: whole %v, names %+v; want whole, %+v", ev.NamesWhole, ev.Names, want)
+				}
+			}
+		case <-timeout:
+			t.Fatalf("no connect: flooded %v, asked %v", flooded, asked)
+		}
+	}
+	dropped := regexp.MustCompile(`(\d+) queries past the share of one program`)
+	var seen bool
+	for _, ch := range s.Checks() {
+		switch ch.Name {
+		case "host names":
+			m := dropped.FindStringSubmatch(ch.Message)
+			if m == nil || m[1] == "0" {
+				t.Errorf("doctor counts no query dropped in the kernel: %q", ch.Message)
+			}
+		case sensor.NamesCompleteCheck:
+			seen = true
+			if strings.Contains(ch.Message, "every address") {
+				t.Errorf("one program's flood opened the machine-wide window: %q", ch.Message)
+			}
+		}
+	}
+	if !seen {
+		t.Error("doctor has no line on complete host names")
 	}
 }

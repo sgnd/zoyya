@@ -87,7 +87,7 @@ func TestDecodeDNS(t *testing.T) {
 		"short":         make([]byte, 64),
 		"family":        rawDNS(dnsIn, 1, nil, 5, hostNS, 0, msg),
 		"direction":     rawDNS(3, afInet, nil, 5, hostNS, 0, msg),
-		"flags":         rawDNS(dnsIn, afInet, nil, 5, hostNS, 2, msg),
+		"flags":         rawDNS(dnsIn, afInet, nil, 5, hostNS, 4, msg),
 		"empty message": rawDNS(dnsIn, afInet, nil, 5, hostNS, 0, nil),
 	}
 	long := rawDNS(dnsIn, afInet, nil, 5, hostNS, 0, msg)
@@ -282,7 +282,7 @@ func TestDNSReaderWhole(t *testing.T) {
 		if err := d.drain(now); err != nil {
 			t.Fatal(err)
 		}
-		if got := d.Whole(netip.MustParseAddr("198.51.100.1"), now); got != want {
+		if got := d.Whole(curlKey, 9, netip.MustParseAddr("198.51.100.1"), now); got != want {
 			t.Fatalf("%s: Whole = %v, want %v", name, got, want)
 		}
 	}
@@ -304,14 +304,17 @@ func TestDNSReaderWhole(t *testing.T) {
 	step("the rest, past the window", names.MaxLife, true)
 }
 
-// A query the kernel turned away makes only the addresses of answers that
-// matched no query "name unknown"; a fresh whole answer for the name
-// clears that address, and no other.
+// curlKey is the owner rawDNS writes.
+var curlKey = sensor.ProcessKey{PID: 42, Start: 12_340_000_000}
+
+// An answer the kernel marks as following a dropped query of its sender
+// makes only its addresses "name unknown"; a fresh whole answer for the
+// name clears that address and no other; a cut answer clears nothing; an
+// unmarked stray answer marks nothing.
 func TestDNSReaderTurnedAwayIsPerAddress(t *testing.T) {
 	res := []byte{127, 0, 0, 53}
-	var turned uint64
 	ring := &fakeRing{}
-	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), turnedAway: func() (uint64, error) { return turned, nil }}
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS)}
 	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
 	a, b := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.20")
 	now := t0()
@@ -322,44 +325,38 @@ func TestDNSReaderTurnedAwayIsPerAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Two queries the kernel dropped: their answers match nothing.
-	turned = 2
+	whole := func(ip netip.Addr) bool { return d.Whole(sensor.ProcessKey{PID: 7, Start: 1}, 99, ip, now) }
 	ring.recs = append(ring.recs,
-		rawDNS(dnsIn, afInet, res, 5, hostNS, dnsCreated, dnsMsg(t, 1, true, a.String())),
-		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated, dnsMsg(t, 2, true, b.String())))
+		rawDNS(dnsIn, afInet, res, 5, hostNS, dnsCreated|dnsTurned, dnsMsg(t, 1, true, a.String())),
+		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated|dnsTurned, dnsMsg(t, 2, true, b.String())),
+		rawDNS(dnsIn, afInet, res, 6, hostNS, dnsCreated, dnsMsg(t, 3, true, "192.0.2.30")))
 	drain()
-	if d.Whole(a, now) || d.Whole(b, now) {
+	if whole(a) || whole(b) {
 		t.Fatal("an address whose query was turned away reads whole")
 	}
-	if !d.Whole(netip.MustParseAddr("198.51.100.1"), now) {
-		t.Fatal("an address no lost answer named reads not whole")
+	if !whole(netip.MustParseAddr("192.0.2.30")) || !whole(netip.MustParseAddr("198.51.100.1")) {
+		t.Fatal("an address no turned answer named reads not whole")
 	}
-	// A fresh whole answer for a clears a only.
 	ring.recs = append(ring.recs,
-		rawDNS(dnsOut, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 3, false, "")),
-		rawDNS(dnsIn, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 3, true, a.String())))
+		rawDNS(dnsOut, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 4, false, "")),
+		rawDNS(dnsIn, afInet, res, 7, hostNS, dnsCreated, dnsMsg(t, 4, true, a.String())))
 	drain()
-	if !d.Whole(a, now) || d.Whole(b, now) {
-		t.Fatalf("after a fresh answer for a: a %v, b %v", d.Whole(a, now), d.Whole(b, now))
+	if !whole(a) || whole(b) {
+		t.Fatalf("after a fresh answer for a: a %v, b %v", whole(a), whole(b))
 	}
-	// A cut answer clears nothing.
-	cut := rawDNS(dnsIn, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 4, true, b.String()))
+	cut := rawDNS(dnsIn, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 5, true, b.String()))
 	binary.LittleEndian.PutUint32(cut[56:], 4000)
-	ring.recs = append(ring.recs, rawDNS(dnsOut, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 4, false, "")), cut)
+	ring.recs = append(ring.recs, rawDNS(dnsOut, afInet, res, 8, hostNS, dnsCreated, dnsMsg(t, 5, false, "")), cut)
 	drain()
-	if d.Whole(b, now) {
+	if whole(b) {
 		t.Fatal("a cut answer cleared the loss")
 	}
-	if d.tracker.LostAddrs() != 1 {
-		t.Fatalf("%d lost addresses, want 1", d.tracker.LostAddrs())
+	if at, _ := d.tracker.GapAt(); !at.IsZero() {
+		t.Fatal("a turned answer made a machine-wide gap")
 	}
-	// A count that cannot be read counts as a query turned away.
-	d.turnedAway = func() (uint64, error) { return 0, errors.New("map gone") }
-	c := netip.MustParseAddr("192.0.2.30")
-	ring.recs = append(ring.recs, rawDNS(dnsIn, afInet, res, 9, hostNS, dnsCreated, dnsMsg(t, 5, true, c.String())))
-	drain()
-	if d.Whole(c, now) {
-		t.Fatal("an unread count let an unmatched answer read whole")
+	// The turned flag on a query is a fault of the object.
+	if _, err := decodeDNS(rawDNS(dnsOut, afInet, res, 8, hostNS, 4, dnsMsg(t, 6, false, ""))); err == nil {
+		t.Fatal("an unknown flag decoded")
 	}
 }
 
@@ -406,16 +403,18 @@ func (m fakeMap) Delete(k any) error { delete(m, k); return nil }
 
 func TestCompleteCheck(t *testing.T) {
 	now := t0()
-	if c := completeCheck(time.Time{}, 0, now); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
+	if c := completeCheck(time.Time{}, "", 0, 0, now); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
 		t.Fatalf("%+v", c)
 	}
-	if c := completeCheck(time.Time{}, 3, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "3 address(es)") {
+	if c := completeCheck(time.Time{}, "", 3, 1, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "3 address(es)") ||
+		!strings.Contains(c.Message, "1 program(s)") {
 		t.Fatalf("%+v", c)
 	}
-	if c := completeCheck(now.Add(-time.Hour), 3, now); c.Status != sensor.Fail || !strings.Contains(c.Message, "every address") {
+	if c := completeCheck(now.Add(-time.Hour), names.GapManySenders, 3, 0, now); c.Status != sensor.Fail ||
+		!strings.Contains(c.Message, "every address") || !strings.Contains(c.Message, names.GapManySenders) {
 		t.Fatalf("%+v", c)
 	}
-	if c := completeCheck(now.Add(-names.MaxLife), 0, now); c.Status != sensor.OK {
+	if c := completeCheck(now.Add(-names.MaxLife), names.GapRing, 0, 0, now); c.Status != sensor.OK {
 		t.Fatalf("a window that ended: %+v", c)
 	}
 }

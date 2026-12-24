@@ -146,7 +146,9 @@ func (s *Sensor) Checks() []sensor.Check {
 		}
 		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign, dropped))
 		if s.namesOff == nil {
-			checks = append(checks, completeCheck(s.names.GapAt(), s.names.LostAddrs(), time.Now()))
+			at, why := s.names.GapAt()
+			addrs, senders := s.names.LostCounts()
+			checks = append(checks, completeCheck(at, why, addrs, senders, time.Now()))
 		}
 	}
 	if s.host != nil {
@@ -388,12 +390,11 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	dns := s.openNames(dnsRd, namesErr)
 	if dns != nil {
 		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
-		dns.turnedAway = func() (uint64, error) { return perCPUSum(m.dnsDropped, dnsDropTooMany) }
 		dns.setKernel = kernelResolvers(m.dnsResolvers, m.dnsFilter)
 		dns.setResolvers(dns.tracker.Resolvers())
 		// The pinned count may hold losses of an earlier run: start from it.
 		dns.mark(false, time.Now())
-		dns.tracker.NoteGap(time.Time{})
+		dns.tracker.NoteGap(time.Time{}, "")
 	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,

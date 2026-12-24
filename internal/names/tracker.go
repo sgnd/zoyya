@@ -47,6 +47,9 @@ type Packet struct {
 	Payload []byte
 	// Cut: the message was longer than the record holds.
 	Cut bool
+	// Turned: an answer to a sender the kernel dropped a query of shortly
+	// before, so it may answer the dropped query.
+	Turned bool
 }
 
 // senderKey names who holds a waiting query: a process, or for a socket
@@ -61,13 +64,6 @@ func senderOf(p Packet) senderKey {
 		return senderKey{proc: p.Owner}
 	}
 	return senderKey{cookie: p.Cookie}
-}
-
-// unmatched is an answer that gave addresses for a name and matched no
-// waiting query: perhaps the answer of a query turned away.
-type unmatched struct {
-	name  string
-	addrs []netip.Addr
 }
 
 type queryKey struct {
@@ -109,15 +105,16 @@ type Tracker struct {
 	senders   *lru[uint64, sender]
 	maps      *Maps
 	held      map[senderKey]int // waiting queries by sender
-	// An answer that matches no query is judged at the end of each read
-	// (Settle): when a query was turned away within queryLife (turnedAt),
-	// its addresses go to lost, since its name may be the one turned away.
-	pending     []unmatched
-	pendingFull bool
-	turnedAt    time.Time
-	lost        *losses
-	lostN       atomic.Int64 // len of lost, for doctor
-	gap         atomic.Int64 // unix ns of the last machine-wide gap (NoteGap); 0: none
+	// turned are the senders the tracker turned a query of away, until
+	// queryLife after: an answer to one that matches no query may be the
+	// answer of that query, so its addresses go to lost.
+	turned *lru[senderKey, time.Time]
+	lost   *losses
+	// For doctor: the addresses and senders that may lack names, as of the
+	// last Prune, and the last machine-wide gap (NoteGap).
+	lostN, saturatedN atomic.Int64
+	gap               atomic.Int64 // unix ns; 0: none
+	gapWhy            atomic.Pointer[string]
 	// The counts, read by doctor from another goroutine.
 	notHost, notResolver, noQuery, unreadable, tooMany atomic.Uint64
 	names                                              atomic.Uint64 // answers that gave names
@@ -127,7 +124,7 @@ type Tracker struct {
 // with no resolver yet.
 func NewTracker(host uint64) *Tracker {
 	return &Tracker{host: host, queries: make(map[queryKey]waiting), senders: newLRU[uint64, sender](MaxSenders), maps: NewMaps(),
-		held: make(map[senderKey]int), lost: newLosses()}
+		held: make(map[senderKey]int), turned: newLRU[senderKey, time.Time](MaxSenders), lost: newLosses()}
 }
 
 // SetResolvers sets the addresses of the resolvers the machine uses.
@@ -186,7 +183,7 @@ func (t *Tracker) Packet(p Packet, now time.Time) {
 	w, ok := t.queries[k]
 	if !ok || !w.until.After(now) || w.peer != peer || w.q != a.Query {
 		t.noQuery.Add(1)
-		t.unmatched(a)
+		t.unmatched(p, a, now)
 		return
 	}
 	t.drop(k, w)
@@ -206,91 +203,88 @@ func (t *Tracker) Packet(p Packet, now time.Time) {
 	}
 }
 
-// unmatched keeps an answer that matched no query until Settle judges it.
-func (t *Tracker) unmatched(a Answer) {
-	if len(a.Addrs) == 0 {
+// unmatched takes an answer that matched no query. When its sender had a
+// query turned away within queryLife (by the kernel: p.Turned), its
+// addresses may lack its name, as a loss of that sender.
+func (t *Tracker) unmatched(p Packet, a Answer, now time.Time) {
+	from := senderOf(p)
+	at, ok := t.turned.get(from)
+	if len(a.Addrs) == 0 || !p.Turned && (!ok || now.Sub(at) >= queryLife) {
 		return
 	}
-	if len(t.pending) >= maxPending {
-		t.pendingFull = true
-		return
-	}
-	u := unmatched{name: a.Name, addrs: make([]netip.Addr, 0, len(a.Addrs))}
 	for _, x := range a.Addrs {
-		u.addrs = append(u.addrs, x.IP.Unmap())
+		if !t.lost.add(x.IP.Unmap(), a.Name, from, now) {
+			t.NoteGap(now, GapManySenders)
+			break
+		}
 	}
-	t.pending = append(t.pending, u)
+	t.count()
 }
 
 // answered notes a whole answer: the addresses it gives no longer lack
 // its name.
 func (t *Tracker) answered(a Answer) {
 	for _, x := range a.Addrs {
-		ip := x.IP.Unmap()
-		t.lost.clear(ip, a.Name)
-		for i := range t.pending {
-			if t.pending[i].name == a.Name {
-				t.pending[i].addrs = slices.DeleteFunc(t.pending[i].addrs, func(p netip.Addr) bool { return p == ip })
-			}
-		}
+		t.lost.clear(x.IP.Unmap(), a.Name)
 	}
-	t.lostN.Store(int64(t.lost.len()))
+	t.count()
 }
 
-// Settle judges the answers of the read that ended at now, which matched no
-// query. turned tells that a query was turned away outside the tracker
-// (by the kernel) since the last Settle. When a query was turned away
-// within queryLife, each address of those answers may lack its name until a
-// whole answer for that name gives it again. Settle returns false when not
-// every such address could be kept: then any address may lack a name.
-func (t *Tracker) Settle(turned bool, now time.Time) bool {
-	if turned {
-		t.turnedAt = now
-	}
-	ok := true
-	if !t.turnedAt.IsZero() && now.Sub(t.turnedAt) < queryLife {
-		if t.pendingFull {
-			ok = false
-		}
-		for _, u := range t.pending {
-			for _, ip := range u.addrs {
-				if !t.lost.add(ip, u.name, now) {
-					ok = false
-				}
-			}
-		}
-	}
-	t.pending, t.pendingFull = t.pending[:0], false
-	t.lostN.Store(int64(t.lost.len()))
-	return ok
+func (t *Tracker) count() {
+	t.lostN.Store(int64(len(t.lost.m)))
+	t.saturatedN.Store(int64(len(t.lost.saturated)))
 }
 
-// Lost tells whether ip may lack a name at now (Settle).
-func (t *Tracker) Lost(ip netip.Addr, now time.Time) bool {
-	return t.lost.has(ip.Unmap(), now)
+// Prune drops the losses that ended by now, so the counts doctor reads
+// hold only live ones.
+func (t *Tracker) Prune(now time.Time) {
+	t.lost.prune(now)
+	t.count()
 }
 
-// LostAddrs is how many addresses may lack a name. It may be called from
-// any goroutine.
-func (t *Tracker) LostAddrs() int { return int(t.lostN.Load()) }
+// Lost tells whether a connect of proc on the socket with cookie to ip
+// may lack a name at now: ip lacks one, or every address of that sender
+// does.
+func (t *Tracker) Lost(proc sensor.ProcessKey, cookie uint64, ip netip.Addr, now time.Time) bool {
+	return t.lost.has(ip.Unmap(), now) || t.lost.hasSender(senderKey{proc: proc}, now) ||
+		t.lost.hasSender(senderKey{cookie: cookie}, now)
+}
 
-// NoteGap notes that at at a read let a record go whose address is not
-// known, so any address may lack a name. The zero time forgets it.
-func (t *Tracker) NoteGap(at time.Time) {
+// LostCounts are the addresses, and the senders, that may lack names. It
+// may be called from any goroutine.
+func (t *Tracker) LostCounts() (addrs, senders int) {
+	return int(t.lostN.Load()), int(t.saturatedN.Load())
+}
+
+// The reasons of a machine-wide gap.
+const (
+	GapRing        = "a DNS record was lost on the ring or a read was cut"
+	GapManySenders = "more than 1024 programs lost DNS answers at once"
+)
+
+// NoteGap notes that at at any address may lack a name, for why. The zero
+// time forgets it.
+func (t *Tracker) NoteGap(at time.Time, why string) {
 	if at.IsZero() {
 		t.gap.Store(0)
 		return
 	}
+	t.gapWhy.Store(&why)
 	t.gap.Store(at.UnixNano())
 }
 
-// GapAt is the time of the last machine-wide gap; the zero time: none. It
-// may be called from any goroutine.
-func (t *Tracker) GapAt() time.Time {
-	if n := t.gap.Load(); n != 0 {
-		return time.Unix(0, n)
+// GapAt is the time of the last machine-wide gap and why; the zero time:
+// none. It may be called from any goroutine.
+func (t *Tracker) GapAt() (time.Time, string) {
+	n := t.gap.Load()
+	if n == 0 {
+		return time.Time{}, ""
 	}
-	return time.Time{}
+	why := GapRing
+	if p := t.gapWhy.Load(); p != nil {
+		why = *p
+	}
+	return time.Unix(0, n), why
 }
 
 // drop removes the waiting query k.
@@ -316,7 +310,7 @@ func (t *Tracker) query(p Packet, peer netip.AddrPort, msg []byte, now time.Time
 		}
 		if len(t.queries) >= MaxQueries || t.held[from] >= QueriesPerSender {
 			t.tooMany.Add(1)
-			t.turnedAt = now
+			t.turned.put(from, now)
 			return
 		}
 	}
