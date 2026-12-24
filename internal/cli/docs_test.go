@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -347,6 +348,39 @@ func startArgs(line string) (args []string, sudo bool) {
 	return f[1:], sudo
 }
 
+// readmeRelease finds a zoyya release in the forms the README writes it:
+// v0.1.2, zoyya_0.1.2_amd64.deb, zoyya-0.1.2-1 and 0.1.2 alone. A bare
+// number is a release only below 1.0.0, so Go 1.27.5 or kernel 5.15 are
+// not one.
+var readmeRelease = regexp.MustCompile(`(?:\bv|zoyya[_-])([0-9]+\.[0-9]+\.[0-9]+)|(?:^|[^0-9.v])(0\.[0-9]+\.[0-9]+)(?:[^0-9]|$)`)
+
+// staleReleases returns each release named in text that is not newest.
+func staleReleases(text, newest string) []string {
+	var stale []string
+	for _, m := range readmeRelease.FindAllStringSubmatch(text, -1) {
+		if v := m[1] + m[2]; v != newest {
+			stale = append(stale, v)
+		}
+	}
+	return stale
+}
+
+func TestStaleReleasesFindsEveryForm(t *testing.T) {
+	for _, form := range []string{"**v%s, Linux.**", "./zoyya_%s_amd64.deb", "./zoyya-%s-1.x86_64.rpm", "release %s ships"} {
+		if got := staleReleases(fmt.Sprintf(form, "0.1.1"), "0.1.2"); !slices.Equal(got, []string{"0.1.1"}) {
+			t.Errorf("%q with 0.1.1: %q, want [0.1.1]", form, got)
+		}
+		if got := staleReleases(fmt.Sprintf(form, "0.1.2"), "0.1.2"); got != nil {
+			t.Errorf("%q with 0.1.2: %q, want none", form, got)
+		}
+	}
+	for _, text := range []string{"Go 1.27.5", "kernel 5.15 and 6.1", "Ubuntu 24.04", "Python 3.12"} {
+		if got := staleReleases(text, "0.1.2"); got != nil {
+			t.Errorf("%q: %q, want none", text, got)
+		}
+	}
+}
+
 // Every release number in the README is the newest release of the
 // changelog: the status line and the install lines move together.
 func TestReadmeNamesTheNewestRelease(t *testing.T) {
@@ -362,13 +396,10 @@ func TestReadmeNamesTheNewestRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+\b`).FindAllString(string(b), -1)
-	if len(found) == 0 {
-		t.Fatal("README.md names no release")
+	if !strings.Contains(string(b), string(newest[1])) {
+		t.Errorf("README.md does not name the newest release %s", newest[1])
 	}
-	for _, v := range found {
-		if v != string(newest[1]) {
-			t.Errorf("README.md names %s; the newest release is %s", v, newest[1])
-		}
+	for _, v := range staleReleases(string(b), string(newest[1])) {
+		t.Errorf("README.md names %s; the newest release is %s", v, newest[1])
 	}
 }
