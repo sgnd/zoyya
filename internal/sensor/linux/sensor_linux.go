@@ -375,6 +375,12 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		}
 	}
 	dns := s.openNames(dnsRd, namesErr)
+	if dns != nil {
+		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
+		// The pinned count may hold losses of an earlier run: start from it.
+		dns.mark(false)
+		dns.Whole()
+	}
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,

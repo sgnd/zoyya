@@ -141,6 +141,9 @@ func TestHandleRecordTakesTheNamesOfTheDNSRing(t *testing.T) {
 	if len(sink) != 1 || !slices.Equal(sink[0].Names, []sensor.Name{{Host: "allowed.example", Own: true, TTL: 60}}) {
 		t.Fatalf("events %+v", sink)
 	}
+	if !sink[0].NamesWhole {
+		t.Fatal("names read with nothing lost are not whole")
+	}
 	if !ring.deadline.Before(time.Unix(2, 0)) {
 		t.Fatalf("the DNS ring was read with deadline %v, which waits", ring.deadline)
 	}
@@ -256,4 +259,45 @@ func TestProbeNames(t *testing.T) {
 			t.Errorf("a required check for the DNS programs: %+v", c)
 		}
 	}
+}
+
+// The names count as whole only when nothing was let go since the last
+// call: a record lost on the ring, a count that cannot be read, a read cut
+// at dnsBatch, or a query turned away each make one span not whole, and
+// the next span starts whole again.
+func TestDNSReaderWhole(t *testing.T) {
+	query := func(id uint16) []byte {
+		return rawDNS(dnsOut, afInet, []byte{127, 0, 0, 53}, 5, hostNS, dnsCreated, dnsMsg(t, id, false, ""))
+	}
+	var lost uint64
+	var lostErr error
+	ring := &fakeRing{}
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS), lost: func() (uint64, error) { return lost, lostErr }}
+	d.tracker.SetResolvers([]netip.Addr{netip.MustParseAddr("127.0.0.53")})
+	step := func(name string, want bool) {
+		t.Helper()
+		if err := d.drain(t0()); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Whole(); got != want {
+			t.Fatalf("%s: Whole = %v, want %v", name, got, want)
+		}
+	}
+	step("nothing happened", true)
+	lost = 3
+	step("records lost", false)
+	step("no new loss", true)
+	lostErr = errors.New("map gone")
+	step("the count cannot be read", false)
+	lostErr = nil
+	step("the count reads again", true)
+	for i := range dnsBatch + 1 {
+		ring.recs = append(ring.recs, query(uint16(i)))
+	}
+	step("a read cut at its limit", false)
+	// The table of waiting queries is full now (MaxQueries is dnsBatch).
+	step("the rest read", false)
+	ring.recs = append(ring.recs, query(60000))
+	step("one more query turned away", false)
+	step("nothing new", true)
 }

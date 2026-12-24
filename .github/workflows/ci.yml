@@ -76,7 +76,7 @@ jobs:
         run: >-
           go test -v -race -count=1 -tags privileged
           -exec "sudo env ZOYYA_SENSOR_TEST_ROOT_CGROUP=1
-          ZOYYA_REQUIRE_FEATURES=checkpoint_restore,btrfs,ext4,xfs,tmpfs_birth_time,mptcp,smc,rds,vxlan,l2tp,kernel_sockets"
+          ZOYYA_REQUIRE_FEATURES=checkpoint_restore,btrfs,ext4,xfs,tmpfs_birth_time,mptcp,smc,rds,vxlan,l2tp,kernel_sockets,dummy"
           ./internal/sensor/linux/
       - name: The committed objects are this build
         run: |

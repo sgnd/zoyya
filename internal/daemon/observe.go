@@ -35,6 +35,9 @@ type Observer struct {
 	// Lookups confirm names. nil: no name is looked up, and each name is
 	// shown as not confirmed.
 	Lookups *names.Pool
+	// Facts tell the locality of an address and the file servers the host
+	// mounted. nil: neither is known.
+	Facts Facts
 	// Beat runs after each pass of Run, with the time of the pass: a result
 	// of a lookup, a deadline, a row that began to wait, or an idle tick.
 	// Run's goroutine is its only caller, so a Run that is stuck stops it,
@@ -68,10 +71,11 @@ type pendingRow struct {
 const IdleTick = 500 * time.Millisecond
 
 // The sensor of this step holds and denies nothing, so every connection it
-// sees went out as in silent-allow, whatever mode the settings name.
+// sees went out as in silent-allow, whatever mode the settings name. A row
+// shows the verdict of the rule that would decide it, and the mode's
+// allow when no rule would.
 const (
 	observedVerdict = "allow"
-	observedBy      = "mode"
 	observedMode    = "silent-allow"
 )
 
@@ -115,9 +119,6 @@ func (o *Observer) Observe(ev sensor.Event) {
 // lookups the decision asks for and returns the names whose lookups it
 // waits for.
 func (o *Observer) decide(ev sensor.Event, now time.Time, start bool, confirmed []string) (names.Outcome, []string) {
-	if len(ev.Names) == 0 {
-		return names.Outcome{}, nil
-	}
 	cands := make([]names.Candidate, len(ev.Names))
 	for i, n := range ev.Names {
 		cands[i] = names.Candidate{Name: n, Confirmed: slices.Contains(confirmed, n.Host) ||
@@ -130,7 +131,7 @@ func (o *Observer) decide(ev sensor.Event, now time.Time, start bool, confirmed 
 	if o.Rules != nil {
 		m, q = o.Rules()
 	}
-	out := names.Decide(m, q, connection(ev), cands)
+	out := names.Decide(m, q, build(ev, o.Facts), cands)
 	if !start || o.Lookups == nil || o.ctx == nil {
 		return out, nil
 	}
@@ -152,19 +153,6 @@ func ttlOf(ns []sensor.Name, host string) uint32 {
 		}
 	}
 	return ttl
-}
-
-// connection is ev as the rule engine reads it, for the choice of names
-// to look up. The account and whether the address is a resolver are not
-// known here; the step that decides builds the whole connection.
-func connection(ev sensor.Event) rules.Connection {
-	c := rules.Connection{Direction: rules.DirectionOut, ParentsKnown: ev.ParentsKnown,
-		Program: rules.Program{Path: ev.Program.Path, Hash: ev.Program.Hash},
-		IP:      ev.IP.Unmap(), Port: ev.Port, Protocol: ev.Protocol}
-	for _, p := range ev.Parents {
-		c.Parents = append(c.Parents, rules.Program{Path: p.Program.Path, Hash: p.Program.Hash})
-	}
-	return c
 }
 
 // Run settles the rows that wait for lookups, until ctx ends: a result
@@ -303,6 +291,10 @@ func (o *Observer) finish(p *pendingRow, now time.Time) {
 
 // write queues the row of ev, with the name out shows.
 func (o *Observer) write(ev sensor.Event, out names.Outcome) {
+	verdict, by, origin, number := observedVerdict, "mode", "", 0
+	if out.Matched {
+		verdict, by, origin, number = out.Verdict.String(), "rule", out.Origin.String(), out.Number
+	}
 	host, source := "", "unknown"
 	if out.Host != "" {
 		host, source = out.Host, "unconfirmed"
@@ -321,8 +313,10 @@ func (o *Observer) write(ev sensor.Event, out names.Outcome) {
 		IP:         ev.IP.Unmap().String(),
 		Port:       ev.Port,
 		Protocol:   protocolName(ev.Protocol),
-		Verdict:    observedVerdict,
-		DecidedBy:  observedBy,
+		Verdict:    verdict,
+		DecidedBy:  by,
+		RuleOrigin: origin,
+		RuleNumber: number,
 		Mode:       observedMode,
 	})
 }

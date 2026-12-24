@@ -152,6 +152,45 @@ type dnsReader struct {
 	// resolvers reads the resolvers again; nil: they were given and stay.
 	resolvers func() []netip.Addr
 	nextRead  time.Time
+	// lost reads how many DNS records the ring had no room for; nil: none
+	// can be lost (tests).
+	lost func() (uint64, error)
+	// The counts of lost records and of queries turned away at the last
+	// read, and whether a name may be missing since the last Whole.
+	lostSeen, tooManySeen uint64
+	gap                   bool
+}
+
+// Whole tells whether every DNS record since the last call came into the
+// tracker: none was lost on the ring, no query was turned away, and no read
+// stopped at dnsBatch with records left. When it is false a name may be
+// missing, so a connection's names are not all of its names. It starts a
+// new span.
+func (d *dnsReader) Whole() bool {
+	whole := !d.gap
+	d.gap = false
+	return whole
+}
+
+// mark notes what the last read let go: records lost on the ring, queries
+// turned away, or a read cut at its limit. A count that cannot be read
+// counts as a loss.
+func (d *dnsReader) mark(cut bool) {
+	if cut {
+		d.gap = true
+	}
+	if d.lost != nil {
+		n, err := d.lost()
+		if err != nil || n != d.lostSeen {
+			d.gap = true
+		}
+		if err == nil {
+			d.lostSeen = n
+		}
+	}
+	if _, ign := d.tracker.Counts(); ign.TooMany != d.tooManySeen {
+		d.gap, d.tooManySeen = true, ign.TooMany
+	}
 }
 
 // drain reads every DNS record on the ring, at most dnsBatch, into the
@@ -163,6 +202,7 @@ func (d *dnsReader) drain(now time.Time) error {
 		d.nextRead = now.Add(resolversEvery)
 	}
 	if d.rd.AvailableBytes() == 0 {
+		d.mark(false)
 		return nil
 	}
 	// A deadline in the past: read what is there, then stop.
@@ -170,17 +210,21 @@ func (d *dnsReader) drain(now time.Time) error {
 	for range dnsBatch {
 		err := d.rd.ReadInto(&d.rec)
 		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, ringbuf.ErrClosed) {
+			d.mark(false)
 			return nil
 		}
 		if err != nil {
+			d.gap = true
 			return fmt.Errorf("reading the DNS ring: %w", err)
 		}
 		p, err := decodeDNS(d.rec.RawSample)
 		if err != nil {
+			d.gap = true
 			return err
 		}
 		d.tracker.Packet(p, now)
 	}
+	d.mark(d.rd.AvailableBytes() > 0)
 	return nil
 }
 
