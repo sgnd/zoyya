@@ -290,6 +290,13 @@ func requireQueue(t *testing.T, netns int) {
 			_, err = service.RemoveQueueTable(netns)
 		}
 	}
+	// Without the queue subsystem (after Open's try to load it) nfnetlink
+	// answers EINVAL, which reads as an unbind error: name the real cause.
+	// The cilium/ci-kernels images of the VM jobs are built without
+	// CONFIG_NETFILTER_NETLINK_QUEUE.
+	if _, serr := os.Stat("/proc/net/netfilter/nfnetlink_queue"); err != nil && serr != nil {
+		err = fmt.Errorf("the kernel has no nfnetlink_queue (CONFIG_NETFILTER_NETLINK_QUEUE): %w", err)
+	}
 	if err != nil {
 		skipWithout(t, "nfqueue", err.Error())
 	}
