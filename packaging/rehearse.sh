@@ -986,7 +986,10 @@ if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy after
 say "The candidate pins its programs; a restart attaches its own, then removes the older ones"
 # Earlier steps restarted zoyyad, so the number of the generation is not
 # known here, only that a restart leaves one layout with one generation,
-# newer than the one before.
+# newer than the one before. A start that is still pinning its links
+# (the archive's `service install` restarts zoyyad just before) shows two
+# generations for a moment, so wait for one.
+until_ok 30 one_generation
 before=$(one_generation)
 if [ -n "$before" ]; then ok "one layout with one generation of links ($before)"; else fail "not one layout with one generation: $(ls -R /sys/fs/bpf/zoyya)"; fi
 expect 0 systemctl restart "$unit"
