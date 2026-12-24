@@ -619,7 +619,7 @@ func sameProgram(rule string, p *Program, a Action) fit {
 		if isWindowsPath(rule) {
 			return fitOf(strings.EqualFold(windowsSlashes(rule), windowsSlashes(p.Path)))
 		}
-		return fitOf(rule == p.Path)
+		return fitOf(samePath(rule, p.Path))
 	}
 	if p.ID == "" {
 		if p.NoID {
