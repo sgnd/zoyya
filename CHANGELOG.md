@@ -2,6 +2,51 @@
 
 All notable changes to zoyya are listed here.
 
+## v0.1.3
+
+**Settings that do nothing yet are refused, not stored**
+
+v0.1.3 is a patch release of the Linux program: `zoyya` now says plainly which parts are Coming soon, and no longer accepts a setting that nothing reads yet.
+
+Semver level: PATCH
+
+### ✨ New
+
+- **`settings in force` in `zoyya doctor`:** it says when a settings file sets a key that is not in force yet. That is shown as not installed, not as a fault.
+
+### 🔧 Changed
+
+- **`config set` refuses settings that are not built:** `ask-scope`, `allow-platform`, `allow-installed`, `allow-dns`, `allow-localhost`, `allow-simulators`, `make-rules`, `unknown-network`, `dns.resolver`, `dns.fallback` and `dns.except` now answer `NOT_BUILT` with `KEY: Coming soon`. Nothing is written, also with `--dry-run`. Before, they were stored and did nothing. The keys in force are `profile`, `retention`, `agent-read` and `show-other-users`.
+- **Stored settings that are not in force are marked:** `config show`, `config get` and `status` mark such a mode or key "stored, not in force: Coming soon". JSON adds `"not_in_force"`. A key set by hand in the file is kept and marked.
+- **Root always keeps a place on the local socket:** also when the connection total is below 8. `zoyyad` now refuses to start with a total of 1, with `MaxConns must be 2 or more: one place is kept for root`.
+- **"Coming soon" in place of release numbers:** help, `status` and every `NOT_BUILT` message say "Coming soon" for parts not built, and `zoyya schema` in text no longer prints a release column. The JSON `release` field of `zoyya schema` and the `NOT_BUILT` code and exit status stay the same.
+
+The release workflow and CI also gained evidence, comparison and overhead measurements; they do not change the program.
+
+### Known issues
+
+- Only the mode `silent-allow` is built: nothing is blocked yet. `zoyya config set mode` answers `NOT_BUILT` for every other mode: Coming soon.
+- The packages are attested, not yet signed with a package key. Check the file you downloaded against `SHA256SUMS` and with `gh attestation verify`.
+- The arm64 packages are built and not yet walked on an arm64 machine.
+- A program that ended before `zoyyad` read it shows as `unknown (NAME)`, with the name the kernel gave.
+- When connections come faster than `zoyyad` reads them, those past the kernel's buffer get no row; `zoyya doctor` counts them.
+- The typed code is weaker than a password: a program that can type into your terminal can answer it. `zoyya status` names the check your machine has.
+- `connection list --group country` and `--denied` answer `NOT_BUILT`.
+
+### Install
+
+```
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify zoyya_0.1.3_amd64.deb --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+sudo apt install ./zoyya_0.1.3_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.1.3-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo zoyya service install
+```
+
+### Rollback
+
+Rollback: install the v0.1.2 package: `sudo apt install ./zoyya_0.1.2_amd64.deb` or `sudo dnf downgrade ./zoyya-0.1.2-1.x86_64.rpm`.
+
 ## v0.1.2
 
 **The same program, attested in a job of its own**
