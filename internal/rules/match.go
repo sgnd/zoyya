@@ -580,8 +580,22 @@ func (r *compiled) namedAndPinned(p *Program) fit {
 	a := r.ref.Rule.Action
 	named := sameProgram(r.ref.Rule.Program, p, a)
 	if named == fitNo {
+		// Design 4.7: a Nix or Homebrew path of another version is the same
+		// program only when the identity pin of the rule matches by what is
+		// known. A rule without a pin keeps its exact path.
+		if r.idKind != 0 && p.Path != "" && sameStoreProgram(r.ref.Rule.Program, p.Path) && r.pin(p) == fitYes {
+			return fitYes
+		}
 		return fitNo
 	}
+	return both(named, r.pin(p))
+}
+
+// pin reads the identity pin of a rule against a program. A pin to a signer
+// or a hash that the program's facts cannot show is read like an unknown
+// program.
+func (r *compiled) pin(p *Program) fit {
+	a := r.ref.Rule.Action
 	pin := fitYes
 	switch r.idKind {
 	case 's':
@@ -601,7 +615,7 @@ func (r *compiled) namedAndPinned(p *Program) fit {
 			pin = fitOf(strings.EqualFold(p.Hash, r.idValue))
 		}
 	}
-	return both(named, pin)
+	return pin
 }
 
 // hasGroup reports whether a program is in a group. A program with neither a
