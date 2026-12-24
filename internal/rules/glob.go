@@ -1,9 +1,10 @@
 package rules
 
 // globMatch reports whether s matches pattern, where * is any run of bytes
-// (dots included) and ? is any one byte. Nothing else is special. It walks
-// pattern and s once, remembering only the last *, so a pattern cannot cost
-// more than len(pattern) * len(s) steps.
+// within one label (no dot) and ? is any one byte but a dot. Nothing else is
+// special. Since neither crosses a dot, each dot of the pattern meets the dot
+// of s at the same position, so remembering only the last * is enough: a
+// pattern cannot cost more than len(pattern) * len(s) steps.
 func globMatch(pattern, s string) bool {
 	px, sx := 0, 0
 	nextPx, nextSx := 0, 0 // where to resume after the last *
@@ -15,7 +16,7 @@ func globMatch(pattern, s string) bool {
 				px++
 				continue
 			case '?':
-				if sx < len(s) {
+				if sx < len(s) && s[sx] != '.' {
 					px++
 					sx++
 					continue
@@ -28,7 +29,7 @@ func globMatch(pattern, s string) bool {
 				}
 			}
 		}
-		if nextSx > 0 && nextSx <= len(s) {
+		if nextSx > 0 && nextSx <= len(s) && s[nextSx-1] != '.' {
 			px, sx = nextPx, nextSx
 			continue
 		}
@@ -46,4 +47,19 @@ func globLiterals(pattern string) int {
 		}
 	}
 	return n
+}
+
+// probeNames are unrelated host names of different shapes. A pattern that
+// matches all of them says nothing about the destination.
+var probeNames = [...]string{"a", "zoyya-probe-7q.invalid", "x.y.z.example.org", "203.0.113.9"}
+
+// matchesEveryName reports whether match accepts every probe name, so the
+// rule ranks as any host and never above an address range.
+func matchesEveryName(match func(string) bool) bool {
+	for _, n := range probeNames {
+		if !match(n) {
+			return false
+		}
+	}
+	return true
 }
