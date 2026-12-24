@@ -29,7 +29,7 @@ type program struct {
 	attach  ebpf.AttachType
 	to      string // the tracepoint of a process program, the target of the iterator
 	exit    int64
-	verdict bool // the exit returns fail_verdict's value: a register, or exit when the compiler folded it
+	verdict bool // the exit returns fail_verdict's value: 0 or 1 on every path (verdictProblems)
 }
 
 // programs are the eBPF programs of this step, by name.
@@ -187,8 +187,9 @@ func loadTestSpec(t *testing.T) *ebpf.CollectionSpec {
 // In the built code every program ends in "r0 = <its value>; exit", has no
 // other exit, and no jump lands on the exit past that move: a socket or DNS
 // program can only allow. A connect or send program ends in a move to r0
-// as well, of its verdict; what that verdict can be is pinned in the source
-// (TestOnlyFailClosedDenies) and run in the privileged tests.
+// of its verdict, which may come from a register or a stack slot; every path
+// must leave 0 or 1 there (verdictProblems). When it is 0 is pinned in the
+// source (TestOnlyFailClosedDenies) and run in the privileged tests.
 func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 	spec := loadTestSpec(t)
 	if len(spec.Programs) != len(programs) {
@@ -208,14 +209,19 @@ func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 		for _, problem := range exitProblems(p.Instructions, want.exit, want.verdict) {
 			t.Errorf("%s: %s", name, problem)
 		}
+		if want.verdict {
+			for _, problem := range verdictProblems(p.Instructions) {
+				t.Errorf("%s: %s", name, problem)
+			}
+		}
 	}
 }
 
 // exitProblems says what in insns could return anything but want: a second
 // exit, an exit not right after r0 = want, a jump that lands on the exit,
 // or a call to a function of the program's own (which has exits of its
-// own). With verdict, the move to r0 may also be from a register: the
-// verdict the program holds.
+// own). With verdict, the exit may follow any instruction and a jump may
+// land on it: verdictProblems then checks what r0 holds on every path.
 func exitProblems(insns asm.Instructions, want int64, verdict bool) []string {
 	var problems []string
 	exits := 0
@@ -232,9 +238,8 @@ func exitProblems(insns asm.Instructions, want int64, verdict bool) []string {
 			exitAt = iter.Offset
 			// r0 = 1 or w0 = 1: the 32-bit move clears the upper half.
 			movImm := prev.OpCode == asm.Mov.Op(asm.ImmSource) || prev.OpCode == asm.Mov.Op32(asm.ImmSource)
-			movReg := prev.OpCode == asm.Mov.Op(asm.RegSource) || prev.OpCode == asm.Mov.Op32(asm.RegSource)
 			switch {
-			case verdict && movReg && prev.Dst == asm.R0:
+			case verdict:
 			case !movImm || prev.Dst != asm.R0 || prev.Constant != want:
 				problems = append(problems, fmt.Sprintf("the exit at %d follows %v, not r0 = %d", iter.Offset, prev, want))
 			}
@@ -291,22 +296,39 @@ func TestExitProblems(t *testing.T) {
 	}
 }
 
-// A program that returns a verdict may end in a move of it from a register,
-// but still has one exit, as its last instruction, and no call of its own.
-func TestExitProblemsOfAVerdict(t *testing.T) {
+// The check of every path, on programs written by hand: r0 must be 0 or 1
+// at the one exit it can reach, whether it comes straight from a move, from
+// a register, or from a stack slot across a helper call.
+func TestVerdictProblems(t *testing.T) {
 	helper := asm.FnGetCurrentPidTgid.Call()
+	ktime := asm.FnKtimeGetNs.Call()
 	tests := []struct {
 		name  string
 		insns asm.Instructions
 		ok    bool
 	}{
-		{"r0 = r6, exit", asm.Instructions{helper, asm.Mov.Reg(asm.R0, asm.R6), asm.Return()}, true},
-		{"w0 = w6, exit", asm.Instructions{helper, asm.Mov.Reg32(asm.R0, asm.R6), asm.Return()}, true},
 		{"r0 = 1, exit", asm.Instructions{helper, asm.Mov.Imm(asm.R0, 1), asm.Return()}, true},
-		{"r6 = r0, exit", asm.Instructions{helper, asm.Mov.Reg(asm.R6, asm.R0), asm.Return()}, false},
-		{"r0 = 0, exit: denies always", asm.Instructions{helper, asm.Mov.Imm(asm.R0, 0), asm.Return()}, false},
-		{"two exits", asm.Instructions{asm.Mov.Reg(asm.R0, asm.R6), asm.Return(), asm.Mov.Reg(asm.R0, asm.R6), asm.Return()}, false},
+		{"0 or 1 by a branch, kept in r6 across a call", asm.Instructions{
+			ktime, asm.Mov.Imm32(asm.R6, 1), asm.JEq.Imm(asm.R0, 0, "keep"), asm.Mov.Imm32(asm.R6, 0),
+			helper.WithSymbol("keep"), asm.Mov.Reg32(asm.R0, asm.R6), asm.Return()}, true},
+		{"0 or 1 spilled to the stack across a call", asm.Instructions{
+			ktime, asm.Mov.Imm32(asm.R2, 1), asm.JEq.Imm(asm.R0, 0, "spill"), asm.Mov.Imm32(asm.R2, 0),
+			asm.StoreMem(asm.RFP, -216, asm.R2, asm.Word).WithSymbol("spill"), helper,
+			asm.LoadMem(asm.R0, asm.RFP, -216, asm.Word), asm.Return()}, true},
+		{"0 on every path: still 0 or 1", asm.Instructions{helper, asm.Mov.Imm(asm.R0, 0), asm.Return()}, true},
 		{"the helper's result returned", asm.Instructions{helper, asm.Return()}, false},
+		{"r0 = 2 on one path", asm.Instructions{ktime, asm.Mov.Imm32(asm.R6, 1), asm.JEq.Imm(asm.R0, 0, "out"),
+			asm.Mov.Imm32(asm.R6, 2), asm.Mov.Reg(asm.R0, asm.R6).WithSymbol("out"), asm.Return()}, false},
+		{"a slot a helper wrote through a stack pointer", asm.Instructions{
+			asm.Mov.Imm32(asm.R2, 1), asm.StoreMem(asm.RFP, -16, asm.R2, asm.Word),
+			asm.Mov.Reg(asm.R1, asm.RFP), asm.Add.Imm(asm.R1, -16), asm.Mov.Imm(asm.R2, 16),
+			asm.FnGetCurrentComm.Call(), asm.LoadMem(asm.R0, asm.RFP, -16, asm.Word), asm.Return()}, false},
+		{"a slot loaded at another size", asm.Instructions{
+			asm.Mov.Imm32(asm.R2, 1), asm.StoreMem(asm.RFP, -16, asm.R2, asm.Word),
+			asm.LoadMem(asm.R0, asm.RFP, -16, asm.DWord), asm.Return()}, false},
+		{"two exits it can reach", asm.Instructions{ktime, asm.JEq.Imm(asm.R0, 0, "other"), asm.Mov.Imm(asm.R0, 1), asm.Return(),
+			asm.Mov.Imm(asm.R0, 1).WithSymbol("other"), asm.Return()}, false},
+		{"a value loaded from a map", asm.Instructions{helper, asm.LoadMem(asm.R0, asm.R0, 0, asm.Word), asm.Return()}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -314,7 +336,7 @@ func TestExitProblemsOfAVerdict(t *testing.T) {
 			if err := resolveJumps(insns); err != nil {
 				t.Fatal(err)
 			}
-			if got := exitProblems(insns, 1, true); (len(got) == 0) != tt.ok {
+			if got := verdictProblems(insns); (len(got) == 0) != tt.ok {
 				t.Fatalf("problems %q, want ok %v", got, tt.ok)
 			}
 		})
