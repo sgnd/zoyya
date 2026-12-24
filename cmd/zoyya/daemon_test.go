@@ -139,29 +139,37 @@ func TestANewInstallRunsSilentAllow(t *testing.T) {
 
 func TestConfigThroughARealDaemon(t *testing.T) {
 	f := serve(t)
+	// A key nothing reads yet says so, and is refused.
 	_, stdout, _ := runCmd(t, f.sock, "config", "get", "allow-dns", "-o", "text")
-	if stdout != "on\n" {
+	if stdout != "on (stored, not in force: Coming soon)\n" {
 		t.Fatalf("get: %q", stdout)
 	}
+	code, stdout, _ := runCmd(t, f.sock, "config", "set", "allow-dns", "off", "-o", "json")
+	if _, _, _, errCode := envelopeOf(t, stdout); code == 0 || errCode != "NOT_BUILT" {
+		t.Fatalf("allow-dns: exit %d %s", code, stdout)
+	}
+	if _, err := os.Stat(filepath.Join(f.files, config.SettingsFile)); err == nil {
+		t.Fatal("a refused key wrote config.toml")
+	}
 	// A change that tightens is made, whoever asks, and is in force.
-	code, stdout, stderr := runCmd(t, f.sock, "config", "set", "allow-dns", "off", "-o", "text")
-	if code != 0 || stdout != "allow-dns: on -> off\n" {
+	code, stdout, stderr := runCmd(t, f.sock, "config", "set", "agent-read", "off", "-o", "text")
+	if code != 0 || stdout != "agent-read: on -> off\n" {
 		t.Fatalf("set: exit %d %q %q", code, stdout, stderr)
 	}
-	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "allow-dns = \"off\"\n" {
+	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "agent-read = \"off\"\n" {
 		t.Fatalf("config.toml = %q", got)
 	}
-	if _, stdout, _ = runCmd(t, f.sock, "config", "get", "allow-dns", "-o", "text"); stdout != "off\n" {
+	if _, stdout, _ = runCmd(t, f.sock, "config", "get", "agent-read", "-o", "text"); stdout != "off\n" {
 		t.Fatalf("get after set: %q", stdout)
 	}
 	// One that loosens waits for a person, whoever asks: there is no person
 	// check yet, and the file does not change.
-	code, stdout, _ = runCmd(t, f.sock, "config", "set", "allow-dns", "on", "-o", "json")
+	code, stdout, _ = runCmd(t, f.sock, "config", "set", "agent-read", "on", "-o", "json")
 	_, _, _, errCode := envelopeOf(t, stdout)
 	if code != 6 || errCode != "NEEDS_PERSON" {
 		t.Fatalf("loosening: exit %d %s", code, stdout)
 	}
-	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "allow-dns = \"off\"\n" {
+	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "agent-read = \"off\"\n" {
 		t.Fatalf("config.toml after a refused change = %q", got)
 	}
 	code, stdout, _ = runCmd(t, f.sock, "config", "show", "-o", "json")
@@ -170,11 +178,11 @@ func TestConfigThroughARealDaemon(t *testing.T) {
 		t.Fatalf("show: exit %d, %d settings", code, len(settings))
 	}
 	// A dry run changes nothing and says what the real run would need.
-	code, stdout, _ = runCmd(t, f.sock, "config", "set", "agent-read", "off", "--dry-run", "-o", "text")
-	if code != 0 || !strings.HasPrefix(stdout, "would set agent-read from on to off\nwould need: ") {
+	code, stdout, _ = runCmd(t, f.sock, "config", "set", "retention", "60d", "--dry-run", "-o", "text")
+	if code != 0 || !strings.HasPrefix(stdout, "would set retention from 30d to 60d\nwould need: ") {
 		t.Fatalf("dry run: exit %d %q", code, stdout)
 	}
-	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "allow-dns = \"off\"\n" {
+	if got, _ := os.ReadFile(filepath.Join(f.files, config.SettingsFile)); string(got) != "agent-read = \"off\"\n" {
 		t.Fatalf("config.toml after a dry run = %q", got)
 	}
 }

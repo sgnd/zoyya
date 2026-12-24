@@ -199,6 +199,7 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 		if v, ok := snap.Settings().Get("profile"); ok {
 			sd.Profile = v.Text
 		}
+		sd.NotInForce = snap.NotInForce()
 		sd.RuleCount = len(snap.Local().Rules) + len(snap.ManagedRules().Rules)
 		sd.Generation = snap.Generation()
 		sd.Files = snap.Files()

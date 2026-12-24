@@ -81,7 +81,7 @@ func (s *Server) configGet(ctx context.Context, c Call) (any, *out.Error) {
 	}
 	for _, sd := range snap.Show().Settings {
 		if sd.Key == *a.Key {
-			return api.ConfigGetData{Key: sd.Key, Value: sd.Value, Set: sd.Set, Locked: sd.Locked}, nil
+			return api.ConfigGetData{Key: sd.Key, Value: sd.Value, Set: sd.Set, Locked: sd.Locked, NotInForce: sd.NotInForce}, nil
 		}
 	}
 	return nil, out.Usage("%.64q is not a setting", *a.Key).WithHint(configKeyHint)
@@ -124,6 +124,12 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, out.Errf(out.NotBuilt,
 			"until then every connection passes and is logged: see them with `zoyya connection list`",
 			"mode %s: Coming soon", m)
+	case !config.KeyInForce(ch.Key):
+		// Nothing in this release reads the key: a value set now would look
+		// in force and do nothing. Refused like a mode that is not built.
+		return Need{}, out.Errf(out.NotBuilt,
+			"see what is in force with `zoyya config show`",
+			"%s: Coming soon", ch.Key)
 	}
 	need := Need{
 		Tier:    tier.TierChange,

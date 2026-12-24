@@ -26,6 +26,9 @@ type StatusData struct {
 	// mode: "open" lets unknown connections pass, "closed" blocks them.
 	FailAction string `json:"fail_action,omitempty"`
 	Profile    string `json:"profile,omitempty"`
+	// NotInForce names the settings the files set that this release does
+	// not apply: a mode or a key that is Coming soon.
+	NotInForce []string `json:"not_in_force,omitempty"`
 	// RuleCount is the number of rules in force, local and managed.
 	RuleCount  int    `json:"rule_count"`
 	Generation uint64 `json:"generation"`
@@ -79,6 +82,9 @@ type ConfigGetData struct {
 	// Set is true when a file sets the key; false means the default.
 	Set    bool `json:"set"`
 	Locked bool `json:"locked,omitempty"`
+	// NotInForce is true when the value is stored and this release does not
+	// apply it: Coming soon.
+	NotInForce bool `json:"not_in_force,omitempty"`
 }
 
 // ConfigSetData is the answer of `config set`, also of a dry run.

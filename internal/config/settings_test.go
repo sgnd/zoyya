@@ -394,3 +394,14 @@ func TestMigrateRunsEachStepInOrder(t *testing.T) {
 		t.Fatalf("a failing step: %v", err)
 	}
 }
+
+// The keys that are built are exactly those zoyyad reads: profile, retention,
+// agent-read and show-other-users. Every other key is not in force.
+func TestKeysInForceAreTheOnesZoyyadReads(t *testing.T) {
+	built := map[string]bool{"profile": true, "retention": true, "agent-read": true, "show-other-users": true}
+	for _, k := range Keys() {
+		if KeyInForce(k.Name) != built[k.Name] {
+			t.Errorf("%s: in force %v, want %v", k.Name, KeyInForce(k.Name), built[k.Name])
+		}
+	}
+}

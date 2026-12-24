@@ -154,9 +154,10 @@ var confirmRows = map[Key][]Confirm{
 		{TierSafety, yes, "retention is set below the shown minimum"},
 		// The same directions as the config store's (internal/config, tightens):
 		// a test there fails for a key this row does not name.
-		{TierPerson, "", "the change is not one known to tighten (only these are: an allow-*, agent-read or show-other-users switch turned off, " +
-			"a longer retention, a stricter mode but block-all); so mode silent-allow, mode block-all, profile, ask-scope, " +
-			"make-rules on or off, unknown-network, dns.*, agent-read on, any other switch turned on and a shorter retention all need the person"},
+		{TierPerson, "", "the change is not one known to tighten (only these are: an agent-read or show-other-users switch turned off, " +
+			"a longer retention); so mode silent-allow, profile, agent-read on, show-other-users on and a shorter retention need the person, " +
+			"and so will mode block-all, make-rules on or off, an allow-* switch turned on, ask-scope, unknown-network and dns.* once they are built. " +
+			"Until then every mode but silent-allow, and those keys, answer NOT_BUILT: Coming soon"},
 	},
 	{Verb: "run"}: {
 		{TierPerson, "", "hosts are named with --allow, which the command may reach where a rule denies or asks"},
