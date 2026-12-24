@@ -49,10 +49,13 @@ func versionless(path string) (string, bool) {
 	return "", false
 }
 
-// nixName reads a store directory "<hash>-<name>-<version>" and returns its
-// name. The hash is 32 characters of Nix's base32 alphabet. The version starts
-// at the first "-" that a digit follows, as Nix splits a name; a directory
-// without a version has no version part to ignore and is not read.
+// nixName reads a store directory "<hash>-<name>-<version>[-<output>]" and
+// returns the directory without its hash and version. The hash is 32
+// characters of Nix's base32 alphabet. The version starts at the first "-"
+// that a digit follows, as Nix splits a name, and runs over every "-" part
+// that starts with a digit. Text after it ("-dev", "-man", "-evil") is part of
+// the package, so curl-8.5.0-dev is not curl-8.6.0. A directory without a
+// version has no version part to ignore and is not read.
 func nixName(dir string) (string, bool) {
 	const hashLen = 32
 	if len(dir) < hashLen+2 || dir[hashLen] != '-' {
@@ -63,14 +66,23 @@ func nixName(dir string) (string, bool) {
 			return "", false
 		}
 	}
-	nv := dir[hashLen+1:]
-	for i := 1; i+1 < len(nv); i++ {
-		if nv[i] == '-' && nv[i+1] >= '0' && nv[i+1] <= '9' {
-			return nv[:i], true
-		}
+	parts := strings.Split(dir[hashLen+1:], "-")
+	v := 1
+	for v < len(parts) && !startsWithDigit(parts[v]) {
+		v++
 	}
-	return "", false
+	if v == len(parts) || parts[0] == "" {
+		return "", false
+	}
+	end := v
+	for end < len(parts) && startsWithDigit(parts[end]) {
+		end++
+	}
+	// "/" cannot sit in a directory name, so it keeps name and output apart.
+	return strings.Join(parts[:v], "-") + "/" + strings.Join(parts[end:], "-"), true
 }
+
+func startsWithDigit(s string) bool { return s != "" && s[0] >= '0' && s[0] <= '9' }
 
 // sameStoreProgram reports whether two paths name the same program of a Nix
 // or Homebrew store, of any version. Paths outside a store are never the

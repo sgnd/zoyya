@@ -126,6 +126,16 @@
 // rule that denies or asks about one named program, with nothing else to limit
 // it, denies every connection whose program is not known.
 //
+// A path in the Nix store (/nix/store/<hash>-<name>-<version>/...) or a
+// Homebrew Cellar (<prefix>/Cellar/<formula>/<version>/...) carries the
+// version of its package. A rule on such a path with an identity matches the
+// same program of another version when the identity matches by what is
+// known, so a pinned rule survives an upgrade. Only the hash and the version
+// are ignored: the name, any text after the version (curl-8.5.0-dev is
+// another package), the prefix and the file inside the package must be the
+// same, and a path with an empty, "." or ".." part is read exactly. A rule
+// with a path and no identity matches that exact path, version included.
+//
 // # Tiers
 //
 // A rule has an Origin. Rules of OriginManaged sit above the person's own.

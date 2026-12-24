@@ -33,6 +33,11 @@ func TestMatchStorePathIgnoresVersion(t *testing.T) {
 		// a different program
 		{"nix name prefix trick", nix, "/nix/store/" + hashB + "-curl-evil-8.5.0/bin/curl", false},
 		{"nix shorter name", "/nix/store/" + hashA + "-curl-evil-8.5.0/bin/curl", "/nix/store/" + hashB + "-curl-8.5.0/bin/curl", false},
+		{"nix text after the version", nix, "/nix/store/" + hashB + "-curl-8.5.0-evil/bin/curl", false},
+		{"nix dev output", nix, "/nix/store/" + hashB + "-curl-8.6.0-dev/bin/curl", false},
+		{"nix man output", nix, "/nix/store/" + hashB + "-curl-8.6.0-man/bin/curl", false},
+		{"nix bin output across versions", "/nix/store/" + hashA + "-curl-8.5.0-bin/bin/curl", "/nix/store/" + hashB + "-curl-8.6.0-bin/bin/curl", true},
+		{"nix dashed version", "/nix/store/" + hashA + "-foo-unstable-2024-01-02/bin/foo", "/nix/store/" + hashB + "-foo-unstable-2025-03-04/bin/foo", true},
 		{"nix other file", nix, "/nix/store/" + hashB + "-curl-8.6.0/bin/curl-config", false},
 		{"nix dot dot", nix, "/nix/store/" + hashB + "-curl-8.6.0/../" + hashB + "-evil-1.0/bin/curl", false},
 		{"nix dot dot inside", nix, "/nix/store/" + hashB + "-curl-8.6.0/bin/../bin/curl", false},
