@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
@@ -402,4 +404,51 @@ func TestReadmeNamesTheNewestRelease(t *testing.T) {
 	for _, v := range staleReleases(string(b), string(newest[1])) {
 		t.Errorf("README.md names %s; the newest release is %s", v, newest[1])
 	}
+}
+
+// Every part that is not built names a release after the newest one in the
+// changelog, so the agent field `release` never promises a part that a
+// published release lacks. It fails when a release catches up with a promise.
+func TestNotBuiltPartsNameALaterRelease(t *testing.T) {
+	cl, err := os.ReadFile("../../CHANGELOG.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^## (v[0-9]+\.[0-9]+\.[0-9]+)$`).FindSubmatch(cl)
+	if m == nil {
+		t.Fatal("CHANGELOG.md has no release section")
+	}
+	newest := string(m[1])
+	later := func(what, release string) {
+		if compareRelease(release, newest) <= 0 {
+			t.Errorf("%s is not built and names %q; the newest release is %s", what, release, newest)
+		}
+	}
+	for _, l := range Leaves() {
+		if _, ok := handlers[l.Key]; !ok {
+			later(l.Command(), l.Release)
+		}
+	}
+	for _, mode := range []rules.Mode{rules.ModeSilentDeny, rules.ModeBlockAll, rules.ModeAsk} {
+		later("mode "+string(mode), config.ModeRelease(mode))
+	}
+}
+
+// compareRelease compares two release numbers of the form vX.Y.Z.
+func compareRelease(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	for i := range 3 {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x - y
+		}
+	}
+	return 0
 }
