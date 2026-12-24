@@ -196,6 +196,22 @@ mainpid() { systemctl show -p MainPID --value "$unit"; }
 restarts() { systemctl show -p NRestarts --value "$unit"; }
 prop() { systemctl show -p "$1" --value "$unit"; }
 active() { systemctl is-active --quiet "$unit"; }
+# one_generation prints the number of the one generation of links in the
+# one layout of the pin folder, and fails when there is not exactly one of
+# each: a stale layout or generation left beside the new one.
+one_generation() {
+	local layouts gens
+	layouts=(/sys/fs/bpf/zoyya/layout-*)
+	[ ${#layouts[@]} = 1 ] && [ -d "${layouts[0]}" ] || return 1
+	gens=("${layouts[0]}"/links/*)
+	[ ${#gens[@]} = 1 ] && [ -d "${gens[0]}" ] || return 1
+	echo "${gens[0]##*/}"
+}
+# newer_generation N: one layout with one generation, newer than N.
+newer_generation() {
+	local g
+	g=$(one_generation) && [ "$g" -gt "$1" ]
+}
 # json EXPR: evaluate a Python expression over the JSON envelope in $got.
 json() { python3 -c "import json,sys; e=json.load(sys.stdin); print($1)" <<<"$got"; }
 as_user() { runuser -u nobody -- "$@"; }
@@ -968,11 +984,13 @@ expect 0 zoyya doctor -o json
 if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy after the upgrade"; else fail "doctor finds a fault after the upgrade"; fi
 
 say "The candidate pins its programs; a restart attaches its own, then removes the older ones"
-# The upgrade's start made generation 1 of the links; the restart makes 2
-# and removes 1 once 2 is attached.
-until_ok 30 sh -c 'set -- /sys/fs/bpf/zoyya/layout-*/links/*; [ $# = 1 ] && [ "${1##*/}" = 1 ]'
+# Earlier steps restarted zoyyad, so the number of the generation is not
+# known here, only that a restart leaves one layout with one generation,
+# newer than the one before.
+before=$(one_generation)
+if [ -n "$before" ]; then ok "one layout with one generation of links ($before)"; else fail "not one layout with one generation: $(ls -R /sys/fs/bpf/zoyya)"; fi
 expect 0 systemctl restart "$unit"
-until_ok 30 sh -c 'set -- /sys/fs/bpf/zoyya/layout-*/links/*; [ $# = 1 ] && [ "${1##*/}" = 2 ]'
+until_ok 30 newer_generation "${before:-0}"
 
 say "service uninstall is for a person: refused for a caller with no terminal and for an AI agent, and nothing is removed"
 zbin=$(command -v zoyya)
@@ -997,11 +1015,26 @@ if [ -d /var/lib/zoyya ]; then ok "--keep-data kept the log"; else fail "--keep-
 # The pins keep the sensor's programs attached: they go also with --keep-data.
 if [ -e /sys/fs/bpf/zoyya ]; then fail "--keep-data left the pins, so the programs stay attached"; else ok "the uninstall removed the pins"; fi
 
+say "Removing the package while zoyyad runs with pins removes the pins"
+# The uninstall above took the pins; the package's unit is still there, so
+# zoyyad starts again, pins its programs, and the package removal must take
+# them with it.
+case $kind in
+deb | rpm)
+	expect 0 systemctl start "$unit"
+	until_ok 30 one_generation
+	;;
+esac
+
 say "Remove what the uninstall leaves"
 case $kind in
-deb) expect 0 apt-get purge -y zoyya ;;
+deb)
+	expect 0 apt-get purge -y zoyya
+	if [ -e /sys/fs/bpf/zoyya ]; then fail "the package removal left the pins"; else ok "the package removal removed the pins"; fi
+	;;
 rpm)
 	expect 0 dnf --disablerepo='*' remove -y zoyya
+	if [ -e /sys/fs/bpf/zoyya ]; then fail "the package removal left the pins"; else ok "the package removal removed the pins"; fi
 	# An rpm removal keeps the rules, settings and log, as rpm packages do.
 	for p in /etc/zoyya /var/lib/zoyya; do
 		if [ -d "$p" ]; then ok "the rpm removal kept $p"; else fail "the rpm removal took $p"; fi
