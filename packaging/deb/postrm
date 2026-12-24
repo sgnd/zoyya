@@ -9,6 +9,9 @@ remove | purge)
 	fi
 	# The pins keep the sensor's programs attached; they go with zoyya.
 	rm -rf /sys/fs/bpf/zoyya
+	# A crash can leave the queue's table; its rule lets packets pass
+	# when no zoyyad listens, but it goes with zoyya too.
+	if command -v nft >/dev/null; then nft delete table inet zoyya 2>/dev/null || :; fi
 	;;
 esac
 if [ "$1" = purge ]; then

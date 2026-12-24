@@ -50,7 +50,11 @@ fi
 %postun
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || :; fi
 # On a removal the pins, which keep the sensor's programs attached, go too.
-if [ "$1" -eq 0 ]; then rm -rf /sys/fs/bpf/zoyya; fi
+# A table of the queue that a crash left goes too.
+if [ "$1" -eq 0 ]; then
+	rm -rf /sys/fs/bpf/zoyya
+	if command -v nft >/dev/null; then nft delete table inet zoyya 2>/dev/null || :; fi
+fi
 
 # At the end of an upgrade, a zoyyad that runs restarts on the new files.
 # This runs from the new package, so a later fix of it applies at once.

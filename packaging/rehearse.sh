@@ -1029,6 +1029,21 @@ deb | rpm)
 	;;
 esac
 
+# A crash leaves the queue's table behind; the package removal takes it.
+has_table() { nft list table inet zoyya >/dev/null 2>&1; }
+if ! command -v nft >/dev/null; then
+	case $kind in
+	deb) expect 0 apt-get install -y nftables ;;
+	rpm) expect 0 dnf install -y nftables ;;
+	esac
+fi
+case $kind in
+deb | rpm)
+	expect 0 systemctl stop "$unit"
+	expect 0 nft add table inet zoyya
+	;;
+esac
+
 say "Remove what the uninstall leaves"
 case $kind in
 deb)
@@ -1066,6 +1081,7 @@ for p in /usr/bin/zoyya /usr/libexec/zoyya /usr/lib/systemd/system/zoyyad.servic
 	/etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya; do
 	if [ -e "$p" ]; then fail "$p is left"; else ok "$p is gone"; fi
 done
+if has_table; then fail "nft table inet zoyya is left"; else ok "nft table inet zoyya is gone"; fi
 if pgrep -x zoyyad >/dev/null; then fail "a zoyyad still runs"; else ok "no zoyyad runs"; fi
 if systemctl list-unit-files "$unit" --no-legend | grep -q .; then fail "systemd still knows $unit"; else ok "systemd knows no $unit"; fi
 case $kind in
