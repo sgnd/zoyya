@@ -15,12 +15,8 @@ const (
 	// MaxStandingPrefixes is the most address prefixes one rule may take in
 	// the map. A range that needs more is left out.
 	MaxStandingPrefixes = 64
-	// MaxStandingSlots is the most rules one prefix of the map may hold:
-	// its own and those of every shorter prefix that covers it, since the
-	// kernel's look-up returns only the longest match.
-	MaxStandingSlots = 8
 	// MaxStandingKeys is the most prefixes the map holds, per family.
-	MaxStandingKeys = 4096
+	MaxStandingKeys = 1024
 )
 
 // Allowance is a destination that a switch lets pass while it is on:
@@ -59,7 +55,8 @@ const (
 	// silent-deny and block-all would; silent-allow and ask leave it empty.
 	LeftMode LeftReason = iota + 1
 	// LeftNotPlain: the rule names a program, a group, an identity, a host,
-	// a net class, an owner, or no address: the hook cannot judge it.
+	// a net class, an owner, no address, a protocol other than TCP, UDP,
+	// ICMP and ICMPv6, or a port with ICMP: the hook cannot judge it.
 	LeftNotPlain
 	// LeftIncoming: the rule is for incoming connections only; the hooks
 	// see outgoing ones.
@@ -147,7 +144,23 @@ func plain(r *Rule) bool {
 		(r.Program == "" || r.Program == "*") &&
 		r.Group == "" && r.Via == "" && !r.Children && r.Identity == "" && !r.Signed &&
 		r.Host == "" && r.Net == NetNone && r.Filter == "" &&
-		r.Owner == OwnerAnyone
+		r.Owner == OwnerAnyone && plainProtocol(r)
+}
+
+// plainProtocol reports whether the map can hold the rule's protocol and
+// port: any protocol, TCP or UDP with any port or a range, or ICMP or
+// ICMPv6 with no port.
+func plainProtocol(r *Rule) bool {
+	if !r.Protocol.Set {
+		return true
+	}
+	switch r.Protocol.Number {
+	case ProtocolTCP, ProtocolUDP:
+		return true
+	case ProtocolICMP, ProtocolICMPv6:
+		return r.Port.IsAny()
+	}
+	return false
 }
 
 // overridden reports whether an allow or ask rule that may win over the
@@ -232,8 +245,8 @@ func freedBySwitch(d *compiled, switches []Allowance) bool {
 }
 
 // pack lays the picked rules out as map entries, in order of precedence.
-// A rule that would take too many prefixes, or overfill a prefix's slots
-// or the map, is not packed and is returned in room.
+// A rule that would take too many prefixes, or overfill the map, is not
+// packed and is returned in room.
 func pack(picked []*compiled) (held []StandingEntry, room []*compiled) {
 	entries := map[netip.Prefix][]StandingSlot{}
 	var order []netip.Prefix
@@ -245,8 +258,8 @@ func pack(picked []*compiled) (held []StandingEntry, room []*compiled) {
 			continue
 		}
 		slot := StandingSlot{Port: d.ref.Rule.Port, Protocol: d.ref.Rule.Protocol, Rule: d.ref}
-		next, added, fits := place(entries, prefixes, slot)
-		if !fits || keys[d.spec.lo.Is4()]+len(added) > MaxStandingKeys {
+		next, added := place(entries, prefixes, slot)
+		if keys[d.spec.lo.Is4()]+len(added) > MaxStandingKeys {
 			room = append(room, d)
 			continue
 		}
@@ -264,9 +277,8 @@ func pack(picked []*compiled) (held []StandingEntry, room []*compiled) {
 // place adds slot to a copy of entries for each of prefixes: to the
 // prefix's own entry, which also takes the slots of every shorter entry
 // that covers it, and to every longer entry the prefix covers. It returns
-// the copy, the prefixes that are new, and false when a prefix would hold
-// more than MaxStandingSlots.
-func place(entries map[netip.Prefix][]StandingSlot, prefixes []netip.Prefix, slot StandingSlot) (map[netip.Prefix][]StandingSlot, []netip.Prefix, bool) {
+// the copy and the prefixes that are new.
+func place(entries map[netip.Prefix][]StandingSlot, prefixes []netip.Prefix, slot StandingSlot) (map[netip.Prefix][]StandingSlot, []netip.Prefix) {
 	next := make(map[netip.Prefix][]StandingSlot, len(entries)+len(prefixes))
 	for p, s := range entries {
 		next[p] = s
@@ -291,12 +303,9 @@ func place(entries map[netip.Prefix][]StandingSlot, prefixes []netip.Prefix, slo
 				break
 			}
 		}
-		if len(s) > MaxStandingSlots {
-			return nil, nil, false
-		}
 		next[q] = s
 	}
-	return next, added, true
+	return next, added
 }
 
 // dedupe drops a slot of the same rule seen twice, keeping the first.

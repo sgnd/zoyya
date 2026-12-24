@@ -222,14 +222,26 @@ func TestStandingSplitsARangeIntoPrefixes(t *testing.T) {
 	}
 }
 
-func TestStandingLeavesOutARuleThatOverfillsAPrefix(t *testing.T) {
-	var rs []Rule
-	for p := uint16(1); p <= MaxStandingSlots+1; p++ {
-		rs = append(rs, Rule{Action: ActionDeny, IP: "192.0.2.1", Port: Port{p, p}})
+func TestStandingLeavesOutAProtocolTheMapCannotHold(t *testing.T) {
+	cases := map[string]struct {
+		rule Rule
+		held bool
+	}{
+		"tcp range":       {Rule{Action: ActionDeny, IP: "192.0.2.1", Port: Port{1, 1024}, Protocol: Protocol{true, ProtocolTCP}}, true},
+		"udp":             {Rule{Action: ActionDeny, IP: "192.0.2.1", Protocol: Protocol{true, ProtocolUDP}}, true},
+		"icmp":            {Rule{Action: ActionDeny, IP: "192.0.2.1", Protocol: Protocol{true, ProtocolICMP}}, true},
+		"icmpv6":          {Rule{Action: ActionDeny, IP: "2001:db8::1", Protocol: Protocol{true, ProtocolICMPv6}}, true},
+		"port, any proto": {Rule{Action: ActionDeny, IP: "192.0.2.1", Port: Port{22, 22}}, true},
+		"sctp":            {Rule{Action: ActionDeny, IP: "192.0.2.1", Protocol: Protocol{true, 132}}, false},
 	}
-	held, left := standingOf(t, ModeSilentDeny, nil, local(rs...))
-	if len(held) != 1 || len(held[0].Slots) != MaxStandingSlots || len(left) != 1 || left[0].Reason != LeftRoom {
-		t.Fatalf("held %+v left %v", held, left)
+	for name, c := range cases {
+		held, left := standingOf(t, ModeSilentDeny, nil, local(c.rule))
+		if got := len(held) == 1; got != c.held {
+			t.Errorf("%s: held %v left %v, want held %v", name, prefixes(held), left, c.held)
+		}
+		if !c.held && leftReason(t, left, 1) != LeftNotPlain {
+			t.Errorf("%s: left %v, want not plain", name, left)
+		}
 	}
 }
 

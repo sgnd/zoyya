@@ -467,8 +467,8 @@ var maps = map[string]mapShape{
 	dnsEventsMap:     {ebpf.RingBuf, 0, 0, 1 << 20},
 	dnsLostMap:       {ebpf.PerCPUArray, 4, 8, 1},
 	failMapName:      {ebpf.Array, 4, 16, 1},
-	standing4Name:    {ebpf.LPMTrie, 8, 12 * standingSlots, standingKeys},
-	standing6Name:    {ebpf.LPMTrie, 20, 12 * standingSlots, standingKeys},
+	standing4Name:    {ebpf.LPMTrie, 8, 4 + 2*standingPortBytes, standingKeys},
+	standing6Name:    {ebpf.LPMTrie, 20, 4 + 2*standingPortBytes, standingKeys},
 }
 
 // The object as zoyyad loads it keeps every program and every map in the

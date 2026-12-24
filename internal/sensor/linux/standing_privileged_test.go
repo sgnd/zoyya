@@ -22,11 +22,18 @@ import (
 // says "ok" when the echo reply came, "no reply" when none came within a
 // second, and why it failed otherwise.
 func pingProbe(af int, dest netip.Addr) (send, connect string) {
-	proto, typ := unix.IPPROTO_ICMP, byte(8)
-	var sa unix.Sockaddr = &unix.SockaddrInet4{Addr: dest.As4()}
-	if af == unix.AF_INET6 {
-		proto, typ = unix.IPPROTO_ICMPV6, 128
-		sa = &unix.SockaddrInet6{Addr: dest.As16()}
+	var (
+		proto int
+		typ   byte
+		sa    unix.Sockaddr
+	)
+	switch {
+	case af == unix.AF_INET && dest.Is4():
+		proto, typ, sa = unix.IPPROTO_ICMP, 8, &unix.SockaddrInet4{Addr: dest.As4()}
+	case af == unix.AF_INET6 && dest.Is6() && !dest.Is4In6():
+		proto, typ, sa = unix.IPPROTO_ICMPV6, 128, &unix.SockaddrInet6{Addr: dest.As16()}
+	default:
+		return "bad probe", "bad probe"
 	}
 	open := func() (int, error) {
 		fd, err := unix.Socket(af, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, proto)

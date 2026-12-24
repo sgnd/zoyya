@@ -13,23 +13,13 @@ const (
 	standing6Name = "standing6"
 )
 
-// standingSlots and standingKeys are STANDING_SLOTS and STANDING_KEYS of
-// bpf/sensor.c; rules.MaxStandingSlots and rules.MaxStandingKeys bound the
-// selection to them.
+// standingKeys and standingPortBytes are STANDING_KEYS and
+// STANDING_PORT_BYTES of bpf/sensor.c; rules.MaxStandingKeys bounds the
+// selection to the first.
 const (
-	standingSlots = 8
-	standingKeys  = 4096
+	standingKeys      = 1024
+	standingPortBytes = 8192
 )
-
-// The flags of a standing slot: SLOT_USED and SLOT_PROTOCOL of
-// bpf/sensor.c.
-const (
-	slotUsed     = 1
-	slotProtocol = 2
-)
-
-// slotManaged marks the rule number of a managed rule in a slot.
-const slotManaged = 1 << 31
 
 // standingKey4 and standingKey6 mirror struct standing_key4 and
 // standing_key6: a prefix length, then the address in network byte order.
@@ -43,19 +33,14 @@ type standingKey6 struct {
 	Addr      [16]byte
 }
 
-// standingSlot mirrors struct standing_slot.
-type standingSlot struct {
-	Rule     uint32
-	PortLo   uint16
-	PortHi   uint16
-	Protocol uint8
-	Flags    uint8
-	Pad      uint16
-}
-
-// standingValue mirrors struct standing_value.
+// standingValue mirrors struct standing_value: what a prefix denies.
 type standingValue struct {
-	Slots [standingSlots]standingSlot
+	All   uint8
+	Icmp  uint8
+	Icmp6 uint8
+	Pad   uint8
+	TCP   [standingPortBytes]byte
+	UDP   [standingPortBytes]byte
 }
 
 // standingEntries are the standing deny map's entries, by family, as the
@@ -65,19 +50,21 @@ type standingEntries struct {
 	v6 map[standingKey6]standingValue
 }
 
-// encodeStanding turns the selection of rules.Standing into map entries.
-// It refuses a selection the maps cannot hold whole: an entry with more
-// slots than a value has, or more prefixes than a map holds. A refused
-// selection is never written in part.
+// encodeStanding turns the selection of rules.Standing into map entries:
+// each entry's rules merged into one value. It refuses a selection the
+// maps cannot hold whole: a rule the value cannot express, or more
+// prefixes than a map holds. A refused selection is never written in part.
 func encodeStanding(held []rules.StandingEntry) (standingEntries, error) {
 	e := standingEntries{v4: map[standingKey4]standingValue{}, v6: map[standingKey6]standingValue{}}
 	for _, h := range held {
-		if len(h.Slots) == 0 || len(h.Slots) > standingSlots {
-			return standingEntries{}, fmt.Errorf("the standing deny entry %s holds %d rules, not 1 to %d", h.Prefix, len(h.Slots), standingSlots)
+		if len(h.Slots) == 0 {
+			return standingEntries{}, fmt.Errorf("the standing deny entry %s holds no rule", h.Prefix)
 		}
 		var v standingValue
-		for i, s := range h.Slots {
-			v.Slots[i] = encodeSlot(s)
+		for _, s := range h.Slots {
+			if err := v.add(s); err != nil {
+				return standingEntries{}, fmt.Errorf("the standing deny entry %s: %w", h.Prefix, err)
+			}
 		}
 		p := h.Prefix.Masked()
 		switch {
@@ -97,14 +84,37 @@ func encodeStanding(held []rules.StandingEntry) (standingEntries, error) {
 	return e, nil
 }
 
-func encodeSlot(s rules.StandingSlot) standingSlot {
-	out := standingSlot{Rule: uint32(s.Rule.Number), PortLo: s.Port.Lo, PortHi: s.Port.Hi, Flags: slotUsed}
-	if s.Rule.Origin == rules.OriginManaged {
-		out.Rule |= slotManaged
+// add merges the rule of s into v, as rules.Rule reads protocol and port:
+// no protocol and no port is every connection; ICMP is ICMP and ICMPv6;
+// a port with no protocol is that port of TCP and of UDP.
+func (v *standingValue) add(s rules.StandingSlot) error {
+	ports := s.Port
+	if ports.IsAny() {
+		ports = rules.Port{Lo: 0, Hi: 65535}
 	}
-	if s.Protocol.Set {
-		out.Protocol = s.Protocol.Number
-		out.Flags |= slotProtocol
+	switch {
+	case !s.Protocol.Set && s.Port.IsAny():
+		v.All = 1
+	case !s.Protocol.Set:
+		setPorts(&v.TCP, ports)
+		setPorts(&v.UDP, ports)
+	case s.Protocol.Number == rules.ProtocolTCP:
+		setPorts(&v.TCP, ports)
+	case s.Protocol.Number == rules.ProtocolUDP:
+		setPorts(&v.UDP, ports)
+	case s.Protocol.Number == rules.ProtocolICMP && s.Port.IsAny():
+		v.Icmp, v.Icmp6 = 1, 1
+	case s.Protocol.Number == rules.ProtocolICMPv6 && s.Port.IsAny():
+		v.Icmp6 = 1
+	default:
+		return fmt.Errorf("protocol %d with port %v cannot be held", s.Protocol.Number, s.Port)
 	}
-	return out
+	return nil
+}
+
+// setPorts sets the bits of p's ports, bit port % 8 of byte port / 8.
+func setPorts(bitmap *[standingPortBytes]byte, p rules.Port) {
+	for port := uint32(p.Lo); port <= uint32(p.Hi); port++ {
+		bitmap[port>>3] |= 1 << (port & 7)
+	}
 }

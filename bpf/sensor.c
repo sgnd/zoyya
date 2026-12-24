@@ -460,17 +460,13 @@ struct {
 	struct fail_state *value;
 } fail_map SEC(".maps");
 
-// STANDING_SLOTS is how many rules one prefix of the standing deny map
-// holds: its own and those of every shorter prefix that covers it, since a
-// look-up in an LPM trie returns the longest match only.
-#define STANDING_SLOTS 8
+// STANDING_KEYS is how many prefixes each standing deny map holds. A
+// value is 16 KiB and the maps do not preallocate, so a map takes memory
+// only for the prefixes it holds.
+#define STANDING_KEYS 1024
 
-// STANDING_KEYS is how many prefixes each standing deny map holds.
-#define STANDING_KEYS 4096
-
-// The flags of a standing slot.
-#define SLOT_USED 1     // the slot holds a rule
-#define SLOT_PROTOCOL 2 // the rule names a protocol
+// STANDING_PORT_BYTES is the size of one port bitmap: a bit per port.
+#define STANDING_PORT_BYTES 8192
 
 // standing_key4 and standing_key6 are the keys of the standing deny maps:
 // a prefix length, then the address in network byte order, as an LPM trie
@@ -485,23 +481,19 @@ struct standing_key6 {
 	__u8 addr[16];
 };
 
-// standing_slot is one deny rule of a prefix. A connection to the prefix
-// is denied when its protocol and port fit one used slot: protocol fits
-// when the slot names none, the same, or ICMP for ICMP or ICMPv6; the port
-// fits when the slot's range is 0 to 0 (any port), or the connection is
-// TCP or UDP and its port lies in the range. rule names the rule for the
-// log: its number, with the top bit set for a managed rule.
-struct standing_slot {
-	__u32 rule;
-	__u16 port_lo; // host byte order
-	__u16 port_hi;
-	__u8 protocol;
-	__u8 flags; // SLOT_USED, SLOT_PROTOCOL
-	__u16 pad;
-};
-
+// standing_value is what a prefix denies, merged by the daemon from every
+// held rule of the prefix and of each shorter prefix that covers it, since
+// a look-up in an LPM trie returns the longest match only: all, every
+// connection; icmp and icmp6, ICMP and ICMPv6; tcp and udp, the ports of
+// those protocols, bit port % 8 of byte port / 8. The hook reads at most
+// one byte of it, so the verifier walks a handful of paths.
 struct standing_value {
-	struct standing_slot slots[STANDING_SLOTS];
+	__u8 all;
+	__u8 icmp;
+	__u8 icmp6;
+	__u8 pad;
+	__u8 tcp[STANDING_PORT_BYTES];
+	__u8 udp[STANDING_PORT_BYTES];
 };
 
 // standing4 and standing6 are the standing deny map, by family: the deny
@@ -1174,35 +1166,31 @@ static __always_inline int loopback6(struct bpf_sock_addr *ctx)
 	       ((a2 == 0 && a3 == 0x01000000) || (a2 == 0xffff0000 && (a3 & 0xff) == 127));
 }
 
-// slot_denies tells whether the used slot sl fits a connection of
-// protocol proto to port, in host byte order.
-static __always_inline int slot_denies(struct standing_slot *sl, __u8 proto, __u16 port)
+// port_bit tells whether bitmap holds port, in host byte order.
+static __always_inline int port_bit(__u8 *bitmap, __u16 port)
 {
-	int proto_fits = 0, port_fits = 0;
-
-	if (!(sl->flags & SLOT_PROTOCOL) || sl->protocol == proto ||
-	    (sl->protocol == IPPROTO_ICMP && proto == IPPROTO_ICMPV6))
-		proto_fits = 1;
-	if (sl->port_lo == 0 && sl->port_hi == 0)
-		port_fits = 1;
-	else if ((proto == IPPROTO_TCP || proto == IPPROTO_UDP) && port >= sl->port_lo && port <= sl->port_hi)
-		port_fits = 1;
-	return (sl->flags & SLOT_USED) && proto_fits && port_fits;
+	return (bitmap[(port >> 3) & (STANDING_PORT_BYTES - 1)] >> (port & 7)) & 1;
 }
 
-// standing_denies tells whether the standing deny map m holds a rule for a
-// connection to the address of key, of protocol proto, to port. A failed
-// look-up denies nothing.
+// standing_denies tells whether the standing deny map m denies a connection
+// to the address of key, of protocol proto, to port. A failed look-up
+// denies nothing.
 static __always_inline int standing_denies(void *m, void *key, __u8 proto, __u16 port)
 {
 	struct standing_value *v = bpf_map_lookup_elem(m, key);
 	int deny = 0;
 
 	if (v) {
-#pragma unroll
-		for (int i = 0; i < STANDING_SLOTS; i++)
-			if (slot_denies(&v->slots[i], proto, port))
-				deny = 1;
+		if (v->all)
+			deny = 1;
+		else if (proto == IPPROTO_ICMP && v->icmp)
+			deny = 1;
+		else if (proto == IPPROTO_ICMPV6 && v->icmp6)
+			deny = 1;
+		else if (proto == IPPROTO_TCP && port_bit(v->tcp, port))
+			deny = 1;
+		else if (proto == IPPROTO_UDP && port_bit(v->udp, port))
+			deny = 1;
 	}
 	return deny;
 }
