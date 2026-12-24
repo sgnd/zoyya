@@ -14,11 +14,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/out"
@@ -579,3 +581,50 @@ func (s *slowSensor) Run(ctx context.Context, _ sensor.Sink) error {
 }
 
 func (s *slowSensor) Checks() []sensor.Check { return nil }
+
+// beatingSensor is a sensor with a kernel part that takes the heartbeat.
+type beatingSensor struct {
+	sensor.Fake
+	beats sync.WaitGroup
+	n     atomic.Int64
+}
+
+func (s *beatingSensor) Beat() error {
+	if s.n.Add(1) == 2 {
+		s.beats.Done()
+	}
+	return nil
+}
+
+// zoyyad gives a sensor that takes the heartbeat its beats from the
+// decision loop, and pings the watchdog only when the unit has one.
+func TestZoyyadBeatsIntoTheSensor(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sen := &beatingSensor{}
+	sen.beats.Add(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir), sen, service.Notifier{}, callers{})
+	}()
+	sen.beats.Wait() // the start's beat, then an idle tick's
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	n := sen.n.Load()
+	time.Sleep(2 * daemon.IdleTick)
+	if sen.n.Load() != n {
+		t.Fatal("the sensor got a beat after zoyyad ended")
+	}
+	if h := heartbeat(sen, service.Notifier{}); h.Write == nil || h.Ping != nil {
+		t.Fatalf("heartbeat: write %v, ping %v; want a write and no ping without a watchdog", h.Write != nil, h.Ping != nil)
+	}
+	if h := heartbeat(&sensor.Fake{}, service.Notifier{}); h.Write != nil {
+		t.Fatal("a sensor without a kernel part got a write")
+	}
+}

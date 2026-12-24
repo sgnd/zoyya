@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"net"
 	"os"
@@ -40,8 +39,9 @@ func NotifierFromEnv(lookup func(string) (string, bool), pid int) Notifier {
 	return n
 }
 
-// Watchdog is how often Ping must run: half of WatchdogSec, or 0 when the
-// unit has no watchdog.
+// Watchdog is half of WatchdogSec, or 0 when the unit has no watchdog. The
+// decision loop pings far more often (daemon.BeatEvery to IdleTick); only
+// whether it is 0 is read.
 func (n Notifier) Watchdog() time.Duration {
 	if n.socket == "" {
 		return 0
@@ -56,28 +56,9 @@ func (n Notifier) Ready() error { return n.send("READY=1") }
 // the exit for a crash while it waits.
 func (n Notifier) Stopping() error { return n.send("STOPPING=1") }
 
-// Ping is the watchdog's ping.
+// Ping is the watchdog's ping. zoyyad's decision loop sends it after its
+// passes, and nothing else does (daemon.Heartbeat).
 func (n Notifier) Ping() error { return n.send("WATCHDOG=1") }
-
-// PingUntil pings the watchdog every Watchdog() until ctx ends. It returns at
-// once when the unit has no watchdog. A ping that fails is tried again at
-// the next tick; systemd restarts zoyyad when pings stop coming.
-func (n Notifier) PingUntil(ctx context.Context) {
-	every := n.Watchdog()
-	if every <= 0 {
-		return
-	}
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			_ = n.Ping()
-		}
-	}
-}
 
 func (n Notifier) send(state string) error {
 	if n.socket == "" {

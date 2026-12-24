@@ -19,23 +19,25 @@ import (
 const bpfDir = "../../../bpf"
 
 // program is what the object says of one program: its type, its hook, and
-// the one value its exit returns. A program on the cgroup tree returns 1,
-// which allows the connect, the send, the socket or the packet; a process program
-// returns 0, which the kernel ignores on a raw tracepoint, and so does the
-// iterator.
+// what its one exit returns. A socket or DNS program returns 1, which
+// allows the socket or the packet; a process program returns 0, which the
+// kernel ignores on a raw tracepoint, and so does the iterator. A connect
+// or send program returns the verdict of the fail map (verdict), which is
+// 1 unless the map says fail-closed.
 type program struct {
-	typ    ebpf.ProgramType
-	attach ebpf.AttachType
-	to     string // the tracepoint of a process program, the target of the iterator
-	exit   int64
+	typ     ebpf.ProgramType
+	attach  ebpf.AttachType
+	to      string // the tracepoint of a process program, the target of the iterator
+	exit    int64
+	verdict bool // the exit returns fail_verdict's value: a register, or exit when the compiler folded it
 }
 
 // programs are the eBPF programs of this step, by name.
 var programs = map[string]program{
-	"zoyya_connect4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet4Connect, exit: 1},
-	"zoyya_connect6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet6Connect, exit: 1},
-	"zoyya_sendmsg4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP4Sendmsg, exit: 1},
-	"zoyya_sendmsg6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP6Sendmsg, exit: 1},
+	"zoyya_connect4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet4Connect, exit: 1, verdict: true},
+	"zoyya_connect6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupInet6Connect, exit: 1, verdict: true},
+	"zoyya_sendmsg4":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP4Sendmsg, exit: 1, verdict: true},
+	"zoyya_sendmsg6":     {typ: ebpf.CGroupSockAddr, attach: ebpf.AttachCGroupUDP6Sendmsg, exit: 1, verdict: true},
 	"zoyya_sock_create":  {typ: ebpf.CGroupSock, attach: ebpf.AttachCGroupInetSockCreate, exit: 1},
 	"zoyya_sock_release": {typ: ebpf.CGroupSock, attach: ebpf.AttachCgroupInetSockRelease, exit: 1},
 	"zoyya_dns_out":      {typ: ebpf.CGroupSKB, attach: ebpf.AttachCGroupInetEgress, exit: 1},
@@ -115,9 +117,10 @@ var (
 )
 
 // The source of every program has one return, and it returns the program's
-// value: 1 (allow) for a program on the cgroup tree. The functions a program calls
-// are inlined, so their returns are no exits; the object test below checks
-// the built code.
+// value: 1 (allow) for a socket or DNS program, and for a connect or send
+// program the verdict of the fail map, taken once at its start. The
+// functions a program calls are inlined, so their returns are no exits; the
+// object test below checks the built code.
 func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(bpfDir, "sensor.c"))
 	if err != nil {
@@ -140,7 +143,14 @@ func TestEveryEBPFProgramHasOneReturnInItsSource(t *testing.T) {
 			t.Fatalf("no end of %s", name)
 		}
 		returns := returnRe.FindAllString(body, -1)
-		if want := fmt.Sprintf("return %d;", p.exit); len(returns) != 1 || returns[0] != want {
+		want := fmt.Sprintf("return %d;", p.exit)
+		if p.verdict {
+			want = "return verdict;"
+			if n := strings.Count(body, "verdict = "); n != 1 || !strings.Contains(body, "int verdict = fail_verdict(") {
+				t.Errorf("%s: verdict is set %d time(s); want once, from fail_verdict", name, n)
+			}
+		}
+		if len(returns) != 1 || returns[0] != want {
 			t.Errorf("%s returns %q; want one %q and nothing else", name, returns, want)
 		}
 	}
@@ -175,8 +185,10 @@ func loadTestSpec(t *testing.T) *ebpf.CollectionSpec {
 }
 
 // In the built code every program ends in "r0 = <its value>; exit", has no
-// other exit, and no jump lands on the exit past that move: a program on
-// the cgroup tree can only allow.
+// other exit, and no jump lands on the exit past that move: a socket or DNS
+// program can only allow. A connect or send program ends in a move to r0
+// as well, of its verdict; what that verdict can be is pinned in the source
+// (TestOnlyFailClosedDenies) and run in the privileged tests.
 func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 	spec := loadTestSpec(t)
 	if len(spec.Programs) != len(programs) {
@@ -193,7 +205,7 @@ func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 		if p.License != "GPL" {
 			t.Errorf("%s: licence %q", name, p.License)
 		}
-		for _, problem := range exitProblems(p.Instructions, want.exit) {
+		for _, problem := range exitProblems(p.Instructions, want.exit, want.verdict) {
 			t.Errorf("%s: %s", name, problem)
 		}
 	}
@@ -202,8 +214,9 @@ func TestEveryEBPFProgramHasOneExit(t *testing.T) {
 // exitProblems says what in insns could return anything but want: a second
 // exit, an exit not right after r0 = want, a jump that lands on the exit,
 // or a call to a function of the program's own (which has exits of its
-// own).
-func exitProblems(insns asm.Instructions, want int64) []string {
+// own). With verdict, the move to r0 may also be from a register: the
+// verdict the program holds.
+func exitProblems(insns asm.Instructions, want int64, verdict bool) []string {
 	var problems []string
 	exits := 0
 	var exitAt, last asm.RawInstructionOffset
@@ -219,7 +232,10 @@ func exitProblems(insns asm.Instructions, want int64) []string {
 			exitAt = iter.Offset
 			// r0 = 1 or w0 = 1: the 32-bit move clears the upper half.
 			movImm := prev.OpCode == asm.Mov.Op(asm.ImmSource) || prev.OpCode == asm.Mov.Op32(asm.ImmSource)
-			if !movImm || prev.Dst != asm.R0 || prev.Constant != want {
+			movReg := prev.OpCode == asm.Mov.Op(asm.RegSource) || prev.OpCode == asm.Mov.Op32(asm.RegSource)
+			switch {
+			case verdict && movReg && prev.Dst == asm.R0:
+			case !movImm || prev.Dst != asm.R0 || prev.Constant != want:
 				problems = append(problems, fmt.Sprintf("the exit at %d follows %v, not r0 = %d", iter.Offset, prev, want))
 			}
 		case op == asm.Call && ins.IsFunctionCall():
@@ -236,7 +252,7 @@ func exitProblems(insns asm.Instructions, want int64) []string {
 		problems = append(problems, fmt.Sprintf("%d exits, want 1", exits))
 	case exitAt != last || lastIns.OpCode.JumpOp() != asm.Exit:
 		problems = append(problems, "the exit is not the last instruction")
-	case targets[exitAt]:
+	case targets[exitAt] && !verdict:
 		problems = append(problems, "a jump lands on the exit and skips the move to r0")
 	}
 	return problems
@@ -260,6 +276,7 @@ func TestExitProblems(t *testing.T) {
 		{"two exits", asm.Instructions{asm.Mov.Imm(asm.R0, 1), asm.Return(), asm.Mov.Imm(asm.R0, 1), asm.Return()}, false},
 		{"a jump onto the exit", asm.Instructions{helper, asm.JEq.Imm(asm.R0, 0, "out"), asm.Mov.Imm(asm.R0, 1),
 			asm.Return().WithSymbol("out")}, false},
+		{"r0 = r6, exit", asm.Instructions{helper, asm.Mov.Reg(asm.R0, asm.R6), asm.Return()}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -267,10 +284,104 @@ func TestExitProblems(t *testing.T) {
 			if err := resolveJumps(insns); err != nil {
 				t.Fatal(err)
 			}
-			if got := exitProblems(insns, 1); (len(got) == 0) != tt.ok {
+			if got := exitProblems(insns, 1, false); (len(got) == 0) != tt.ok {
 				t.Fatalf("problems %q, want ok %v", got, tt.ok)
 			}
 		})
+	}
+}
+
+// A program that returns a verdict may end in a move of it from a register,
+// but still has one exit, as its last instruction, and no call of its own.
+func TestExitProblemsOfAVerdict(t *testing.T) {
+	helper := asm.FnGetCurrentPidTgid.Call()
+	tests := []struct {
+		name  string
+		insns asm.Instructions
+		ok    bool
+	}{
+		{"r0 = r6, exit", asm.Instructions{helper, asm.Mov.Reg(asm.R0, asm.R6), asm.Return()}, true},
+		{"w0 = w6, exit", asm.Instructions{helper, asm.Mov.Reg32(asm.R0, asm.R6), asm.Return()}, true},
+		{"r0 = 1, exit", asm.Instructions{helper, asm.Mov.Imm(asm.R0, 1), asm.Return()}, true},
+		{"r6 = r0, exit", asm.Instructions{helper, asm.Mov.Reg(asm.R6, asm.R0), asm.Return()}, false},
+		{"r0 = 0, exit: denies always", asm.Instructions{helper, asm.Mov.Imm(asm.R0, 0), asm.Return()}, false},
+		{"two exits", asm.Instructions{asm.Mov.Reg(asm.R0, asm.R6), asm.Return(), asm.Mov.Reg(asm.R0, asm.R6), asm.Return()}, false},
+		{"the helper's result returned", asm.Instructions{helper, asm.Return()}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			insns := slices.Clone(tt.insns)
+			if err := resolveJumps(insns); err != nil {
+				t.Fatal(err)
+			}
+			if got := exitProblems(insns, 1, true); (len(got) == 0) != tt.ok {
+				t.Fatalf("problems %q, want ok %v", got, tt.ok)
+			}
+		})
+	}
+}
+
+// The fail map denies only on FAIL_CLOSED, and only once the heartbeat was
+// written and is older than FAIL_AFTER; FAIL_OPEN is 0, the value of an
+// entry nobody wrote; loopback always passes. The Go side agrees on the
+// numbers, and has no action but failOpen to write.
+func TestOnlyFailClosedDenies(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(bpfDir, "sensor.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, want := range []string{
+		"#define FAIL_OPEN 0\n",
+		"#define FAIL_CLOSED 1\n",
+		fmt.Sprintf("#define FAIL_AFTER %dULL\n", failAfter.Nanoseconds()),
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("bpf/sensor.c lacks %q", want)
+		}
+	}
+	_, body, ok := strings.Cut(src, "static __always_inline int fail_verdict(int loopback)\n{\n")
+	if !ok {
+		t.Fatal("bpf/sensor.c has no fail_verdict")
+	}
+	body, _, _ = strings.Cut(body, "\n}\n")
+	for _, want := range []string{
+		"int verdict = 1;",
+		"if (f && f->action == FAIL_CLOSED && !loopback) {",
+		"if (beat != 0 && now > beat && now - beat > FAIL_AFTER)\n\t\t\tverdict = 0;",
+		"return verdict;",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("fail_verdict lacks %q", want)
+		}
+	}
+	if n := strings.Count(body, "verdict = "); n != 2 {
+		t.Errorf("fail_verdict sets its verdict %d times, want 2: to 1, then to 0 behind the checks", n)
+	}
+	if failOpen != 0 {
+		t.Errorf("failOpen is %d, want 0, the value of an entry nobody wrote", failOpen)
+	}
+	if got := beatState(42); got.Action != failOpen || got.Heartbeat != 42 {
+		t.Errorf("a beat writes %+v, want fail-open with the heartbeat", got)
+	}
+	// No code of the package makes another action: no conversion to
+	// failAction, and no Action field set but by beatState.
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := string(b)
+		if strings.Contains(code, "failAction(") || strings.Count(code, "Action:") > strings.Count(code, "Action: failOpen") {
+			t.Errorf("%s makes a fail action other than failOpen", f)
+		}
 	}
 }
 
@@ -321,6 +432,7 @@ var maps = map[string]mapShape{
 	unmarkedFullName: {ebpf.Array, 4, 4, 1},
 	dnsEventsMap:     {ebpf.RingBuf, 0, 0, 1 << 20},
 	dnsLostMap:       {ebpf.PerCPUArray, 4, 8, 1},
+	failMapName:      {ebpf.Array, 4, 16, 1},
 }
 
 // The object as zoyyad loads it keeps every program and every map in the

@@ -92,6 +92,7 @@ type liveMaps struct {
 	sockMap, execMap   *ebpf.Map
 	unmarkedFull       *ebpf.Map
 	dnsLost            *ebpf.Map
+	fail               *ebpf.Map  // Beat writes it
 	kernelUDP          *link.Iter // nil where the iterator is not loaded
 	seedMissed         uint64     // processes the seed could not write to the exec map
 }
@@ -172,6 +173,7 @@ type objectMaps struct {
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
+	fail                     *ebpf.Map
 }
 
 func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
@@ -182,7 +184,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
-		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost,
+		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -199,7 +201,8 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 // kernel refuses is PLATFORM_UNSUPPORTED, and nothing is attached. Without
 // the marks of the kernel's sockets, or the UDP socket iterator, the sensor
 // runs and doctor says what is lost. The programs of the cgroup tree allow
-// everything, so their end changes nothing on the network.
+// everything while the fail map says fail-open, the only action this build
+// writes, so their end changes nothing on the network.
 //
 // Without a pin folder the programs end with this process. With one, Run
 // loads the maps of pinnedMaps from the pins of its layout, or pins new
@@ -270,6 +273,12 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	defer coll.Close()
 	m, err := mapsOf(coll)
 	if err != nil {
+		return s.failed(err)
+	}
+	// Before any link of this start attaches: the fail action of this
+	// build's mode and a fresh heartbeat, in place of whatever entry a
+	// pinned map kept. From here the decision loop keeps it fresh (Beat).
+	if err := writeBeat(m.fail); err != nil {
 		return s.failed(err)
 	}
 	var (
@@ -362,7 +371,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
-		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, kernelUDP: kernelUDP, seedMissed: missed}
+		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -558,7 +567,7 @@ func dropLinks(links []link.Link) {
 // closeLinks closes links. A pinned link stays attached: its pin holds it.
 func closeLinks(links []link.Link) {
 	for _, l := range links {
-		_ = l.Close() // the programs only allow and record: a link that fails to close changes nothing on the network
+		_ = l.Close() // fail-open, the programs only allow and record: a link that fails to close changes nothing on the network
 	}
 }
 

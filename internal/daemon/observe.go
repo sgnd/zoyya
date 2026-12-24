@@ -35,6 +35,14 @@ type Observer struct {
 	// Lookups confirm names. nil: no name is looked up, and each name is
 	// shown as not confirmed.
 	Lookups *names.Pool
+	// Beat runs after each pass of Run, with the time of the pass: a result
+	// of a lookup, a deadline, a row that began to wait, or an idle tick.
+	// Run's goroutine is its only caller, so a Run that is stuck stops it,
+	// whatever else of zoyyad still runs. nil: no beat.
+	Beat func(now time.Time)
+	// idle is the longest time between two passes; 0: IdleTick. Only tests
+	// set it.
+	idle time.Duration
 
 	mu      sync.Mutex
 	ctx     context.Context // Run's; nil while Run does not run, and then nothing is looked up
@@ -54,6 +62,10 @@ type pendingRow struct {
 	confirmed []string
 	done      bool // written
 }
+
+// IdleTick is the longest time between two passes of Observer.Run, so its
+// beat comes at least this often while it runs.
+const IdleTick = 500 * time.Millisecond
 
 // The sensor of this step holds and denies nothing, so every connection it
 // sees went out as in silent-allow, whatever mode the settings name.
@@ -159,7 +171,9 @@ func connection(ev sensor.Event) rules.Connection {
 // writes the rows that waited only for it, and a row whose deadline passed
 // is written with its names as they stand. At the end it writes every row
 // that still waits, and waits for the lookups that run. Run never waits on
-// a lookup: each sends its one result on a channel Run reads.
+// a lookup: each sends its one result on a channel Run reads. Run is the
+// decision loop: after each pass, and at least every IdleTick, it calls
+// Beat.
 func (o *Observer) Run(ctx context.Context) {
 	o.mu.Lock()
 	o.ctx = ctx
@@ -171,7 +185,12 @@ func (o *Observer) Run(ctx context.Context) {
 		results = o.Lookups.Results()
 		defer o.Lookups.Wait()
 	}
-	timer := time.NewTimer(time.Hour)
+	idle := o.idle
+	if idle <= 0 {
+		idle = IdleTick
+	}
+	o.beat(time.Now())
+	timer := time.NewTimer(idle)
 	defer timer.Stop()
 	for {
 		select {
@@ -183,18 +202,27 @@ func (o *Observer) Run(ctx context.Context) {
 		case <-timer.C:
 		case <-wake:
 		}
-		next := o.expire(time.Now())
+		now := time.Now()
+		next := o.expire(now)
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
 			default:
 			}
 		}
-		if next.IsZero() {
-			timer.Reset(time.Hour)
-		} else {
-			timer.Reset(time.Until(next))
+		wait := idle
+		if !next.IsZero() {
+			wait = min(wait, next.Sub(now))
 		}
+		timer.Reset(wait)
+		o.beat(now)
+	}
+}
+
+// beat tells Beat of a pass at now.
+func (o *Observer) beat(now time.Time) {
+	if o.Beat != nil {
+		o.Beat(now)
 	}
 }
 

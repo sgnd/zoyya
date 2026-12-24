@@ -31,7 +31,7 @@ func TestThePinnedLayoutHasItsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != pinnedLayoutSum || layoutVersion != 1 {
+	if got != pinnedLayoutSum || layoutVersion != 2 {
 		t.Fatalf("the pinned maps of layout %d sum to %s, the test says %s: a pinned map changed, so raise layoutVersion "+
 			"and write the new sum and version in this test", layoutVersion, got, pinnedLayoutSum)
 	}

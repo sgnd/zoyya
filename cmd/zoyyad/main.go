@@ -127,17 +127,12 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// systemd says the start failed, and outside systemd there is none.
 	_ = notify.Ready()
 	sctx, cancel := context.WithCancel(ctx)
-	pinged := make(chan struct{})
-	go func() {
-		defer close(pinged)
-		notify.PingUntil(sctx)
-	}()
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
-	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups}
+	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups, Beat: heartbeat(sen, notify).Beat}
 	observed := make(chan struct{})
 	go func() {
 		defer close(observed)
@@ -150,12 +145,26 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// watchdog ping, which systemd would restart.
 	_ = notify.Stopping()
 	cancel()
-	<-pinged
 	<-watched
 	<-sensed
 	<-observed
 	<-pruned
 	return err
+}
+
+// heartbeat is what the decision loop (Observer.Run) tells after each
+// pass: the heartbeat in the sensor's kernel part, when it has one, and the
+// watchdog's ping, when the unit has a watchdog. Nothing else pings it, so
+// a stuck decision loop is a missed ping, and systemd restarts zoyyad.
+func heartbeat(sen sensor.Sensor, notify service.Notifier) *daemon.Heartbeat {
+	h := &daemon.Heartbeat{Every: daemon.BeatEvery}
+	if b, ok := sen.(sensor.Beater); ok {
+		h.Write = b.Beat
+	}
+	if notify.Watchdog() > 0 {
+		h.Ping = notify.Ping
+	}
+	return h
 }
 
 // runPrune prunes log every store.PruneEvery, with the retention in force in

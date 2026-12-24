@@ -198,6 +198,7 @@ func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 144)
 	compareStruct(t, spec, "kernel_udp", reflect.TypeFor[kernelUDP](), 16)
 	compareStruct(t, spec, "dns_event", reflect.TypeFor[dnsEvent](), dnsRecordSize)
+	compareStruct(t, spec, "fail_state", reflect.TypeFor[failState](), 16)
 }
 
 func compareStruct(t *testing.T, spec *ebpf.CollectionSpec, name string, goType reflect.Type, size uintptr) {

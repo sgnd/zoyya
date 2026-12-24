@@ -26,7 +26,8 @@ import (
 // A pinned link keeps its program attached after zoyyad ends, and a pinned
 // map keeps its entries. A start attaches a new generation of links before
 // it removes the older ones, so the hooks never go without a program; with
-// multi-attach both run meanwhile, and every program of this step allows.
+// multi-attach both run meanwhile, and every program of this step allows,
+// since this build writes the fail map only as fail-open.
 // The layout's number is raised whenever a pinned map changes its shape or
 // the meaning of its entries: a build with another number then loads maps
 // of its own beside the old ones, and removes the old layout only after its
@@ -35,7 +36,7 @@ import (
 // layoutVersion is the number of the layout of the pinned maps. Raise it,
 // and the sum in TestThePinnedLayoutHasItsVersion, whenever a map of
 // pinnedMaps changes in bpf/sensor.c.
-const layoutVersion = 1
+const layoutVersion = 2
 
 // layoutPrefix starts the name of each layout folder. A name in the bpf
 // file system has no dot.
@@ -45,12 +46,13 @@ const layoutPrefix = "layout-"
 const linksFolder = "links"
 
 // pinnedMaps are the maps whose entries outlive zoyyad: each process's
-// exec, each socket's last connect, the kernel's socket marks, and the
-// accounts charged for exec entries. They describe processes and sockets
+// exec, each socket's last connect, the kernel's socket marks, the
+// accounts charged for exec entries, and the fail state, whose heartbeat
+// ages once zoyyad is gone. They describe processes and sockets
 // that run on while zoyyad restarts, and the programs keep them up to date
 // meanwhile. The rings and the counts are not pinned: a ring nobody reads
 // only fills, and the counts start again with each start of zoyyad.
-var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName}
+var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName, failMapName}
 
 // pinFolders are the folders of one layout in the pin folder root.
 type pinFolders struct {
@@ -233,7 +235,8 @@ func programsCheck(cgroup string, p *pinFolders) sensor.Check {
 
 // retireCheck is the doctor line of the removal of older pins after a
 // start: an error leaves older programs attached beside the new ones. They
-// only allow and record, so that costs time on each connect, nothing more.
+// record, and deny only by a fail map this build writes only as fail-open,
+// so that costs time on each connect, nothing more.
 func retireCheck(removed []string, err error) sensor.Check {
 	const name = "older programs"
 	if err != nil {
