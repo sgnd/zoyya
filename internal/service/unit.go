@@ -32,11 +32,14 @@ const (
 )
 
 // The folders of zoyyad's data: the config, the state (log, last good
-// copies), the socket's and the eBPF pins'. `service uninstall` without
-// --keep-data removes them; no other path is ever removed as data.
-var DataFolders = []string{"/etc/zoyya", "/var/lib/zoyya", "/run/zoyya", PinFolder}
+// copies) and the socket's. `service uninstall` without --keep-data removes
+// them; no other path is ever removed as data.
+var DataFolders = []string{"/etc/zoyya", "/var/lib/zoyya", "/run/zoyya"}
 
-// PinFolder is where zoyyad pins its eBPF objects.
+// PinFolder is where zoyyad pins its eBPF programs and maps. The pins keep
+// the programs attached after zoyyad ends, so they are not data: `service
+// uninstall` removes them also with --keep-data, which detaches the
+// programs.
 const PinFolder = "/sys/fs/bpf/zoyya"
 
 // archiveMark is the first line of a unit `service install` wrote from an

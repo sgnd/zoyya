@@ -352,7 +352,7 @@ func TestUninstallAnArchiveInstallWithItsData(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	for _, p := range append([]string{LocalUnit, LocalDaemon, LocalCommand, LocalPolicy, filepath.Dir(LocalDaemon)}, DataFolders...) {
+	for _, p := range append([]string{LocalUnit, LocalDaemon, LocalCommand, LocalPolicy, filepath.Dir(LocalDaemon), PinFolder}, DataFolders...) {
 		if there(root, p) {
 			t.Errorf("%s is still there", p)
 		}
@@ -371,6 +371,8 @@ func TestUninstallAnArchiveInstallWithItsData(t *testing.T) {
 	}
 }
 
+// --keep-data keeps the data, and still removes the pins: a pinned program
+// must not outlive zoyya.
 func TestUninstallKeepDataKeepsEveryDataFolder(t *testing.T) {
 	root, sys := t.TempDir(), &fakeSystem{active: true}
 	put(t, root, PackagedUnit, Unit(PackagedDaemon), 0o644)
@@ -384,7 +386,10 @@ func TestUninstallKeepDataKeepsEveryDataFolder(t *testing.T) {
 			t.Errorf("--keep-data removed %s", p)
 		}
 	}
-	if !there(root, PackagedUnit) || len(res.Removed) != 0 || res.Package != "sudo apt remove zoyya" {
+	if there(root, PinFolder) {
+		t.Error("--keep-data kept the pins, so the programs stay attached")
+	}
+	if !there(root, PackagedUnit) || !slices.Equal(res.Removed, []string{PinFolder}) || res.Package != "sudo apt remove zoyya" {
 		t.Fatalf("result %+v", res)
 	}
 }

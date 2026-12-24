@@ -967,6 +967,13 @@ has 60d
 expect 0 zoyya doctor -o json
 if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy after the upgrade"; else fail "doctor finds a fault after the upgrade"; fi
 
+say "The candidate pins its programs; a restart attaches its own, then removes the older ones"
+# The upgrade's start made generation 1 of the links; the restart makes 2
+# and removes 1 once 2 is attached.
+until_ok 30 sh -c 'set -- /sys/fs/bpf/zoyya/layout-*/links/*; [ $# = 1 ] && [ "${1##*/}" = 1 ]'
+expect 0 systemctl restart "$unit"
+until_ok 30 sh -c 'set -- /sys/fs/bpf/zoyya/layout-*/links/*; [ $# = 1 ] && [ "${1##*/}" = 2 ]'
+
 say "service uninstall is for a person: refused for a caller with no terminal and for an AI agent, and nothing is removed"
 zbin=$(command -v zoyya)
 expect 6 zoyya service uninstall
@@ -987,6 +994,8 @@ fi
 has "zoyyad is stopped and off the boot"
 if active; then fail "zoyyad runs after the confirmed uninstall"; else ok "zoyyad is stopped"; fi
 if [ -d /var/lib/zoyya ]; then ok "--keep-data kept the log"; else fail "--keep-data removed the log"; fi
+# The pins keep the sensor's programs attached: they go also with --keep-data.
+if [ -e /sys/fs/bpf/zoyya ]; then fail "--keep-data left the pins, so the programs stay attached"; else ok "the uninstall removed the pins"; fi
 
 say "Remove what the uninstall leaves"
 case $kind in

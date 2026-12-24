@@ -9,14 +9,20 @@ import (
 )
 
 // platformSensor makes the pin folder, then the eBPF sensor, on every
-// process of the system. A pin folder another account could change stops
-// zoyyad: it is refused before anything runs.
+// process of the system, with its programs and state maps pinned there. A
+// pin folder another account could change stops zoyyad: it is refused
+// before anything runs. Without a bpf file system the sensor runs
+// unpinned, and the pin folder's doctor line says so.
 func platformSensor() (sensor.Sensor, error) {
 	pins, err := linux.MakePinFolder(service.PinFolder)
 	if err != nil {
 		return nil, err
 	}
-	return linux.New(linux.Options{Found: []sensor.Check{pins}}), nil
+	o := linux.Options{Found: []sensor.Check{pins}}
+	if pins.Status == sensor.OK {
+		o.Pins = service.PinFolder
+	}
+	return linux.New(o), nil
 }
 
 // platformCallers looks at the processes above each caller in /proc, and

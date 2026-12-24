@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +46,12 @@ type Options struct {
 	// Found are findings made before the sensor runs, such as the pin
 	// folder's, which Checks lists first.
 	Found []sensor.Check
+	// Pins is the pin folder, root's with mode 0700 in the bpf file
+	// system (MakePinFolder): the links and the maps of pinnedMaps are
+	// pinned there, so the programs stay attached and those maps keep
+	// their entries while zoyyad restarts or upgrades. "" pins nothing:
+	// the programs end with zoyyad, and its maps with them.
+	Pins string
 }
 
 // Sensor sees each outgoing connect, each UDP send with an address, and the
@@ -54,6 +61,11 @@ type Sensor struct {
 	cgroup    string
 	netns     uint64
 	resolvers []netip.Addr
+	pins      *pinFolders // nil: nothing is pinned
+	// beforeRetire runs once the new links are attached and pinned, before
+	// the older ones are removed; an error ends Run there, as a crash
+	// would. Only tests set it.
+	beforeRetire func() error
 
 	mu     sync.Mutex
 	checks []sensor.Check
@@ -99,7 +111,12 @@ func New(o Options) *Sensor {
 	if cg == "" {
 		cg = rootCgroup
 	}
-	return &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found)}
+	s := &Sensor{cgroup: cg, netns: o.Netns, resolvers: o.Resolvers, checks: slices.Clone(o.Found)}
+	if o.Pins != "" {
+		p := newPinFolders(o.Pins, layoutVersion)
+		s.pins = &p
+	}
+	return s
 }
 
 // Checks returns what the sensor found so far: the probes, whether the
@@ -181,9 +198,21 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 // known, and its parents, until ctx ends. A missing feature or an object the
 // kernel refuses is PLATFORM_UNSUPPORTED, and nothing is attached. Without
 // the marks of the kernel's sockets, or the UDP socket iterator, the sensor
-// runs and doctor says what is lost. The programs are not pinned: they end
-// with this process. The programs of the cgroup tree allow everything, so
-// their end changes nothing on the network.
+// runs and doctor says what is lost. The programs of the cgroup tree allow
+// everything, so their end changes nothing on the network.
+//
+// Without a pin folder the programs end with this process. With one, Run
+// loads the maps of pinnedMaps from the pins of its layout, or pins new
+// ones, and pins each link in a new generation folder as it attaches it.
+// Only once every link of the new generation is attached does it remove
+// the older generations and the other layouts: on an upgrade the new
+// programs are attached before the old ones are detached. A Run that fails
+// before that removes its own generation, so the older one stays attached.
+// The links stay attached after Run returns; the next start replaces them.
+// The seed adds only the processes the exec map lacks, so an entry the
+// exec program wrote while zoyyad was stopped, or before an upgrade, stays
+// as the kernel wrote it, even when the process swapped its executable
+// since.
 func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	k := runningKernel{}
 	checks, missing := probe(k, s.cgroup)
@@ -212,8 +241,28 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if marksErr != nil {
 		withoutMarks(spec)
 	}
-	cache := btf.NewCache() // the same types for both loads and for the btrfs line
-	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{Cache: cache})
+	cache := btf.NewCache() // the same types for every load and for the btrfs line
+	opts := ebpf.CollectionOptions{Cache: cache}
+	gen := ""    // the folder the links of this start are pinned in
+	kept := true // false while a failed start must remove gen
+	if s.pins != nil {
+		if gen, err = s.pins.newGeneration(); err != nil {
+			return s.failed(err)
+		}
+		kept = false
+		defer func() {
+			if !kept { // this start failed: the older generation stays attached
+				_ = os.RemoveAll(gen)
+			}
+		}()
+		pinMaps(spec)
+		opts.Maps.PinPath = s.pins.maps()
+	}
+	coll, err := ebpf.NewCollectionWithOptions(spec, opts)
+	if errors.Is(err, ebpf.ErrMapIncompatible) {
+		return s.failed(fmt.Errorf("the maps pinned in %s differ from this build's, so its layout number must be raised: %w",
+			opts.Maps.PinPath, err))
+	}
 	if err != nil {
 		return s.failed(out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
 			"the kernel refused the sensor's programs: %v", err))
@@ -257,7 +306,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}
 	defer rd.Close()
 
-	tps, err := attachTracepoints(coll)
+	tps, err := attachTracepoints(coll, gen)
 	if err != nil {
 		return s.failed(err)
 	}
@@ -280,7 +329,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// only; the doctor line of the exec records shows a map that fills, and
 	// the next sweep tries again.
 	_, _ = sweep(host, table)
-	links, err := attach(coll, cg)
+	links, err := attach(coll, cg, gen)
 	if err != nil {
 		return s.failed(err)
 	}
@@ -289,9 +338,20 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// sensor runs, and no connection gets a host name.
 	var dnsLinks []link.Link
 	if namesErr == nil {
-		dnsLinks, namesErr = openDNS(full, m, cache, cg)
+		dnsLinks, namesErr = openDNS(full, m, cache, cg, gen)
 	}
 	defer closeLinks(dnsLinks)
+	if s.pins != nil {
+		// Every link of this start is attached and pinned: from here a
+		// crash leaves it attached, and the older links go.
+		kept = true
+		if s.beforeRetire != nil {
+			if err := s.beforeRetire(); err != nil {
+				return s.failed(err)
+			}
+		}
+		s.addChecks(retireCheck(s.pins.retire(gen)))
+	}
 	var dnsRd *ringbuf.Reader
 	if namesErr == nil {
 		if dnsRd, namesErr = ringbuf.NewReader(m.dnsEvents); namesErr == nil {
@@ -316,7 +376,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		stopSweep()
 		wg.Wait()
 	}()
-	s.addChecks(sensor.Check{Name: "programs", Status: sensor.OK, Message: "the sensor's programs see every process in " + s.cgroup})
+	s.addChecks(programsCheck(s.cgroup, s.pins))
 	stop := context.AfterFunc(ctx, func() { _ = rd.Close() })
 	defer stop()
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) },
@@ -355,10 +415,10 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 }
 
 // openDNS loads the DNS programs of spec with the maps of the running
-// collection, and attaches them to cg as cgroup links. On an error nothing
-// of them stays attached. The programs can be closed once the links hold
-// them.
-func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.File) (links []link.Link, err error) {
+// collection, and attaches them to cg as cgroup links, each pinned in pin
+// unless pin is "". On an error nothing of them stays attached. The
+// programs can be closed once the links hold them.
+func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.File, pin string) (links []link.Link, err error) {
 	var objs struct {
 		Out *ebpf.Program `ebpf:"zoyya_dns_out"`
 		In  *ebpf.Program `ebpf:"zoyya_dns_in"`
@@ -371,7 +431,7 @@ func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.F
 	defer objs.In.Close()
 	defer func() {
 		if err != nil {
-			closeLinks(links)
+			dropLinks(links)
 			links = nil
 		}
 	}()
@@ -385,6 +445,9 @@ func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.F
 			return links, fmt.Errorf("attaching %s to %s: %w", a.name, cg.Name(), aerr)
 		}
 		links = append(links, l)
+		if err := pinLink(l, pin, a.name); err != nil {
+			return links, err
+		}
 	}
 	return links, nil
 }
@@ -419,14 +482,15 @@ func sweepUntil(ctx context.Context, every time.Duration, p procs, t execTable) 
 	}
 }
 
-// attach attaches each program of attachments to cgroup as a bpf_link, which ends
-// with this process. Unlike link.AttachCgroup, link.AttachRawLink never
-// falls back to the old attach, whose programs outlive zoyyad. On an error
+// attach attaches each program of attachments to cgroup as a bpf_link,
+// pinned in pin unless pin is "": an unpinned link ends with this process.
+// Unlike link.AttachCgroup, link.AttachRawLink never falls back to the old
+// attach, whose programs outlive zoyyad and cannot be pinned. On an error
 // nothing stays attached.
-func attach(coll *ebpf.Collection, cg *os.File) (links []link.Link, err error) {
+func attach(coll *ebpf.Collection, cg *os.File, pin string) (links []link.Link, err error) {
 	defer func() {
 		if err != nil {
-			closeLinks(links)
+			dropLinks(links)
 		}
 	}()
 	for _, a := range attachments {
@@ -439,17 +503,20 @@ func attach(coll *ebpf.Collection, cg *os.File) (links []link.Link, err error) {
 			return links, fmt.Errorf("attaching %s to %s: %w", a.name, cg.Name(), aerr)
 		}
 		links = append(links, l)
+		if err := pinLink(l, pin, a.name); err != nil {
+			return links, err
+		}
 	}
 	return links, nil
 }
 
-// attachTracepoints attaches each process program to its raw tracepoint.
-// The attachment ends with this process. On an error nothing stays
-// attached.
-func attachTracepoints(coll *ebpf.Collection) (links []link.Link, err error) {
+// attachTracepoints attaches each process program to its raw tracepoint,
+// pinned in pin unless pin is "": an unpinned attachment ends with this
+// process. On an error nothing stays attached.
+func attachTracepoints(coll *ebpf.Collection, pin string) (links []link.Link, err error) {
 	defer func() {
 		if err != nil {
-			closeLinks(links)
+			dropLinks(links)
 		}
 	}()
 	for _, tp := range tracepoints {
@@ -462,10 +529,33 @@ func attachTracepoints(coll *ebpf.Collection) (links []link.Link, err error) {
 			return links, fmt.Errorf("attaching %s to the tracepoint %s: %w", tp.name, tp.tracepoint, terr)
 		}
 		links = append(links, l)
+		if err := pinLink(l, pin, tp.name); err != nil {
+			return links, err
+		}
 	}
 	return links, nil
 }
 
+// pinLink pins l as name in the folder pin; "" pins nothing.
+func pinLink(l link.Link, pin, name string) error {
+	if pin == "" {
+		return nil
+	}
+	if err := l.Pin(filepath.Join(pin, name)); err != nil {
+		return fmt.Errorf("pinning the link of %s in %s: %w", name, pin, err)
+	}
+	return nil
+}
+
+// dropLinks detaches links: it removes their pins, then closes them.
+func dropLinks(links []link.Link) {
+	for _, l := range links {
+		_ = l.Unpin() // the folder of a failed start is removed as a whole after this
+	}
+	closeLinks(links)
+}
+
+// closeLinks closes links. A pinned link stays attached: its pin holds it.
 func closeLinks(links []link.Link) {
 	for _, l := range links {
 		_ = l.Close() // the programs only allow and record: a link that fails to close changes nothing on the network

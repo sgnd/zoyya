@@ -7,9 +7,11 @@ remove | purge)
 	if [ -d /run/systemd/system ]; then
 		systemctl daemon-reload
 	fi
+	# The pins keep the sensor's programs attached; they go with zoyya.
+	rm -rf /sys/fs/bpf/zoyya
 	;;
 esac
 if [ "$1" = purge ]; then
-	rm -rf /etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya
+	rm -rf /etc/zoyya /var/lib/zoyya /run/zoyya
 fi
 exit 0
