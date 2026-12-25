@@ -74,7 +74,7 @@ func (c call) ruleWrite(command string, args any) (Result, *out.Error) {
 
 func writeText(command string, d api.RuleWriteData, need []string) string {
 	var b strings.Builder
-	verb := map[string]string{"rule create": "created", "rule edit": "changed", "rule remove": "removed"}[command]
+	verb := map[string]string{"rule create": "created", "rule edit": "changed", "rule remove": "removed", "import": "imported"}[command]
 	switch {
 	case !d.Changed && d.DryRun:
 		b.WriteString("nothing would change\n")

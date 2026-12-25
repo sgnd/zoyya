@@ -1,0 +1,128 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/rules"
+)
+
+// export writes the local rules in the order of the file, with their ids
+// and their state, as rules.toml; the order in which they win does not
+// change it.
+func TestExportWritesTheLocalRulesInFileOrder(t *testing.T) {
+	off := api.RuleData{Number: 1, Origin: "local", ID: "r-0000000a", State: "off",
+		Fields: []rules.Field{{Name: "host", Value: "a.example"}, {Name: "action", Value: "allow"}}}
+	d := okData(api.RuleListData{Mode: "silent-allow", Rules: []api.RuleData{denyCurl(2), off}})
+	path := filepath.Join(t.TempDir(), "rules.toml")
+	r := runWith(t, d, true, caller.Person, "export", path)
+	if r.code != 0 || r.stdout != "2 rule(s) written to "+path+"\n" {
+		t.Fatalf("exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	var a api.RuleListArgs
+	_ = json.Unmarshal(d.reqs[0].Args, &a)
+	if d.reqs[0].Command != "rule list" || a.Kind != "user" {
+		t.Fatalf("asked %s %+v", d.reqs[0].Command, a)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[[rule]]\nid = \"r-0000000a\"\nhost = \"a.example\"\naction = \"allow\"\nenabled = false\n\n" +
+		"[[rule]]\nprogram = \"curl\"\nhost = \"tracker.example\"\naction = \"deny\"\n"
+	if string(b) != want {
+		t.Fatalf("file %q", b)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode().Perm())
+	}
+}
+
+// export never writes over a file, and refuses what is not built.
+func TestExportRefuses(t *testing.T) {
+	dir := t.TempDir()
+	there := filepath.Join(dir, "there.toml")
+	if err := os.WriteFile(there, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"export", there}, "USAGE"},
+		{[]string{"export", filepath.Join(dir, "a"), "--only", "settings"}, "NOT_BUILT"},
+		{[]string{"export", filepath.Join(dir, "b"), "--kind", "default"}, "NOT_BUILT"},
+		{[]string{"export", filepath.Join(dir, "c"), "--kind", "bogus"}, "USAGE"},
+		{[]string{"export"}, "USAGE"},
+	} {
+		d := okData(api.RuleListData{Rules: []api.RuleData{denyCurl(1)}})
+		e := jsonOf(t, runWith(t, d, false, caller.Person, c.args...))
+		if e.Error == nil || e.Error.Code != c.code {
+			t.Errorf("%v: %+v", c.args, e.Error)
+		}
+	}
+	if b, _ := os.ReadFile(there); string(b) != "keep" {
+		t.Fatal("export wrote over a file")
+	}
+}
+
+// import reads the file itself, sends each rule as the fields of rule
+// create, and names what it skipped.
+func TestImportSendsTheRulesAndNamesTheSkipped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "list.lsrules")
+	file := `{"rules": [
+	  {"action": "deny", "process": "/usr/bin/curl", "remote-hosts": "a.example"},
+	  {"action": "allow", "process": "/usr/bin/ssh", "direction": "incoming"}
+	]}`
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rd := api.RuleData{Number: 3, Origin: "local", ID: "r-00000003", State: "on",
+		Fields: []rules.Field{{Name: "program", Value: "/usr/bin/curl"}, {Name: "host", Value: "a.example"}, {Name: "action", Value: "deny"}}}
+	d := okData(api.ImportData{RuleWriteData: api.RuleWriteData{Rules: []api.RuleData{rd}, Changed: true,
+		Undo: []string{"sudo zoyya rule remove r-00000003"}}})
+	r := runWith(t, d, true, caller.Person, "import", path, "--format", "lsrules")
+	want := "rule 3 imported: --program /usr/bin/curl --host a.example --action deny\n" +
+		"to undo it: sudo zoyya rule remove r-00000003\n"
+	if r.code != 0 || r.stdout != want || !strings.Contains(r.stderr, "skipped rule 2: incoming connections: Coming soon") {
+		t.Fatalf("exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	var a api.ImportArgs
+	_ = json.Unmarshal(d.reqs[0].Args, &a)
+	wantRules := []api.ImportRule{{Fields: map[string]string{"program": "/usr/bin/curl", "host": "a.example", "match": "exact",
+		"action": "deny", "direction": "outgoing"}}}
+	if d.reqs[0].Command != "import" || a.Format != "lsrules" || !reflect.DeepEqual(a.Rules, wantRules) {
+		t.Fatalf("sent %s %+v", d.reqs[0].Command, a)
+	}
+}
+
+// A file that cannot be read as the format named is refused before zoyyad
+// is asked.
+func TestImportRefusesBeforeAsking(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"import", bad, "--format", "lulu"}, "RULE_INVALID"},
+		{[]string{"import", bad, "--format", "csv"}, "USAGE"},
+		{[]string{"import", filepath.Join(dir, "missing")}, "USAGE"},
+		{[]string{"import", bad, "--only", "settings"}, "NOT_BUILT"},
+	} {
+		d := okData(nil)
+		e := jsonOf(t, runWith(t, d, false, caller.Person, c.args...))
+		if e.Error == nil || e.Error.Code != c.code || len(d.reqs) != 0 {
+			t.Errorf("%v: %+v, %d request(s)", c.args, e.Error, len(d.reqs))
+		}
+	}
+}
