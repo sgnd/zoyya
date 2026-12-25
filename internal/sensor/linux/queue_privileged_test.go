@@ -27,6 +27,7 @@ import (
 	"time"
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
+	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -674,6 +675,95 @@ func TestAFullQueuePasses(t *testing.T) {
 	c.do("tcp4")  // the queue is full: passes
 	if _, err := service.RemoveQueueTable(int(c.netns.Fd())); err != nil && !errors.Is(err, unix.ENOENT) {
 		t.Fatal(err)
+	}
+}
+
+// In each strict mode a full queue drops: a listener that never answers
+// (a stalled reader), a queue of one packet, and no new flow passes while
+// it is full. The way back holds: once the mode fails open the next flow
+// passes, and with the listener gone, as after a crash, the bypass flag
+// passes every flow until the table is removed.
+func TestAFullQueueDropsInAStrictMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+	}{
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}},
+		{"block-all", sensor.FailState{Closed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cg := testCgroup(t)
+			own := otherCgroup(t)
+			c := startFlows(t, cg)
+			netns := int(c.netns.Fd())
+			// Opened as an open mode opens it, then switched live, as a
+			// mode change does.
+			nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: queueNum, NetNS: netns, MaxQueueLen: 1,
+				MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(sensor.FailState{})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := false
+			defer func() {
+				if !closed {
+					_ = nf.Close()
+				}
+			}()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var errs []error
+			var mu sync.Mutex
+			if err := nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(err error) int {
+				var op *netlink.OpError
+				if errors.As(err, &op) && op.Timeout() {
+					return 0
+				}
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+				return 0
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := setFullAction(nf, queueNum, tc.f); err != nil {
+				t.Fatal(err)
+			}
+			level, id, err := ownCgroup(strings.TrimPrefix(own, rootCgroup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addQueueTable(netns, queueNum, level, id); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			c.do("udp4c") // takes the one place, never answered
+			for range 2 {
+				if r := c.try("tcp4"); r.Err == "" {
+					t.Fatalf("a connect to %s passed a full queue in %s", r.Dst, tc.name)
+				}
+			}
+			// The mode fails open again: the full queue passes.
+			if err := setFullAction(nf, queueNum, sensor.FailState{}); err != nil {
+				t.Fatal(err)
+			}
+			if r := c.try("tcp4"); r.Err != "" {
+				t.Fatalf("a full queue after the mode opened: %s", r.Err)
+			}
+			// The listener gone, the table left: bypass passes.
+			cancel()
+			closed = true
+			if err := nf.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if r := c.try("tcp4"); r.Err != "" {
+				t.Fatalf("with no listener, as after a crash: %s", r.Err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, err := range errs {
+				t.Errorf("the queue's socket: %v", err)
+			}
+		})
 	}
 }
 

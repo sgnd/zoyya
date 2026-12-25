@@ -44,6 +44,24 @@ func TestAnUndecidedFlowGetsTheFailAction(t *testing.T) {
 	}
 }
 
+// The kernel's queue, full or past its socket's buffer, passes a packet
+// only in a mode that fails open: a strict mode drops it.
+func TestAFullKernelQueuePassesOnlyInAnOpenMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+		open bool
+	}{
+		{"silent-allow", sensor.FailState{}, true},
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, false},
+		{"block-all", sensor.FailState{Closed: true}, false},
+	} {
+		if got := passesWhenFull(tc.f); got != tc.open {
+			t.Errorf("%s: passesWhenFull %v, want %v", tc.name, got, tc.open)
+		}
+	}
+}
+
 // doctor names each place where the fail state on Linux is weaker than the
 // mode table promises, so no person takes a strict mode for a closed boot.
 func TestFailGapsNameEveryGap(t *testing.T) {
@@ -56,7 +74,7 @@ func TestFailGapsNameEveryGap(t *testing.T) {
 		"fail state: containers":   "network namespace",
 		"fail state: strict modes": "fail closed",
 		"fail state: way out":      "sudo rm -r",
-		"fail state: queue full":   "cannot queue passes",
+		"fail state: queue full":   "dropped in silent-deny and block-all",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d lines, want %d: %+v", len(got), len(want), got)

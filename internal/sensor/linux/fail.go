@@ -73,6 +73,13 @@ func undecided(f sensor.FailState) sensor.Verdict {
 	return sensor.Accept
 }
 
+// passesWhenFull tells whether the kernel's queue passes a packet it cannot
+// queue (the queue full, or its socket's buffer): only in a mode that
+// fails open. A strict mode drops it, so a stalled reader does not open
+// the network; a reader that is gone falls to the bypass flag and then to
+// the fail map, with its allow list.
+func passesWhenFull(f sensor.FailState) bool { return !f.Closed }
+
 // failGapChecks are the doctor lines of the places where the fail state on
 // Linux is weaker than the table of modes: known limits, not faults.
 //
@@ -86,8 +93,8 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 			"3 seconds after its last heartbeat only the allow list of DNS and localhost passes, as allow-dns and allow-localhost say"),
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), or reboot; then fix or remove zoyyad"),
-		gap("queue full", "a connection the kernel cannot queue passes, in every mode, but only while zoyyad runs and its reader is stalled; "+
-			"one zoyyad cannot hold is dropped in silent-deny and block-all"),
+		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
+			"also loopback and DNS; it passes in silent-allow"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+

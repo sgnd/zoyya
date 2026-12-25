@@ -26,10 +26,12 @@ import (
 //
 // The chain's policy is accept. The flood rule drops the new flows of one
 // account past its limit (design, section 6), in every mode, so one
-// account cannot fill the queue and push every flow into fail-open; a
-// packet with no socket has no uid and passes it. Every other packet is
-// accepted or queued with bypass: with no program on the queue, the kernel
-// passes it (bypass); with the queue full, the fail-open flag passes it.
+// account cannot fill the queue for the others; a packet with no socket
+// has no uid and passes it. Every other packet is accepted or queued with
+// bypass: with no program on the queue, as after a crash, the kernel
+// passes it (bypass) and the fail map holds the mode; with the queue full,
+// the queue's fail-open flag passes it in silent-allow only, and a strict
+// mode drops it (passesWhenFull).
 func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) error {
 	t := &nftables.Table{Name: service.QueueTable, Family: nftables.TableFamilyINet}
 	// Add, delete, add: one batch that replaces a table a crash left

@@ -2,6 +2,7 @@ package linux
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -26,7 +27,7 @@ import (
 // is dropped, every other one accepted.
 const (
 	queueNum     = 2817 // the nfqueue number of the table's queue rule
-	queueLen     = 4096 // packets the kernel holds for zoyyad; more pass (fail-open)
+	queueLen     = 4096 // packets the kernel holds for zoyyad; more get the fail action (passesWhenFull)
 	queueCopy    = 256  // bytes of each packet copied to zoyyad: the headers
 	queueWorkers = 4
 	// diagTimeout bounds one sock_diag answer; a join past it is unknown.
@@ -91,8 +92,12 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	}
 	q := &queue{o: o, s: s, stats: stats, jobs: newLanes()}
 	q.snaps = &snapshots{run: q.kernelRun}
+	full := sensor.FailState{}
+	if s != nil {
+		full = s.failState()
+	}
 	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
-		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagFailOpen | nfqueue.NfQaCfgFlagUIDGid,
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(full),
 		WriteTimeout: verdictTimeout})
 	if err != nil {
 		return fmt.Errorf("opening the queue: %w", err)
@@ -149,7 +154,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		if errors.As(err, &op) && op.Timeout() {
 			return 0
 		}
-		if errors.Is(err, unix.ENOBUFS) { // the kernel passed what it could not send (fail-open)
+		if errors.Is(err, unix.ENOBUFS) { // the kernel gave what it could not send the fail action (passesWhenFull)
 			stats.count(&stats.lost)
 			return 0
 		}
@@ -161,6 +166,12 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	}
 	if err := addQueueTable(o.netns, o.num, level, id); err != nil {
 		return err
+	}
+	if s != nil {
+		watchCtx, endWatch := context.WithCancel(runCtx)
+		watched := make(chan struct{})
+		go func() { defer close(watched); q.followFullAction(watchCtx, full, fatal) }()
+		defer func() { endWatch(); <-watched }()
 	}
 	stats.stop(nil)
 	if o.ready != nil {
@@ -182,6 +193,80 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		return errors.Join(cause, rmErr)
 	}
 	return rmErr
+}
+
+// fullActionEvery is how often the queue reads the mode for the action of
+// a full queue; a change reaches the kernel within it.
+const fullActionEvery = 500 * time.Millisecond
+
+// followFullAction keeps the kernel's action on a full queue at the fail
+// action of the mode in force, from applied (what the queue was opened
+// with), until ctx ends. A change the kernel refuses ends the queue
+// (fatal): the table goes, and the fail map holds the mode.
+func (q *queue) followFullAction(ctx context.Context, applied sensor.FailState, fatal context.CancelCauseFunc) {
+	tk := time.NewTicker(fullActionEvery)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+		f := q.s.failState()
+		if passesWhenFull(f) == passesWhenFull(applied) {
+			continue
+		}
+		if err := setFullAction(q.nf, q.o.num, f); err != nil {
+			fatal(fmt.Errorf("setting the action of a full queue: %w", err))
+			return
+		}
+		applied = f
+	}
+}
+
+// queueFlags are the queue's flags in a mode whose fail state is f: the
+// socket's uid always, fail-open only when passesWhenFull.
+func queueFlags(f sensor.FailState) uint32 {
+	flags := uint32(nfqueue.NfQaCfgFlagUIDGid)
+	if passesWhenFull(f) {
+		flags |= nfqueue.NfQaCfgFlagFailOpen
+	}
+	return flags
+}
+
+// The config message of the queue (linux/netfilter/nfnetlink_queue.h):
+// NFNL_SUBSYS_QUEUE, NFQNL_MSG_CONFIG, and the attributes that change
+// flags under a mask.
+const (
+	nfnlSubsysQueue = 3
+	nfqnlMsgConfig  = 2
+	nfqaCfgMask     = 4
+	nfqaCfgFlags    = 5
+)
+
+// setFullAction switches the fail-open flag of the bound queue num on nf
+// to the fail action of f, leaving its other flags. Only the socket bound
+// to a queue may change it. The message asks no ack, as the reader of nf
+// takes every message: a refusal reaches its error function.
+func setFullAction(nf *nfqueue.Nfqueue, num uint16, f sensor.FailState) error {
+	var flags uint32
+	if passesWhenFull(f) {
+		flags = nfqueue.NfQaCfgFlagFailOpen
+	}
+	attrs, err := netlink.MarshalAttributes([]netlink.Attribute{
+		{Type: nfqaCfgMask, Data: binary.BigEndian.AppendUint32(nil, nfqueue.NfQaCfgFlagFailOpen)},
+		{Type: nfqaCfgFlags, Data: binary.BigEndian.AppendUint32(nil, flags)},
+	})
+	if err != nil {
+		return err
+	}
+	// struct nfgenmsg: family AF_UNSPEC, version 0, res_id the queue (big endian).
+	data := append([]byte{unix.AF_UNSPEC, 0}, binary.BigEndian.AppendUint16(nil, num)...)
+	_, err = nf.Con.Send(netlink.Message{
+		Header: netlink.Header{Type: netlink.HeaderType(nfnlSubsysQueue<<8 | nfqnlMsgConfig), Flags: netlink.Request},
+		Data:   append(data, attrs...),
+	})
+	return err
 }
 
 // dialDiag opens a sock_diag socket in the network namespace netns (0:
@@ -311,7 +396,7 @@ func (q *queue) undecided() sensor.Verdict {
 
 // verdict sends v for id, and once more if the first write fails. A drop
 // that the kernel never takes leaves the packet held until the queue
-// closes or the kernel's queue is full, which then passes it (fail-open).
+// closes or the kernel's queue is full, which then gives it the fail action.
 func (q *queue) verdict(id uint32, v sensor.Verdict) {
 	nv := nfqueue.NfAccept
 	if v == sensor.Drop {

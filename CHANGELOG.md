@@ -2,6 +2,12 @@
 
 All notable changes to zoyya are listed here.
 
+## Unreleased
+
+### 🐛 Fixed
+
+- **Strict modes stay closed while `zoyyad` cannot keep up:** in `silent-deny` and `block-all` a connection the kernel cannot queue is now dropped; `silent-allow` still lets it pass. The way back is unchanged: a `zoyyad` that is gone falls to the fail state, and `sudo rm -r /sys/fs/bpf/zoyya` or a reboot at the console opens a closed network.
+
 ## v0.3.0
 
 **zoyya blocks: rules decide each connection, and two strict modes hold what no rule allows**
