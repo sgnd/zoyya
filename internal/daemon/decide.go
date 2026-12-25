@@ -92,12 +92,13 @@ func (o *Observer) Dropped(ev sensor.Event, d sensor.Decision, cause sensor.Drop
 	o.Log.Observe(row)
 }
 
-// The program texts of a summary of flows dropped as they came: never
-// joined, so their program is not known; the cause stands where a known
-// cause of an unknown program does.
+// The program texts of a summary of flows dropped at once: never joined,
+// or summed per account past their process's drops, so no one program is
+// named; the cause stands where a known cause of an unknown program does.
 const (
-	droppedOverShare = "unknown, dropped over its queue share"
-	droppedQueueFull = "unknown, dropped with the queue full"
+	droppedOverShare   = "unknown, dropped over its queue share"
+	droppedQueueFull   = "unknown, dropped with the queue full"
+	droppedOverProcess = "a process of this account, dropped past its drops in the window"
 )
 
 // DroppedMany logs one summary of the flows of one account the queue
@@ -109,8 +110,11 @@ func (o *Observer) DroppedMany(s sensor.DropSummary) {
 		return
 	}
 	path := droppedQueueFull
-	if s.Cause == sensor.DropOverShare {
+	switch s.Cause {
+	case sensor.DropOverShare:
 		path = droppedOverShare
+	case sensor.DropOverProcess:
+		path = droppedOverProcess
 	}
 	account := ""
 	if s.UIDKnown {

@@ -628,6 +628,7 @@ func TestObserverLogsAFloodAsOneSummaryRow(t *testing.T) {
 		First: first, Last: first.Add(9 * time.Second)})
 	o.DroppedMany(sensor.DropSummary{Cause: sensor.DropQueueFull, Count: 2, First: first, Last: first})
 	o.DroppedMany(sensor.DropSummary{UID: 1000, UIDKnown: true, Cause: sensor.DropQueueFull})
+	o.DroppedMany(sensor.DropSummary{UID: 1001, UIDKnown: true, Cause: sensor.DropOverProcess, Count: 5, First: first, Last: first})
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -652,6 +653,7 @@ func TestObserverLogsAFloodAsOneSummaryRow(t *testing.T) {
 	want := []sum{
 		{droppedOverShare, "1000", "deny", "fail", "2026-12-25T10:00:00Z", "2026-12-25T10:00:09Z", 100_000},
 		{droppedQueueFull, "", "deny", "fail", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z", 2},
+		{droppedOverProcess, "1001", "deny", "fail", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z", 5},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d rows: %+v", len(got), got)

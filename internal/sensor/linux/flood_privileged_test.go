@@ -242,3 +242,59 @@ func TestAFloodOfOnePersonsManyUIDsLeavesOthersDecided(t *testing.T) {
 		t.Fatalf("the backlog filled during one person's flood: %q", msg)
 	}
 }
+
+// udpDropper drops every UDP flow and passes every other one, counting the
+// flows it was asked about per process.
+type udpDropper struct {
+	mu    sync.Mutex
+	asked map[uint32]int
+}
+
+func (d *udpDropper) Decide(ev sensor.Event) sensor.Decision {
+	d.mu.Lock()
+	d.asked[ev.Process.PID]++
+	d.mu.Unlock()
+	if ev.Protocol == protoUDP {
+		return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
+	}
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
+}
+
+func (d *udpDropper) count(pid int) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked[uint32(pid)]
+}
+
+// A flood of one process whose flows the rules drop is decided procDrops
+// times in a window, and then dropped without a decision; another process
+// is still decided, and its connect passes.
+func TestAFloodOfOneProcessIsDroppedPastItsDrops(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	d := &udpDropper{asked: map[uint32]int{}}
+	s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+	loud := unitCgroup(t, path, "loud.service")
+	flood := startSend(t, c, loud, 0, "ZOYYA_SENDS=300")
+	pid := flood.cmd.Process.Pid
+	f := flood.wait(t)
+	time.Sleep(200 * time.Millisecond) // the last verdicts
+	asked := d.count(pid)
+	if r := c.try("tcp4"); r.Err != "" {
+		t.Fatalf("another process's connect after the flood: %s", r.Err)
+	}
+	t.Logf("flood: %d sent, %d refused before the queue; decided %d; doctor: %s",
+		f.Sent, f.Refused, asked, checkOf(s, queueCheckName).Message)
+	if asked == 0 {
+		t.Fatal("no flow of the flooding process was decided: its process was not proven")
+	}
+	if most := procDrops + queueWorkers - 1; asked > most {
+		t.Fatalf("the flooding process was decided %d times, want at most %d", asked, most)
+	}
+	if f.Sent-f.Refused <= procDrops+queueWorkers {
+		t.Fatalf("only %d of the flood's flows reached the queue: the limit was not tried", f.Sent-f.Refused)
+	}
+	if d.count(c.pid) == 0 {
+		t.Fatal("the other process's connect was not decided")
+	}
+}
