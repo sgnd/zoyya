@@ -1232,3 +1232,30 @@ func TestNotBuiltAnswersNameNoRelease(t *testing.T) {
 		}
 	}
 }
+
+// The second judgement asks for the flag again. A person-tier call judged
+// to need no --yes, that needs --yes by the time it is written (a rule it
+// removes became protected meanwhile), is refused without it: the person's
+// yes at the person check does not stand in for the flag.
+func TestTheSecondJudgementAsksForYesAgain(t *testing.T) {
+	var calls atomic.Int32
+	var ran atomic.Bool
+	f := newFx(t, fxOpts{})
+	cfg := Config{Ancestors: noAgent, PeerOf: asUID(0), Audit: f.log, Person: &fakePerson{yes: true}}
+	h := start(t, cfg, func(s *Server) {
+		ev := func(context.Context, Call) (Need, *out.Error) {
+			if calls.Add(1) == 1 {
+				return Need{Tier: tier.TierPerson, State: "rules.toml abc"}, nil
+			}
+			return Need{Tier: tier.TierPerson, Yes: tier.TierProtected, State: "rules.toml abc"}, nil
+		}
+		apply := func(context.Context, Call) (any, *out.Error) { ran.Store(true); return nil, nil }
+		if err := s.HandleChange("rule remove", ev, apply); err != nil {
+			t.Fatal(err)
+		}
+	})
+	wantCode(t, h.mustCall(request("rule remove", false)), out.ProtectedTarget)
+	if ran.Load() || calls.Load() != 2 {
+		t.Fatalf("ran %v after %d judgements; want no run after two", ran.Load(), calls.Load())
+	}
+}
