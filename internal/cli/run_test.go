@@ -59,7 +59,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 		"config show": true, "config get": true, "config set": true,
 		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true,
 		"connection list": true, "connection show": true, "audit list": true, "audit check": true,
-		"rule create": true, "rule edit": true, "rule list": true, "rule show": true, "rule remove": true, "rule check": true}
+		"rule create": true, "rule edit": true, "rule list": true, "rule show": true, "rule remove": true, "rule check": true,
+		"export": true, "import": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -89,8 +90,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 44 {
-		t.Fatalf("%d unbuilt leaves ran, want 44", n)
+	if n != 42 {
+		t.Fatalf("%d unbuilt leaves ran, want 42", n)
 	}
 }
 

@@ -81,3 +81,24 @@ type RuleCheckData struct {
 	Rules int        `json:"rules"` // how many rules were checked
 	Notes []RuleNote `json:"notes"`
 }
+
+// ImportArgs are the arguments of `import`: the rules the command line
+// read from a file, each as the fields of `rule create`. zoyyad checks
+// each again, as it checks `rule create`.
+type ImportArgs struct {
+	Format string       `json:"format"` // the format the file was read as, for the audit row
+	Rules  []ImportRule `json:"rules"`
+}
+
+// ImportRule is one rule to import.
+type ImportRule struct {
+	Fields map[string]string `json:"fields"`
+	Off    bool              `json:"off,omitempty"`
+}
+
+// ImportData is the answer of `import`, also of a dry run.
+type ImportData struct {
+	RuleWriteData
+	// Same counts the rules left out because a local rule like each is there.
+	Same int `json:"same"`
+}

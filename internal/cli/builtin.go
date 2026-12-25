@@ -61,6 +61,9 @@ var handlers = map[tier.Key]handler{
 	{Scope: "rule", Verb: "list"}:   runRuleList,
 	{Scope: "rule", Verb: "show"}:   runRuleShow,
 	{Scope: "rule", Verb: "check"}:  runRuleCheck,
+
+	{Verb: "export"}: runExport,
+	{Verb: "import"}: runImport,
 }
 
 // daemonChecks are the commands above read tier whose handler only asks
@@ -74,6 +77,7 @@ var daemonChecks = map[tier.Key]bool{
 	{Scope: "rule", Verb: "create"}:       true,
 	{Scope: "rule", Verb: "edit"}:         true,
 	{Scope: "rule", Verb: "remove"}:       true,
+	{Verb: "import"}:                      true,
 }
 
 // systemChecks are the commands above read tier that run while zoyyad may

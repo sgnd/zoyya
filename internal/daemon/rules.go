@@ -29,6 +29,15 @@ type rulePlan struct {
 	ch      config.SettingChange
 	args    []store.Arg
 	data    api.RuleWriteData
+	answer  any // the answer when it is more than data, as for `import`
+}
+
+// result is the answer of a plan that was applied or left as it was.
+func (p rulePlan) result() any {
+	if p.answer != nil {
+		return p.answer
+	}
+	return p.data
 }
 
 // ruleData is one rule as an answer shows it.
@@ -447,7 +456,7 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 		return nil, out.Errf(out.TierMissing, "this is a bug in zoyya: report it", "the rule command has no plan")
 	}
 	if p.ch.Same {
-		return p.data, nil
+		return p.result(), nil
 	}
 	if s.cfg.Audit == nil {
 		return nil, logRefused()
@@ -472,12 +481,12 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 		return nil, s.writeFailed(applyErr)
 	case errors.Is(err, store.ErrOutcomeNotRecorded):
 		s.cfg.Log.Error("zoyyad wrote the rules and could not record the outcome", "command", p.command, "error", err)
-		return Reply{Data: p.data, Warnings: []string{
+		return Reply{Data: p.result(), Warnings: []string{
 			"the change was applied and the row with its outcome was not written: the audit row of the change stays pending"}}, nil
 	case err != nil:
 		return nil, logRefused()
 	}
-	return p.data, nil
+	return p.result(), nil
 }
 
 // createLoosens reports whether a new rule can let a connection pass that
