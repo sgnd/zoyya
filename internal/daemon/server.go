@@ -213,6 +213,7 @@ func New(cfg Config) (*Server, error) {
 			}
 			for command, ev := range map[string]Evaluator{
 				"rule create": s.ruleCreateNeed, "rule edit": s.ruleEditNeed, "rule remove": s.ruleRemoveNeed,
+				"import": s.importNeed,
 			} {
 				if err := s.HandleChange(command, ev, s.ruleWrite); err != nil {
 					return nil, err
