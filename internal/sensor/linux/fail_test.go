@@ -76,8 +76,8 @@ func TestTheFullActionFollowsAModeChange(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followFullAction(ctx, time.Millisecond, sensor.FailState{},
-			func() sensor.FailState { mu.Lock(); defer mu.Unlock(); return cur },
+		followMode(ctx, time.Millisecond, modeKey(sensor.FailState{}),
+			withKey(func() sensor.FailState { mu.Lock(); defer mu.Unlock(); return cur }),
 			func(f sensor.FailState) error {
 				mu.Lock()
 				defer mu.Unlock()
@@ -129,8 +129,8 @@ func TestARefusedSwitchIsSentAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followFullAction(ctx, time.Millisecond, sensor.FailState{},
-			func() sensor.FailState { return sensor.FailState{Closed: true} },
+		followMode(ctx, time.Millisecond, modeKey(sensor.FailState{}),
+			withKey(func() sensor.FailState { return sensor.FailState{Closed: true} }),
 			func(sensor.FailState) error { mu.Lock(); sent++; mu.Unlock(); return nil },
 			func(error) {},
 			func() bool {
@@ -174,8 +174,8 @@ func TestAFailedSwitchIsTriedAgain(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followFullAction(ctx, time.Millisecond, sensor.FailState{},
-			func() sensor.FailState { return sensor.FailState{Closed: true} },
+		followMode(ctx, time.Millisecond, modeKey(sensor.FailState{}),
+			withKey(func() sensor.FailState { return sensor.FailState{Closed: true} }),
 			func(sensor.FailState) error {
 				mu.Lock()
 				defer mu.Unlock()
@@ -278,4 +278,12 @@ func TestTheHangLineNamesTheUnitsWatchdog(t *testing.T) {
 	if !strings.Contains(service.Unit("/x"), "WatchdogSec="+"10s\n") {
 		t.Fatal("the unit's WatchdogSec is not WatchdogTimeout")
 	}
+}
+
+// modeKey is the table key of f with no resolvers; withKey gives current
+// its key, for followMode.
+func modeKey(f sensor.FailState) string { return tableFor(f, nil).key() }
+
+func withKey(current func() sensor.FailState) func() (sensor.FailState, string) {
+	return func() (sensor.FailState, string) { f := current(); return f, modeKey(f) }
 }

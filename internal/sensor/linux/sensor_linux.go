@@ -371,6 +371,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err := syncFailDNS(m.failDNS, s.failResolvers()); err != nil {
 		return s.failed(err)
 	}
+	// A strict mode holds from the start: the queue's table goes in before
+	// the first heartbeat, so the hooks never allow while no table holds.
+	s.holdAtStart()
 	if err := writeBeat(m.fail, s.failState(), false); err != nil {
 		return s.failed(err)
 	}

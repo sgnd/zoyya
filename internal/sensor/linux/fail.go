@@ -110,17 +110,18 @@ func passesWhenFull(f sensor.FailState) bool { return !f.Closed }
 // change out of one it still drops.
 const fullActionEvery = 500 * time.Millisecond
 
-// followFullAction keeps the kernel's action on a full queue at the fail
-// action of the mode in force (current), from applied (what the queue was
-// opened with), reading it every interval until ctx ends. It sends a
-// switch only when passesWhenFull changes. A switch set cannot send goes
+// followMode keeps the queue at the mode in force: current gives its fail
+// state and the key of its table (tableState.key); from applied (the key
+// the queue was opened with) it reads them every interval until ctx ends,
+// and calls set (the full queue's action and the table) only when the key
+// changes. A switch set cannot send goes
 // to failed and is tried again on the next tick: the queue stays, since a
 // queue that ends takes its table with it while zoyyad still beats, and
 // every flow would then pass. A switch the kernel refuses comes back to
 // the queue's reader, which keeps the queue and makes again true: the
 // switch is then sent again on the next tick.
-func followFullAction(ctx context.Context, every time.Duration, applied sensor.FailState,
-	current func() sensor.FailState, set func(sensor.FailState) error, failed func(error), again func() bool) {
+func followMode(ctx context.Context, every time.Duration, applied string,
+	current func() (sensor.FailState, string), set func(sensor.FailState) error, failed func(error), again func() bool) {
 	tk := time.NewTicker(every)
 	defer tk.Stop()
 	for {
@@ -129,15 +130,15 @@ func followFullAction(ctx context.Context, every time.Duration, applied sensor.F
 			return
 		case <-tk.C:
 		}
-		f := current()
-		if passesWhenFull(f) == passesWhenFull(applied) && !again() {
+		f, key := current()
+		if key == applied && !again() {
 			continue
 		}
 		if err := set(f); err != nil {
-			failed(fmt.Errorf("setting the action of a full queue: %w", err))
+			failed(fmt.Errorf("setting the queue to the mode: %w", err))
 			continue
 		}
-		applied = f
+		applied = key
 	}
 }
 
@@ -153,10 +154,10 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("strict modes", "silent-deny and block-all fail closed while zoyyad is gone: "+
 			"3 seconds after its last heartbeat only the allow list of DNS and localhost passes, as allow-dns and allow-localhost say"),
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
-			" (detaches every program), and sudo nft delete table inet zoyya when a queue that ended left its hold table, or reboot; then fix or remove zoyyad"),
+			" (detaches every program), and sudo nft delete table inet zoyya when zoyyad stopped in a strict mode left its table, or reboot; then fix or remove zoyyad"),
 		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
 			"also loopback and DNS; it passes in silent-allow; a mode change reaches the queue within half a second; "+
-			"a queue that ends in a strict mode holds the fail state at once and leaves a hold table that drops new flows but the allow list, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts zoyyad"),
+			"a queue that ends in a strict mode holds the fail state at once and keeps its table, which drops new flows but the allow list, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts zoyyad"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+

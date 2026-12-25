@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sgnd/zoyya/internal/sensor"
+	"github.com/sgnd/zoyya/internal/service"
 )
 
 // queueRestarts is how often a queue that ended is started again before
@@ -45,7 +46,13 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(co
 	}
 	for try := 0; ; try++ {
 		err := run(ctx, o)
-		if ctx.Err() != nil || !ran {
+		if !ran {
+			// It never ran (the kernel lacks a part): the table of the
+			// start goes, and the sensor runs without a queue, as before.
+			_, _ = service.RemoveQueueTable(o.netns)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		f := s.failState()
@@ -60,6 +67,28 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(co
 		case <-time.After(queueRestartWait):
 		}
 		s.logf("zoyyad: queue: starting it again (%d of %d)", try+1, restarts)
+	}
+}
+
+// holdAtStart writes the queue's table of a strict mode before anything
+// is attached or beats: with no reader yet it drops every new flow but the
+// allow list. The queue writes it again once it listens; a queue that
+// never runs takes it away (superviseQueue).
+func (s *Sensor) holdAtStart() {
+	f := s.failState()
+	if s.queue == nil || !f.Closed {
+		return
+	}
+	num := s.queue.num
+	if num == 0 {
+		num = queueNum
+	}
+	level, id, err := ownCgroup(s.queue.own)
+	if err == nil {
+		err = addQueueTable(s.queue.netns, num, level, id, tableFor(f, s.failResolvers()))
+	}
+	if err != nil {
+		s.logf("zoyyad: queue: holding the strict mode at start: %v", err)
 	}
 }
 
