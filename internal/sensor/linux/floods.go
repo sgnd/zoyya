@@ -57,7 +57,8 @@ func (f *floods) add(uid *uint32, cause sensor.DropCause, at time.Time) {
 	s.Last = at
 }
 
-// take returns the summaries summed since the last take, in a fixed order,
+// take returns the summaries summed since the last take, in a fixed order
+// (accounts by uid, then no account; each by cause),
 // and starts again from none.
 func (f *floods) take() []sensor.DropSummary {
 	f.mu.Lock()
@@ -70,13 +71,13 @@ func (f *floods) take() []sensor.DropSummary {
 	}
 	slices.SortFunc(out, func(a, b sensor.DropSummary) int {
 		switch {
-		case a.UID != b.UID:
-			return int(int64(a.UID) - int64(b.UID))
-		case a.UIDKnown != b.UIDKnown:
+		case a.UIDKnown != b.UIDKnown: // accounts first, then no account
 			if a.UIDKnown {
 				return -1
 			}
 			return 1
+		case a.UID != b.UID:
+			return int(int64(a.UID) - int64(b.UID))
 		}
 		return int(a.Cause) - int(b.Cause)
 	})
