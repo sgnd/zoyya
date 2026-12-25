@@ -24,6 +24,9 @@ const (
 	// WhyUnread: a count of losses could not be read, and the account had
 	// DNS traffic then.
 	WhyUnread
+	// WhyReply: a reply of the local resolver to the account could not be
+	// read whole.
+	WhyReply
 	// NumWhy is the number of reasons.
 	NumWhy
 )
@@ -37,6 +40,8 @@ func (w Why) Text() string {
 		return "the DNS ring was full"
 	case WhyQueries:
 		return "too many DNS queries waiting"
+	case WhyReply:
+		return "a reply of the local resolver could not be read"
 	}
 	return "a count of lost DNS records could not be read"
 }

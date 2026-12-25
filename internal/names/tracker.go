@@ -85,9 +85,10 @@ type Tracker struct {
 	host      uint64                       // the cookie of the host network namespace; 0: not known, so no evidence
 	resolvers atomic.Pointer[[]netip.Addr] // read by doctor from another goroutine
 	queries   map[queryKey]waiting
+	resolving map[uint64]resolving // requests to the local resolver, by stream
 	senders   *lru[uint64, sender]
 	maps      *Maps
-	held      map[uint32]int // waiting queries by account
+	held      map[uint32]int // waiting queries and requests by account
 	losses    *Losses
 	// The counts, read by doctor from another goroutine.
 	notHost, notResolver, noQuery, unreadable, tooMany atomic.Uint64
@@ -97,7 +98,7 @@ type Tracker struct {
 // NewTracker makes a tracker for the network namespace with cookie host,
 // with no resolver yet.
 func NewTracker(host uint64) *Tracker {
-	return &Tracker{host: host, queries: make(map[queryKey]waiting), senders: newLRU[uint64, sender](MaxSenders), maps: NewMaps(),
+	return &Tracker{host: host, queries: make(map[queryKey]waiting), resolving: make(map[uint64]resolving), senders: newLRU[uint64, sender](MaxSenders), maps: NewMaps(),
 		held: make(map[uint32]int), losses: NewLosses()}
 }
 

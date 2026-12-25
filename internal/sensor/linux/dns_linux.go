@@ -88,3 +88,19 @@ func bigDNSAccounts() []uint32 {
 	}
 	return out
 }
+
+// resolverUIDs are the accounts of the local resolvers that exist here.
+// Root is not one: it runs too much else.
+func resolverUIDs() []uint32 {
+	var out []uint32
+	for _, name := range resolverAccounts {
+		u, err := user.Lookup(name)
+		if err != nil {
+			continue
+		}
+		if id, err := strconv.ParseUint(u.Uid, 10, 32); err == nil && id != 0 {
+			out = append(out, uint32(id))
+		}
+	}
+	return out
+}

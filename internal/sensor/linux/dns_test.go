@@ -431,12 +431,12 @@ func (m fakeMap) Put(k, v any) error { m[k] = v; return nil }
 func (m fakeMap) Delete(k any) error { delete(m, k); return nil }
 
 func TestCompleteCheck(t *testing.T) {
-	if c := completeCheck([names.NumWhy]int{}, false); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
+	if c := completeCheck([names.NumWhy]int{}, false, nil); c.Status != sensor.OK || c.Name != sensor.NamesCompleteCheck {
 		t.Fatalf("%+v", c)
 	}
 	var by [names.NumWhy]int
 	by[names.WhyOver], by[names.WhyFull] = 2, 1
-	c := completeCheck(by, true)
+	c := completeCheck(by, true, nil)
 	for _, part := range []string{"2 account(s): " + names.WhyOver.Text(), "1 account(s): " + names.WhyFull.Text(), "every account past the first 4096"} {
 		if c.Status != sensor.Fail || !strings.Contains(c.Message, part) {
 			t.Errorf("%q lacks %q", c.Message, part)

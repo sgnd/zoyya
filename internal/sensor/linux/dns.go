@@ -406,6 +406,10 @@ type dnsReader struct {
 	accSeen            map[uint32]dnsAccount
 	otherSeen          dnsAccount
 	seen, seenBefore   map[uint32]bool
+	// resolverOff is why the resolver program does not run while a local
+	// resolver's account exists; nil when it runs or none exists. Then a
+	// name such a resolver gave any program may be missing.
+	resolverOff error
 }
 
 // Whole tells whether the names the tracker holds at now are all the names
@@ -414,6 +418,9 @@ type dnsReader struct {
 // (names.Losses). Another account's loss does not count: the names that
 // matter to a connect are the ones its own account asked for.
 func (d *dnsReader) Whole(uid uint32, now time.Time) bool {
+	if d.resolverOff != nil {
+		return false
+	}
 	losses := d.tracker.Losses()
 	if losses.Lost(d.owners.of(uid), now) {
 		return false
@@ -549,16 +556,26 @@ func (d *dnsReader) drain(now time.Time) error {
 		if err != nil {
 			return fmt.Errorf("reading the DNS ring: %w", err)
 		}
+		if d.seen == nil {
+			d.seen = make(map[uint32]bool)
+		}
+		if len(d.rec.RawSample) == resolverRecordSize {
+			v, err := decodeResolver(d.rec.RawSample)
+			if err != nil {
+				return err
+			}
+			d.seen[v.UID] = true
+			d.tracker.Varlink(v, now)
+			continue
+		}
 		p, err := decodeDNS(d.rec.RawSample)
 		if err != nil {
 			return err
 		}
-		if d.seen == nil {
-			d.seen = make(map[uint32]bool)
-		}
 		d.seen[p.UID] = true
 		d.tracker.Packet(p, now)
 	}
+	d.tracker.Expire(now)
 	d.mark(now)
 	return nil
 }
@@ -633,8 +650,11 @@ type kernelDrops struct {
 // names.MaxLife after its last loss. While they may be missing, a rule by
 // host that holds back still matches the account's connects, and one that
 // allows does not.
-func completeCheck(byWhy [names.NumWhy]int, others bool) sensor.Check {
+func completeCheck(byWhy [names.NumWhy]int, others bool, resolverOff error) sensor.Check {
 	var parts []string
+	if resolverOff != nil {
+		parts = append(parts, "every account: the program that reads the local resolver's replies does not run ("+resolverOff.Error()+")")
+	}
 	for w := range names.NumWhy {
 		if byWhy[w] > 0 {
 			parts = append(parts, fmt.Sprintf("%d account(s): %s", byWhy[w], w.Text()))
