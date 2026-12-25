@@ -29,7 +29,7 @@ done
 make -s olddefconfig
 missing=0
 for opt in $(grep -E '^CONFIG_[A-Z0-9_]+=y$' "$here/config" | cut -d= -f1); do
-	if ! grep -rqx --include='Kconfig*' "config ${opt#CONFIG_}" .; then
+	if ! grep -rqxE --include='Kconfig*' "(menu)?config ${opt#CONFIG_}" .; then
 		echo "$opt: not in this version"
 		continue
 	fi
