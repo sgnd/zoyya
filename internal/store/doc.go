@@ -80,7 +80,9 @@
 // rows down to nine tenths of it, also when the clock looks wrong, with a
 // prune row that says reason "size", but never past a change row inside the
 // year: only read rows and older changes go for size. When that leaves the
-// audit over its limit, AuditFull says so and zoyyad writes no read rows.
+// audit over its limit, AuditFull says so, and ReadHeavy names the accounts
+// past a twentieth of the limit in read rows: zoyyad writes their reads as
+// one summary row a day.
 // The bytes cap never removes audit rows. The year is measured back from the time of the newest row
 // that is not a prune row, so a prune made while the clock is ahead does not
 // make the next prune remove the last year. A change recorded while the

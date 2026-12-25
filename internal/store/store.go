@@ -190,6 +190,8 @@ type Store struct {
 	// full: the last prune left the audit over its limit, because only
 	// change rows inside the year were left to remove.
 	full atomic.Bool
+	// heavy: the accounts over their share of read rows while full.
+	heavy atomic.Pointer[map[string]bool]
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context

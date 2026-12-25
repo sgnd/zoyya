@@ -121,7 +121,7 @@ func pruneCheck(p store.PruneState, retention time.Duration) api.Check {
 		msg += fmt.Sprintf("; the audit was last pruned for size at %s", p.SizeAt.UTC().Format(time.RFC3339))
 	}
 	if r.AuditFull {
-		return fail(name, msg+"; the audit is full: only changes inside the year are left, so reads by AI agents are counted, not written as rows",
+		return fail(name, msg+"; the audit is full: only changes inside the year are left, so an account past its share of read rows gets one read row a day for each command and scope",
 			"read the changes with `zoyya audit list`; the oldest go when they pass a year")
 	}
 	if r.OverCap {

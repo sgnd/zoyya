@@ -402,6 +402,7 @@ func (s *Store) pruneAuditSize(ctx context.Context) (int64, error) {
 	err = tx.QueryRowContext(ctx, "SELECT seq FROM audit ORDER BY seq DESC LIMIT 1 OFFSET ?", s.opts.MaxAuditRows).Scan(&over)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.full.Store(false)
+		s.heavy.Store(nil)
 		return 0, nil // at the limit or under it
 	}
 	if err != nil {
@@ -421,14 +422,21 @@ func (s *Store) pruneAuditSize(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	full := keep > 0 && keep <= end
+	heavy := map[string]bool{}
 	if full {
 		end = keep - 1
+		// Counted before the prune removes the oldest reads: an account
+		// past its share now stays heavy until the audit has room.
+		if heavy, err = s.countHeavy(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	n, err := s.pruneAuditTo(ctx, tx, end, "size")
 	if err != nil {
 		return 0, err
 	}
 	s.full.Store(full)
+	s.heavy.Store(&heavy)
 	return n, nil
 }
 
@@ -528,4 +536,35 @@ func (s *Store) pruneAuditTo(ctx context.Context, tx *sql.Tx, end int64, reason 
 		s.opts.Warn(fmt.Sprintf("audit over %d rows: rows %d to %d pruned, named in row %d", s.opts.MaxAuditRows, from.Seq+1, end, h.Seq))
 	}
 	return n, nil
+}
+
+// readShares is how many shares of the row limit the read rows of the
+// accounts are counted in: one account's share is MaxAuditRows/readShares.
+const readShares = 20
+
+// ReadHeavy says that the audit is full and account has more read rows than
+// its share of the limit, as the last prune counted them. zoyyad then
+// writes that account's reads as one summary row a day.
+func (s *Store) ReadHeavy(account string) bool {
+	m := s.heavy.Load()
+	return m != nil && (*m)[account]
+}
+
+// countHeavy finds the accounts over their share of read rows.
+func (s *Store) countHeavy(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT account FROM audit WHERE "+readRows+
+		" GROUP BY account HAVING count(*) > ?", s.opts.MaxAuditRows/readShares)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]bool{}
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		m[a] = true
+	}
+	return m, rows.Err()
 }

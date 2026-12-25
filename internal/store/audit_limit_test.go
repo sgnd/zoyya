@@ -298,6 +298,34 @@ func TestAChangeRowPastTheYearGoesForSize(t *testing.T) {
 	}
 }
 
+// While the audit is full, an account with more read rows than its share
+// of the limit is read-heavy; another account is not.
+func TestReadHeavyNamesTheFloodingAccount(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	o.MaxAuditRows = 1000
+	o.keepRows = 0
+	s := open(t, o)
+	write(t, s, 1)         // a change row inside the year
+	writeReads(t, s, 1100) // account 1000
+	other := readEntry()
+	other.Account = "1001"
+	for range 10 {
+		if _, err := s.Audit(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.ReadHeavy("1000") {
+		t.Fatal("read-heavy before a prune")
+	}
+	if _, err := s.Prune(ctx); err != nil || !s.AuditFull() {
+		t.Fatalf("Prune: %v; want the audit full", err)
+	}
+	if !s.ReadHeavy("1000") || s.ReadHeavy("1001") {
+		t.Fatalf("read-heavy 1000 %v, 1001 %v; want only 1000", s.ReadHeavy("1000"), s.ReadHeavy("1001"))
+	}
+}
+
 // The time of the last size prune stays for doctor.
 func TestTheLastSizePruneIsKept(t *testing.T) {
 	ctx := context.Background()
