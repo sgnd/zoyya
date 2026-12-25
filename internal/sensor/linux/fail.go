@@ -95,9 +95,10 @@ const fullActionEvery = 500 * time.Millisecond
 // to failed and is tried again on the next tick: the queue stays, since a
 // queue that ends takes its table with it while zoyyad still beats, and
 // every flow would then pass. A switch the kernel refuses comes back to
-// the queue's reader.
+// the queue's reader, which keeps the queue and makes again true: the
+// switch is then sent again on the next tick.
 func followFullAction(ctx context.Context, every time.Duration, applied sensor.FailState,
-	current func() sensor.FailState, set func(sensor.FailState) error, failed func(error)) {
+	current func() sensor.FailState, set func(sensor.FailState) error, failed func(error), again func() bool) {
 	tk := time.NewTicker(every)
 	defer tk.Stop()
 	for {
@@ -107,7 +108,7 @@ func followFullAction(ctx context.Context, every time.Duration, applied sensor.F
 		case <-tk.C:
 		}
 		f := current()
-		if passesWhenFull(f) == passesWhenFull(applied) {
+		if passesWhenFull(f) == passesWhenFull(applied) && !again() {
 			continue
 		}
 		if err := set(f); err != nil {

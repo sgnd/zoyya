@@ -40,10 +40,13 @@ type queueStats struct {
 	// switchFailed: switches of the full queue's action to the mode's that
 	// could not be sent; each is tried again.
 	switchFailed uint64
-	latencies    [latencyKept]time.Duration
-	n            int // latencies written, up to latencyKept
-	next         int
-	off          error // why the queue does not run; nil while it does
+	// switchRefused: switches the kernel refused; it kept the earlier
+	// action, and the switch is sent again.
+	switchRefused uint64
+	latencies     [latencyKept]time.Duration
+	n             int // latencies written, up to latencyKept
+	next          int
+	off           error // why the queue does not run; nil while it does
 }
 
 // decided counts one flow: how its join ended, why its program is
@@ -133,6 +136,9 @@ func (s *queueStats) check() sensor.Check {
 	}
 	if s.switchFailed > 0 {
 		msg += fmt.Sprintf("; the full queue's action could not follow the mode %d time(s), tried again", s.switchFailed)
+	}
+	if s.switchRefused > 0 {
+		msg += fmt.Sprintf("; the kernel refused the full queue's action %d time(s) and kept the one before; sent again", s.switchRefused)
 	}
 	return sensor.Check{Name: queueCheckName, Status: sensor.OK, Message: msg}
 }

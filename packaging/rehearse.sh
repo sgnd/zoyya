@@ -1039,31 +1039,15 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 		[ "$(json "e['data']['mode']=='block-all' and e['data']['fail_action']=='closed' and 'waits' not in e['data']")" = True ]
 	sleep 65
 	if reach; then
-		zoyya doctor -o text | grep -F 'sensor: queue' || true # what the queue did, for the log
-		fail "a confirmed block-all went back by itself"
-	else ok "a confirmed block-all stays"; fi
-	# PROBE (temporary): loop the confirm path and watch block-all closely.
-	probe_dump() {
+		# What the queue, the table and zoyyad did, for the log.
 		date -u +%H:%M:%S
 		cat /proc/net/netfilter/nfnetlink_queue 2>&1 || true
 		nft list table inet zoyya 2>&1 | head -20 || true
 		zoyya status -o json 2>&1 | head -c 600; echo
 		zoyya doctor -o text 2>&1 | grep -F 'sensor:' | cut -c1-260 || true
 		journalctl -u "$unit" -n 40 --no-pager -o short-precise 2>&1 | tail -40 || true
-	}
-	for round in 1 2 3 4 5 6; do
-		expect 0 confirm config set mode silent-allow -o text
-		until_ok 5 reach
-		expect 0 confirm config set mode block-all -o text
-		expect 0 confirm config set mode block-all -o text
-		echo "probe round $round confirmed at $(date -u +%H:%M:%S)"
-		passed=0
-		for t in $(seq 1 36); do
-			if reach; then passed=1; echo "probe round $round: reach passed at second $((t * 2))"; probe_dump; break; fi
-			if [ "$t" = 1 ]; then probe_dump; fi
-		done
-		if [ "$passed" = 1 ]; then fail "probe round $round: block-all passed a connect"; else ok "probe round $round: block-all held 70 s"; fi
-	done
+		fail "a confirmed block-all went back by itself"
+	else ok "a confirmed block-all stays"; fi
 	# The console way out without zoyyad: remove the pins.
 	expect 0 systemctl stop "$unit"
 	until_ok 8 refused_now

@@ -84,7 +84,7 @@ func TestTheFullActionFollowsAModeChange(t *testing.T) {
 				sent = append(sent, passesWhenFull(f))
 				return nil
 			},
-			func(err error) { t.Errorf("fatal: %v", err) })
+			func(err error) { t.Errorf("failed: %v", err) }, func() bool { return false })
 	}()
 	waitSent := func(n int) {
 		t.Helper()
@@ -119,6 +119,51 @@ func TestTheFullActionFollowsAModeChange(t *testing.T) {
 	}
 }
 
+// A switch the kernel refused is sent again on the next tick, also when
+// the mode did not change since: again tells the loop so.
+func TestARefusedSwitchIsSentAgain(t *testing.T) {
+	var mu sync.Mutex
+	sent := 0
+	refused := true // the first switch comes back refused
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followFullAction(ctx, time.Millisecond, sensor.FailState{},
+			func() sensor.FailState { return sensor.FailState{Closed: true} },
+			func(sensor.FailState) error { mu.Lock(); sent++; mu.Unlock(); return nil },
+			func(error) {},
+			func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				r := refused && sent == 1
+				if r {
+					refused = false
+				}
+				return r
+			})
+	}()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		n := sent
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d switches sent, want the refused one again", n)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if sent != 2 {
+		t.Fatalf("%d switches sent, want 2", sent)
+	}
+}
+
 // A switch the socket cannot send keeps the queue and tries again on the
 // next tick: ending the queue would remove its table while zoyyad still
 // beats, and every flow would pass. Each failure goes to failed.
@@ -140,7 +185,7 @@ func TestAFailedSwitchIsTriedAgain(t *testing.T) {
 				}
 				return nil
 			},
-			func(error) { mu.Lock(); fails++; mu.Unlock() })
+			func(error) { mu.Lock(); fails++; mu.Unlock() }, func() bool { return false })
 	}()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		mu.Lock()

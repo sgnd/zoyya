@@ -68,6 +68,7 @@ type queue struct {
 
 	jobs     *lanes
 	inflight atomic.Int64
+	resend   atomic.Bool  // the kernel refused the full queue's switch: send it again
 	lastPkt  atomic.Int64 // unix ns of the last packet taken
 }
 
@@ -150,16 +151,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		if regCtx.Err() != nil {
 			return 1
 		}
-		var op *netlink.OpError
-		if errors.As(err, &op) && op.Timeout() {
-			return 0
-		}
-		if errors.Is(err, unix.ENOBUFS) { // the kernel gave what it could not send the fail action (passesWhenFull)
-			stats.count(&stats.lost)
-			return 0
-		}
-		fatal(fmt.Errorf("reading the queue: %w", err))
-		return 1
+		return q.readError(err, fatal)
 	})
 	if err != nil {
 		return fmt.Errorf("listening on the queue: %w", err)
@@ -174,7 +166,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 			defer close(watched)
 			followFullAction(watchCtx, fullActionEvery, full, s.failState,
 				func(f sensor.FailState) error { return setFullAction(nf, o.num, f) },
-				func(error) { stats.count(&stats.switchFailed) })
+				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) })
 		}()
 		defer func() { endWatch(); <-watched }()
 	}
@@ -243,6 +235,30 @@ func setFullAction(nf *nfqueue.Nfqueue, num uint16, f sensor.FailState) error {
 		Data:   append(data, attrs...),
 	})
 	return err
+}
+
+// readError handles an error of the queue's reader and tells whether it
+// goes on (0) or ends (1, after fatal). A read timeout and a full socket
+// buffer (the kernel gave those packets the fail action) go on. So does a
+// refusal of the full queue's switch (EPERM, ENODEV, EINVAL, EOPNOTSUPP):
+// the kernel kept the queue's earlier flags, and the switch is sent again.
+// Ending the queue there would take its table while zoyyad still beats,
+// and every flow would pass. Any other error ends the queue.
+func (q *queue) readError(err error, fatal func(error)) int {
+	var op *netlink.OpError
+	switch {
+	case errors.As(err, &op) && op.Timeout():
+		return 0
+	case errors.Is(err, unix.ENOBUFS):
+		q.stats.count(&q.stats.lost)
+		return 0
+	case errors.Is(err, unix.EPERM), errors.Is(err, unix.ENODEV), errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP):
+		q.stats.count(&q.stats.switchRefused)
+		q.resend.Store(true)
+		return 0
+	}
+	fatal(fmt.Errorf("reading the queue: %w", err))
+	return 1
 }
 
 // dialDiag opens a sock_diag socket in the network namespace netns (0:
