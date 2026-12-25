@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -123,16 +124,17 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	if err != nil {
 		return err
 	}
-	// A failed message to systemd is no reason to stop: under Type=notify
-	// systemd says the start failed, and outside systemd there is none.
-	_ = notify.Ready()
 	sctx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
-	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Lookups: lookups, Facts: platformFacts(), Beat: heartbeat(sen, notify).Beat}
+	// The watchdog is pinged only once zoyyad said it is ready: systemd
+	// takes the first message as the answer to the start.
+	var ready atomic.Bool
+	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), ModeOf: modeOf(cfg), Lookups: lookups, Facts: platformFacts(),
+		Beat: heartbeat(sen, notify, ready.Load).Beat}
 	observed := make(chan struct{})
 	go func() {
 		defer close(observed)
@@ -140,6 +142,14 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	}()
 	sensed := runSensor(sctx, sen, obs)
 	pruned := runPrune(sctx, log, cfg)
+	// Ready only once the sensor holds the fail state of the mode the
+	// config store read (with its trust check) in listen: the unit comes
+	// before network-pre.target, so at boot no interface is up before it.
+	waitArmed(ctx, sen)
+	// A failed message to systemd is no reason to stop: under Type=notify
+	// systemd says the start failed, and outside systemd there is none.
+	_ = notify.Ready()
+	ready.Store(true)
 	err = srv.Serve(ctx, ln)
 	// Said before the teardown, so a slow one is not taken for a missed
 	// watchdog ping, which systemd would restart.
@@ -152,17 +162,55 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	return err
 }
 
+// armWait is the longest zoyyad waits at its start for the sensor to hold
+// the fail state before it tells systemd it is ready. A sensor that has not
+// armed by then cannot hold the boot: zoyyad says it is ready and serves,
+// and doctor names the sensor's state. It is well under the unit's start
+// timeout, so systemd never takes a slow arming for a failed start.
+var armWait = 30 * time.Second
+
+// waitArmed waits until sen holds its fail state, for at most armWait or
+// until ctx ends. A sensor without a fail state of its own is not waited
+// for.
+func waitArmed(ctx context.Context, sen sensor.Sensor) {
+	a, ok := sen.(sensor.Armer)
+	if !ok {
+		return
+	}
+	t := time.NewTimer(armWait)
+	defer t.Stop()
+	select {
+	case <-a.Armed():
+	case <-t.C:
+		fmt.Fprintf(os.Stderr, "zoyyad: the sensor did not hold the fail state within %v; ready without it\n", armWait)
+	case <-ctx.Done():
+	}
+}
+
+// modeOf returns the mode in force in cfg at each call: the mode the
+// files name when this release carries it, else silent-allow.
+func modeOf(cfg *config.Store) func() rules.Mode {
+	return func() rules.Mode { return config.ModeInForce(cfg.Current().Mode()) }
+}
+
 // heartbeat is what the decision loop (Observer.Run) tells after each
 // pass: the heartbeat in the sensor's kernel part, when it has one, and the
 // watchdog's ping, when the unit has a watchdog. Nothing else pings it, so
 // a stuck decision loop is a missed ping, and systemd restarts zoyyad.
-func heartbeat(sen sensor.Sensor, notify service.Notifier) *daemon.Heartbeat {
+//
+// ready says whether zoyyad told systemd it is ready; no ping goes before.
+func heartbeat(sen sensor.Sensor, notify service.Notifier, ready func() bool) *daemon.Heartbeat {
 	h := &daemon.Heartbeat{Every: daemon.BeatEvery}
 	if b, ok := sen.(sensor.Beater); ok {
 		h.Write = b.Beat
 	}
 	if notify.Watchdog() > 0 {
-		h.Ping = notify.Ping
+		h.Ping = func() error {
+			if !ready() {
+				return nil
+			}
+			return notify.Ping()
+		}
 	}
 	return h
 }

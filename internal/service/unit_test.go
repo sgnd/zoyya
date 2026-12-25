@@ -39,6 +39,7 @@ func TestUnitHoldsTheDecidedLines(t *testing.T) {
 		"Type=notify",
 		"ExecStart=/x/zoyyad",
 		"Restart=on-failure",
+		"TimeoutStartSec=60s",
 		"WatchdogSec=10s",
 		"CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
 		"AmbientCapabilities=",

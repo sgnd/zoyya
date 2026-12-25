@@ -32,6 +32,9 @@ type Observer struct {
 	// Rules returns the rules in force and the query to match them with.
 	// nil: no rules, so no name is looked up.
 	Rules func() (*rules.Matcher, rules.Query)
+	// ModeOf returns the mode in force, which the sensor's fail action
+	// follows. nil: silent-allow.
+	ModeOf func() rules.Mode
 	// Lookups confirm names. nil: no name is looked up, and each name is
 	// shown as not confirmed.
 	Lookups *names.Pool
@@ -52,6 +55,15 @@ type Observer struct {
 	pending []*pendingRow   // in the order they came, which is the order of their deadlines
 	perProc map[sensor.ProcessKey]int
 	wake    chan struct{} // a row began to wait
+}
+
+// Mode is the mode in force (sensor.Moder): ModeOf's answer, or
+// silent-allow without one.
+func (o *Observer) Mode() rules.Mode {
+	if o.ModeOf == nil {
+		return rules.ModeSilentAllow
+	}
+	return o.ModeOf()
 }
 
 // pendingRow is a connection whose row waits for the lookups of names.
