@@ -218,6 +218,10 @@ type ConnectionRow struct {
 	Protocol   string `json:"protocol"`
 	Verdict    string `json:"verdict"`
 	DecidedBy  string `json:"decided_by"`
+	// RuleOrigin and RuleNumber name the rule that decided, by its place
+	// in its file when the row was written; empty and 0 when no rule did.
+	RuleOrigin string `json:"rule_origin,omitempty"`
+	RuleNumber int    `json:"rule_number,omitempty"`
 	Mode       string `json:"mode"`
 }
 
