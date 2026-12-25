@@ -117,6 +117,10 @@ type Sensor struct {
 	// queueDown is set from the end of a queue that ran until a queue runs
 	// again; in a strict mode Beat then writes the drop state.
 	queueDown atomic.Bool
+	// queueAbsent is set when the queue never started in this Run: in a
+	// strict mode Beat then writes the drop state too, but does not fail,
+	// since a restart cannot bring a part the kernel lacks.
+	queueAbsent atomic.Bool
 	// log gets the queue's end, restart and refusals, for the journal.
 	log io.Writer
 	// sends are the recent sends with an address, for the queue's join.
@@ -372,6 +376,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err := syncFailDNS(m.failDNS, s.failResolvers()); err != nil {
 		return s.failed(err)
 	}
+	// A strict mode holds from the start: the queue's table goes in before
+	// the first heartbeat, so the hooks never allow while no table holds.
+	s.holdAtStart()
 	if err := writeBeat(m.fail, s.failState(), false); err != nil {
 		return s.failed(err)
 	}

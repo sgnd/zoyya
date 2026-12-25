@@ -1,10 +1,14 @@
 package linux
 
 import (
+	"fmt"
+	"net/netip"
 	"testing"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+
+	"github.com/sgnd/zoyya/internal/sensor"
 )
 
 // The queue rule has the bypass flag, and the queue and own rules have no
@@ -115,5 +119,103 @@ func TestAUnitsFlowIsQueuedBeforeTheUIDLimit(t *testing.T) {
 	}
 	if q, ok := r[len(r)-1].(*expr.Queue); !ok || q.Flag&expr.QueueFlagBypass == 0 || q.Num != queueNum {
 		t.Fatalf("the rule ends with %#v", r[len(r)-1])
+	}
+}
+
+// queueCount counts the queue verdicts of rules, by whether they bypass.
+func queueCount(rules [][]expr.Any) (bypass, hold int) {
+	for _, r := range rules {
+		if q, ok := r[len(r)-1].(*expr.Queue); ok {
+			if q.Flag&expr.QueueFlagBypass != 0 {
+				bypass++
+			} else {
+				hold++
+			}
+		}
+	}
+	return bypass, hold
+}
+
+func protosOf() func() *nftables.Set {
+	n := 0
+	return func() *nftables.Set { n++; return &nftables.Set{Name: fmt.Sprintf("protos%d", n)} }
+}
+
+// In an open mode every queue rule bypasses: with no reader, as after a
+// crash, flows pass and the fail map follows the mode. In a strict mode
+// only the destinations of the allow list bypass; every other new flow
+// waits for a reader, so with none (start, restart, upgrade, crash) it is
+// dropped. The flood rules come first in both.
+func TestAStrictTableHoldsAllButItsAllowListWithNoReader(t *testing.T) {
+	unit, flood := &nftables.Set{Name: "flood_unit"}, &nftables.Set{Name: "flood"}
+	open := queueRules(queueNum, tableState{}, protosOf(), unit, flood)
+	if b, h := queueCount(open); b != 2 || h != 0 {
+		t.Fatalf("open: %d bypass and %d holding queue rules, want 2 and 0", b, h)
+	}
+	r := netip.MustParseAddr("192.0.2.53")
+	strict := queueRules(queueNum, tableState{closed: true, localhost: true, resolvers: []netip.Addr{r}}, protosOf(), unit, flood)
+	// Per position (unit, uid): loopback v4 and v6, the resolver over TCP and UDP.
+	if b, h := queueCount(strict); b != 8 || h != 2 {
+		t.Fatalf("strict: %d bypass and %d holding queue rules, want 8 and 2", b, h)
+	}
+	if b, h := queueCount(queueRules(queueNum, tableState{closed: true}, protosOf(), unit, flood)); b != 0 || h != 2 {
+		t.Fatalf("block-all: %d bypass and %d holding queue rules, want 0 and 2", b, h)
+	}
+	for _, rules := range [][][]expr.Any{open, strict} {
+		if _, ok := rules[0][len(rules[0])-1].(*expr.Verdict); !ok {
+			t.Fatal("the first rule is not the unit's flood drop")
+		}
+		for _, rule := range rules {
+			if q, ok := rule[len(rule)-1].(*expr.Queue); ok && q.Num != queueNum {
+				t.Fatalf("a queue rule to %d", q.Num)
+			}
+		}
+	}
+}
+
+// The table is written again when its state changes: the mode's fail
+// action, its switches, or the resolvers of allow-dns.
+func TestTheTableStateFollowsTheModeAndTheResolvers(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	base := tableFor(sensor.FailState{Closed: true, AllowDNS: true}, []netip.Addr{b, a})
+	if base.key() != tableFor(sensor.FailState{Closed: true, AllowDNS: true}, []netip.Addr{a, b}).key() {
+		t.Error("the order of the resolvers changes the key")
+	}
+	for name, other := range map[string]tableState{
+		"open":            tableFor(sensor.FailState{}, []netip.Addr{a, b}),
+		"allow-localhost": tableFor(sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, []netip.Addr{a, b}),
+		"no allow-dns":    tableFor(sensor.FailState{Closed: true}, []netip.Addr{a, b}),
+		"resolvers":       tableFor(sensor.FailState{Closed: true, AllowDNS: true}, []netip.Addr{a}),
+	} {
+		if other.key() == base.key() {
+			t.Errorf("%s: same key as the base", name)
+		}
+	}
+	if len(tableFor(sensor.FailState{Closed: true}, []netip.Addr{a}).resolvers) != 0 {
+		t.Error("resolvers kept without allow-dns")
+	}
+}
+
+// When the queue ends, the table of a strict mode stays and holds: always
+// after an error (zoyyad still runs), and after a clean stop while the unit
+// stays enabled (a restart or an upgrade). A stop that comes with a
+// removal or an uninstall (the unit disabled first) and any open mode
+// remove it.
+func TestTheTableStaysOnlyWhereItHoldsAStrictMode(t *testing.T) {
+	strict, open := sensor.FailState{Closed: true}, sensor.FailState{}
+	for _, tc := range []struct {
+		f                sensor.FailState
+		byError, enabled bool
+		keep             bool
+	}{
+		{strict, true, false, true},
+		{strict, false, true, true},
+		{strict, false, false, false},
+		{open, true, true, false},
+		{open, false, true, false},
+	} {
+		if got := keepTable(tc.f, tc.byError, tc.enabled); got != tc.keep {
+			t.Errorf("closed %v, by error %v, enabled %v: keep %v, want %v", tc.f.Closed, tc.byError, tc.enabled, got, tc.keep)
+		}
 	}
 }

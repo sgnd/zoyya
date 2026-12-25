@@ -63,7 +63,7 @@ func (s *queueStats) decided(res joinResult, v sensor.Verdict, took time.Duratio
 	if v == sensor.Drop {
 		s.dropped++
 	}
-	if late {
+	if late && v == sensor.Accept {
 		s.late++
 	}
 	s.latencies[s.next] = took

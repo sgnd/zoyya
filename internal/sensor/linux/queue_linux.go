@@ -66,6 +66,9 @@ type queueOptions struct {
 	// restarts is how often superviseQueue starts a queue that ended again:
 	// 0 is queueRestarts, below 0 never (a test's).
 	restarts int
+	// enabled, when set, tells whether the unit is enabled (a test's);
+	// nil: unitEnabled.
+	enabled func() bool
 	// inject, when set, ends the queue with the error it gives (a test's
 	// reader error).
 	inject <-chan error
@@ -191,7 +194,11 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if err != nil {
 		return fmt.Errorf("listening on the queue: %w", err)
 	}
-	if err := addQueueTable(o.netns, o.num, level, id); err != nil {
+	ts := tableFor(full, nil)
+	if s != nil {
+		ts = tableFor(full, s.failResolvers())
+	}
+	if err := addQueueTable(o.netns, o.num, level, id, ts); err != nil {
 		return err
 	}
 	if s != nil {
@@ -199,10 +206,17 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
-			followFullAction(watchCtx, fullActionEvery, full, s.failState,
+			current := func() (sensor.FailState, string) {
+				f := s.failState()
+				return f, tableFor(f, s.failResolvers()).key()
+			}
+			followMode(watchCtx, fullActionEvery, ts.key(), current,
 				func(f sensor.FailState) error {
 					q.switchSent.Store(time.Now().UnixNano())
-					return setFullAction(nf, o.num, f)
+					if err := setFullAction(nf, o.num, f); err != nil {
+						return err
+					}
+					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
 				},
 				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) })
 		}()
@@ -228,7 +242,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	// The stop: no new packet is queued once the table is gone; then the
 	// ones still coming are answered, the workers drain, and only then the
 	// queue closes (which drops what the kernel still holds).
-	_, rmErr := service.RemoveQueueTable(o.netns)
+	rmErr := q.endTable(ctx.Err() == nil)
 	q.drain()
 	q.jobs.close()
 	// A worker that never finishes cannot hold the stop: after drainMax
@@ -318,6 +332,24 @@ func (q *queue) readError(err error, fatal func(error)) int {
 	}
 	fatal(fmt.Errorf("reading the queue: %w", err))
 	return 1
+}
+
+// endTable takes the queue's table away as the queue stops, unless it
+// holds a strict mode (keepTable): then it stays, and with no reader it
+// drops every new flow but the allow list until a queue runs again.
+func (q *queue) endTable(byError bool) error {
+	if q.s != nil {
+		enabled := unitEnabled
+		if q.o.enabled != nil {
+			enabled = q.o.enabled
+		}
+		if f := q.s.failState(); keepTable(f, byError, enabled()) {
+			q.s.logf("zoyyad: queue: its table stays and holds the strict mode: new flows but the allow list are dropped until a queue runs")
+			return nil
+		}
+	}
+	_, err := service.RemoveQueueTable(q.o.netns)
+	return err
 }
 
 // refusalErrno tells whether err is an error message of the kernel with an

@@ -1,7 +1,13 @@
 package linux
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/google/nftables"
@@ -9,6 +15,7 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
 )
 
@@ -45,7 +52,12 @@ import (
 // and the fail map holds the mode; with the queue full, the queue's
 // fail-open flag passes it in silent-allow only, and a strict mode drops
 // it (passesWhenFull).
-func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) error {
+//
+// ts decides the queue rules (queueRules): with bypass in an open mode;
+// in a strict mode with bypass only for the allow list, so that with no
+// reader (at start, between a queue's end and its restart, across an
+// upgrade or after a crash) every other new flow is dropped.
+func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64, ts tableState) error {
 	t := &nftables.Table{Name: service.QueueTable, Family: nftables.TableFamilyINet}
 	// Add, delete, add: one batch that replaces a table a crash left
 	// behind, or makes it new.
@@ -68,21 +80,152 @@ func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) e
 		return err
 	}
 	// An anonymous set binds to one rule only, so each rule has its own.
-	for _, exprs := range []func(*nftables.Set) []expr.Any{
-		func(p *nftables.Set) []expr.Any { return unitFloodExprs(p, unit) },
-		func(p *nftables.Set) []expr.Any { return unitQueueExprs(num, p) },
-		func(p *nftables.Set) []expr.Any { return floodExprs(p, flood) },
-		func(p *nftables.Set) []expr.Any { return queueExprs(num, p) },
-	} {
+	var setErr error
+	newProtos := func() *nftables.Set {
 		protos := &nftables.Set{Table: t, Anonymous: true, Constant: true, KeyType: nftables.TypeInetProto}
 		if err := c.AddSet(protos, []nftables.SetElement{
 			{Key: []byte{protoTCP}}, {Key: []byte{protoUDP}}, {Key: []byte{protoICMP}}, {Key: []byte{protoICMPv6}},
-		}); err != nil {
-			return err
+		}); err != nil && setErr == nil {
+			setErr = err
 		}
-		c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: exprs(protos)})
+		return protos
 	}
-	return nil
+	for _, exprs := range queueRules(num, ts, newProtos, unit, flood) {
+		c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: exprs})
+	}
+	return setErr
+}
+
+// tableState is what the queue's table holds for the mode in force: its
+// fail action, and the allow list of a strict mode.
+type tableState struct {
+	closed    bool
+	localhost bool         // allow-localhost
+	resolvers []netip.Addr // allow-dns: port 53 of these, sorted
+}
+
+// tableFor is the table state of the fail state f with the resolvers of
+// allow-dns.
+func tableFor(f sensor.FailState, resolvers []netip.Addr) tableState {
+	ts := tableState{closed: f.Closed, localhost: f.Closed && f.AllowLocalhost}
+	if f.Closed && f.AllowDNS {
+		for _, r := range resolvers {
+			ts.resolvers = append(ts.resolvers, r.Unmap())
+		}
+		slices.SortFunc(ts.resolvers, func(a, b netip.Addr) int { return a.Compare(b) })
+		ts.resolvers = slices.Compact(ts.resolvers)
+	}
+	return ts
+}
+
+// key tells two table states apart.
+func (ts tableState) key() string { return fmt.Sprint(ts.closed, ts.localhost, ts.resolvers) }
+
+// allowDst is one destination of the allow list: an address prefix, and
+// for a resolver its protocol (port 53).
+type allowDst struct {
+	p     netip.Prefix
+	proto byte // 0: any (loopback)
+}
+
+func (ts tableState) allowList() []allowDst {
+	var l []allowDst
+	if ts.localhost {
+		l = append(l, allowDst{p: netip.MustParsePrefix("127.0.0.0/8")}, allowDst{p: netip.MustParsePrefix("::1/128")})
+	}
+	for _, r := range ts.resolvers {
+		for _, proto := range []byte{protoTCP, protoUDP} {
+			l = append(l, allowDst{p: netip.PrefixFrom(r, r.BitLen()), proto: proto})
+		}
+	}
+	return l
+}
+
+// queueRules are the rules after zoyyad's own: the unit's flood drop, the
+// unit's queue, the uid's flood drop, the uid's queue. In a strict mode
+// each queue is a rule with bypass per destination of the allow list, then
+// one without bypass for every other new flow.
+func queueRules(num uint16, ts tableState, newProtos func() *nftables.Set, unit, flood *nftables.Set) [][]expr.Any {
+	queue := func(withUnit bool) [][]expr.Any {
+		head := func() []expr.Any {
+			e := newFlowExprs(newProtos())
+			if withUnit {
+				e = append(e, unitExpr())
+			}
+			return e
+		}
+		if !ts.closed {
+			return [][]expr.Any{append(head(), &expr.Queue{Num: num, Flag: expr.QueueFlagBypass})}
+		}
+		var rules [][]expr.Any
+		for _, d := range ts.allowList() {
+			rules = append(rules, append(append(head(), daddrMatch(d.p, d.proto)...), &expr.Queue{Num: num, Flag: expr.QueueFlagBypass}))
+		}
+		return append(rules, append(head(), &expr.Queue{Num: num}))
+	}
+	rules := [][]expr.Any{unitFloodExprs(newProtos(), unit)}
+	rules = append(rules, queue(true)...)
+	rules = append(rules, floodExprs(newProtos(), flood))
+	return append(rules, queue(false)...)
+}
+
+// daddrMatch: `ip daddr P` or `ip6 daddr P`; with proto (TCP or UDP) also
+// `meta l4proto proto th dport 53`.
+func daddrMatch(p netip.Prefix, proto byte) []expr.Any {
+	family, off := byte(unix.NFPROTO_IPV4), uint32(16)
+	if p.Addr().Is6() {
+		family, off = unix.NFPROTO_IPV6, 24
+	}
+	addr := p.Addr().AsSlice()
+	mask := net.CIDRMask(p.Bits(), len(addr)*8)
+	masked := make([]byte, len(addr))
+	for i := range addr {
+		masked[i] = addr[i] & mask[i]
+	}
+	e := []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: off, Len: uint32(len(addr))},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: uint32(len(addr)), Mask: mask, Xor: make([]byte, len(addr))},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: masked},
+	}
+	if proto != 0 {
+		e = append(e,
+			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(53)})
+	}
+	return e
+}
+
+// keepTable tells whether the table stays when the queue ends: in a strict
+// mode after an error (byError: zoyyad still runs and starts it again), or
+// after a clean stop while the unit stays enabled (a restart, an upgrade).
+// A stop for a removal or an uninstall (the unit disabled first) and an
+// open mode remove it.
+func keepTable(f sensor.FailState, byError, enabled bool) bool {
+	return f.Closed && (byError || enabled)
+}
+
+// unitEnabled tells whether zoyyad's unit is enabled, as systemd says
+// (`systemctl is-enabled`): a removal or an uninstall disables it before
+// the stop, a restart or an upgrade does not.
+func unitEnabled() bool {
+	return enabledFrom(func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "systemctl", "is-enabled", "--quiet", service.UnitName).Run()
+	})
+}
+
+// enabledFrom reads the answer of is-enabled: exit 0 is enabled, another
+// exit is not; when it cannot run, the unit counts as enabled, so the
+// table stays and holds rather than open a strict mode.
+func enabledFrom(isEnabled func() error) bool {
+	err := isEnabled()
+	var exit *exec.ExitError
+	return err == nil || !errors.As(err, &exit)
 }
 
 // The limit of new flows of one unit (or of one uid with no unit) before
@@ -160,12 +303,12 @@ func queueExprs(num uint16, protos *nftables.Set) []expr.Any {
 
 // addQueueTable writes the table in the network namespace netns (a file
 // descriptor; 0 is zoyyad's own), in one batch: all of it or none.
-func addQueueTable(netns int, num uint16, ownLevel uint32, ownID uint64) error {
+func addQueueTable(netns int, num uint16, ownLevel uint32, ownID uint64, ts tableState) error {
 	c, err := nftConn(netns)
 	if err != nil {
 		return err
 	}
-	if err := queueRuleset(c, num, ownLevel, ownID); err != nil {
+	if err := queueRuleset(c, num, ownLevel, ownID, ts); err != nil {
 		return fmt.Errorf("building the nft table inet %s: %w", service.QueueTable, err)
 	}
 	if err := c.Flush(); err != nil {

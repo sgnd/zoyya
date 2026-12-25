@@ -27,6 +27,8 @@ import (
 	"time"
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
@@ -86,6 +88,9 @@ func queueFlows() error {
 	return in.Err()
 }
 
+// bg carries the result of the helper's background connect (tcp4bg).
+var bg chan flowReply
+
 func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 	switch cmd {
 	case "tcp4", "tcp6", "own":
@@ -135,6 +140,32 @@ func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 		return r, []io.Closer{from, to}, err
 	case "reuse", "wildcard":
 		return twoOnOnePort(cmd)
+	case "tcp4bg": // a connect that goes on in the background; "tcp4wait" answers how it went
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return flowReply{}, nil, err
+		}
+		dst := ln.Addr().String()
+		bg = make(chan flowReply, 1)
+		go func() {
+			c, err := net.DialTimeout("tcp4", dst, 6*time.Second)
+			r := flowReply{Dst: dst}
+			if err != nil {
+				r.Err = err.Error()
+			} else {
+				r.Src = c.LocalAddr().String()
+				_ = c.Close()
+			}
+			bg <- r
+		}()
+		return flowReply{Dst: dst}, []io.Closer{ln}, nil
+	case "tcp4wait":
+		if bg == nil {
+			return flowReply{}, nil, errors.New("no background connect")
+		}
+		r := <-bg
+		bg = nil
+		return r, nil, nil
 	case "ping":
 		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.IPPROTO_ICMP)
 		if err != nil {
@@ -308,7 +339,7 @@ func requireQueue(t *testing.T, netns int) {
 		_ = nf.Close()
 	}
 	if err == nil {
-		if err = addQueueTable(netns, queueNum, 1, 1); err == nil {
+		if err = addQueueTable(netns, queueNum, 1, 1, tableState{}); err == nil {
 			_, err = service.RemoveQueueTable(netns)
 		}
 	}
@@ -636,7 +667,7 @@ func TestBypassPassesWithNoListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := addQueueTable(int(c.netns.Fd()), queueNum, level, id); err != nil {
+	if err := addQueueTable(int(c.netns.Fd()), queueNum, level, id, tableState{}); err != nil {
 		t.Fatal(err)
 	}
 	c.do("tcp4")
@@ -671,7 +702,7 @@ func TestAFullQueuePasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := addQueueTable(int(c.netns.Fd()), queueNum, level, id); err != nil {
+	if err := addQueueTable(int(c.netns.Fd()), queueNum, level, id, tableState{}); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = service.RemoveQueueTable(int(c.netns.Fd())) }()
@@ -739,7 +770,7 @@ func TestAFullQueueDropsInAStrictMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := addQueueTable(netns, queueNum, level, id); err != nil {
+			if err := addQueueTable(netns, queueNum, level, id, tableState{}); err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _, _ = service.RemoveQueueTable(netns) }()
@@ -876,6 +907,254 @@ func TestAQueueThatEndsKeepsAStrictModeClosed(t *testing.T) {
 				t.Fatalf("restarted: queue line %+v; want it running again", q)
 			}
 		})
+	}
+}
+
+// holdDecider holds the first flow it is asked about until release is
+// closed, then drops it; it drops every other flow at once.
+type holdDecider struct {
+	asked   chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *holdDecider) Decide(sensor.Event) sensor.Verdict {
+	first := false
+	h.once.Do(func() { first = true; close(h.asked) })
+	if first {
+		<-h.release
+	}
+	return sensor.Drop
+}
+
+// A connect whose SYN the queue held when it ended does not get through
+// afterwards: its next SYN skips the connect hook (that ran once, while
+// zoyyad beat), so only the table can stop it. In a strict mode the table
+// then holds new flows closed until the queue runs again.
+func TestAConnectInFlightWhenTheQueueEndsDoesNotPass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+	}{
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true}},
+		{"block-all", sensor.FailState{Closed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(tc.f)
+			inject := make(chan error, 1)
+			h := &holdDecider{asked: make(chan struct{}), release: make(chan struct{})}
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), h, p, func(o *queueOptions) {
+				o.inject, o.restarts = inject, -1
+			})
+			done := make(chan struct{})
+			beats := make(chan struct{})
+			go func() {
+				defer close(beats)
+				tk := time.NewTicker(200 * time.Millisecond)
+				defer tk.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-tk.C:
+						_ = s.Beat()
+					}
+				}
+			}()
+			t.Cleanup(func() { close(done); <-beats })
+			c.do("tcp4bg")
+			select {
+			case <-h.asked: // its SYN waits in the queue
+			case <-time.After(5 * time.Second):
+				t.Fatal("the background connect never reached the decider")
+			}
+			inject <- errors.New("an injected reader error")
+			for end := time.Now().Add(5 * time.Second); !s.queueDown.Load(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the queue did not end")
+				}
+			}
+			close(h.release)
+			if r := c.try("tcp4wait"); r.Err == "" {
+				t.Fatalf("a connect in flight when the queue ended got through to %s in %s", r.Dst, tc.name)
+			}
+		})
+	}
+}
+
+// holdingRules counts the queue rules without bypass in the table of
+// netns: those drop new flows while no reader listens.
+func holdingRules(t *testing.T, netns int) int {
+	t.Helper()
+	c, err := nftConn(netns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl := &nftables.Table{Name: service.QueueTable, Family: nftables.TableFamilyINet}
+	rules, err := c.GetRules(tbl, &nftables.Chain{Name: "output", Table: tbl})
+	if err != nil {
+		return 0 // no table
+	}
+	n := 0
+	for _, r := range rules {
+		for _, e := range r.Exprs {
+			if q, ok := e.(*expr.Queue); ok && q.Flag&expr.QueueFlagBypass == 0 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// With no reader on the queue, as at a start before the queue listens, or
+// after a crash, the table of a strict mode drops every new flow but its
+// allow list; the table of an open mode passes it, so the fail-open choice
+// still opens.
+func TestWithNoReaderAStrictTableHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+		pass bool
+	}{
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true}, false},
+		{"silent-deny, allow-localhost", sensor.FailState{Closed: true, AllowLocalhost: true}, true},
+		{"block-all", sensor.FailState{Closed: true}, false},
+		{"silent-allow", sensor.FailState{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cg := testCgroup(t)
+			own := otherCgroup(t)
+			c := startFlows(t, cg)
+			netns := int(c.netns.Fd())
+			level, id, err := ownCgroup(strings.TrimPrefix(own, rootCgroup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addQueueTable(netns, queueNum, level, id, tableFor(tc.f, nil)); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			r := c.try("tcp4") // to loopback
+			if passed := r.Err == ""; passed != tc.pass {
+				t.Fatalf("%s with no reader: passed %v, want %v (%s)", tc.name, passed, tc.pass, r.Err)
+			}
+		})
+	}
+}
+
+// At start a strict mode holds before the queue listens and before the
+// first heartbeat: the table goes in first.
+func TestAStrictStartHoldsBeforeTheQueueListens(t *testing.T) {
+	for _, f := range []sensor.FailState{{Closed: true, AllowDNS: true}, {Closed: true}} {
+		path, cg := testCgroup(t)
+		c := startFlows(t, cg)
+		p := &policySink{}
+		p.set(f)
+		s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()),
+			own: strings.TrimPrefix(otherCgroup(t), rootCgroup)}})
+		s.policy = p
+		s.holdAtStart()
+		netns := int(c.netns.Fd())
+		if holdingRules(t, netns) == 0 {
+			t.Fatalf("%+v: no holding rule at start", f)
+		}
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("%+v: a connect passed at start", f)
+		}
+		_, _ = service.RemoveQueueTable(netns)
+	}
+}
+
+// A clean stop of a strict mode while the unit stays enabled (a restart, an
+// upgrade) leaves the table, so nothing passes until the next zoyyad
+// listens; a stop with the unit disabled (a removal, an uninstall) removes
+// it.
+func TestAStopKeepsAStrictModeHeldAcrossARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		f       sensor.FailState
+		enabled bool
+	}{
+		{"silent-deny, upgrade", sensor.FailState{Closed: true, AllowDNS: true}, true},
+		{"block-all, upgrade", sensor.FailState{Closed: true}, true},
+		{"block-all, removal", sensor.FailState{Closed: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(tc.f)
+			_, _, stop := sinkSensor(t, path, c, otherCgroup(t), nil, p, func(o *queueOptions) {
+				enabled := tc.enabled
+				o.enabled = func() bool { return enabled }
+			})
+			_ = stop()
+			netns := int(c.netns.Fd())
+			if !tc.enabled {
+				if holdingRules(t, netns) != 0 {
+					t.Fatal("the table stayed after a stop with the unit disabled")
+				}
+				return
+			}
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			if holdingRules(t, netns) == 0 {
+				t.Fatal("no holding rule after the stop")
+			}
+			if r := c.try("tcp4"); r.Err == "" {
+				t.Fatalf("a connect passed between the stop and the next start in %s", tc.name)
+			}
+			// The next zoyyad takes the table over.
+			sinkSensor(t, path, c, otherCgroup(t), nil, p)
+		})
+	}
+}
+
+// A mode change rewrites the table: into an open mode the table bypasses,
+// so a stop leaves nothing that holds; into a strict mode it holds, so an
+// ended queue keeps the mode.
+func TestAModeChangeRewritesTheTable(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	p := &policySink{}
+	p.set(sensor.FailState{})
+	inject := make(chan error, 1)
+	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), nil, p, func(o *queueOptions) {
+		o.inject, o.restarts = inject, -1
+	})
+	netns := int(c.netns.Fd())
+	if holdingRules(t, netns) != 0 {
+		t.Fatal("an open mode's table holds")
+	}
+	p.set(sensor.FailState{Closed: true})
+	for end := time.Now().Add(5 * time.Second); holdingRules(t, netns) == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the table did not follow the change into block-all")
+		}
+	}
+	p.set(sensor.FailState{})
+	for end := time.Now().Add(5 * time.Second); holdingRules(t, netns) != 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the table did not follow the change back to silent-allow")
+		}
+	}
+	p.set(sensor.FailState{Closed: true})
+	for end := time.Now().Add(5 * time.Second); holdingRules(t, netns) == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the table did not follow the second change into block-all")
+		}
+	}
+	inject <- errors.New("an injected reader error")
+	for end := time.Now().Add(5 * time.Second); !s.queueDown.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the queue did not end")
+		}
+	}
+	defer func() { _, _ = service.RemoveQueueTable(netns) }()
+	if holdingRules(t, netns) == 0 {
+		t.Fatal("the table of block-all went with the queue")
 	}
 }
 
@@ -1070,5 +1349,77 @@ func TestAnUndecidedFlowIsDroppedInAStrictMode(t *testing.T) {
 	p.set(sensor.FailState{})
 	if r := c.try("tcp4"); r.Err != "" {
 		t.Fatalf("an undecided connect in an open mode: %s", r.Err)
+	}
+}
+
+// strictQueueHelper runs a sensor with the queue, in a strict mode, in the
+// network namespace ZOYYA_TEST_NETNS names, says "queued" once the queue
+// runs, and runs until it is killed.
+func strictQueueHelper() error {
+	ns, err := os.Open(os.Getenv("ZOYYA_TEST_NETNS"))
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true})
+	s := New(Options{Cgroup: os.Getenv("ZOYYA_SENSOR_TEST_CGROUP"), Queue: true,
+		queue: queueOptions{netns: int(ns.Fd()), own: os.Getenv("ZOYYA_TEST_OWN")}})
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(context.Background(), p) }()
+	go func() {
+		for range time.Tick(200 * time.Millisecond) {
+			_ = s.Beat()
+		}
+	}()
+	for end := time.Now().Add(10 * time.Second); !queueRuns(s); time.Sleep(20 * time.Millisecond) {
+		select {
+		case err := <-errc:
+			return err
+		default:
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the queue did not start: %+v", s.Checks())
+		}
+	}
+	fmt.Println("queued")
+	return <-errc
+}
+
+// A zoyyad killed with SIGKILL in a strict mode leaves no one to read the
+// queue: no new flow passes after it, though nothing cleaned up.
+func TestAKilledSensorLeavesAStrictModeHeld(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	own := otherCgroup(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = append(os.Environ(), helperEnv+"=strictqueue", "ZOYYA_SENSOR_TEST_CGROUP="+path,
+		fmt.Sprintf("ZOYYA_TEST_NETNS=/proc/%d/ns/net", c.pid), "ZOYYA_TEST_OWN="+strings.TrimPrefix(own, rootCgroup))
+	cmd.Stderr = os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = service.RemoveQueueTable(int(c.netns.Fd())) }()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "queued\n" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("the sensor process said %q: %v", line, err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	for range 2 {
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("a connect to %s passed after a strict-mode zoyyad was killed", r.Dst)
+		}
 	}
 }
