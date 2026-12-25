@@ -4,9 +4,25 @@ All notable changes to Zoyya are listed here.
 
 ## Unreleased
 
+## v0.3.1
+
+A security update of the Linux program. Everyone on v0.3.0 should update.
+
+### 🔒 Security
+
+- **Strict modes keep their promise in more situations:** `silent-deny` and `block-all` now keep the network closed around more moments of the daemon's life cycle. Details follow once people have had time to update.
+
 ### 🐛 Fixed
 
-- **Strict modes stay closed while `zoyyad` cannot keep up:** in `silent-deny` and `block-all` a connection the kernel cannot queue is now dropped; `silent-allow` still lets it pass. The way back is unchanged: a `zoyyad` that is gone falls to the fail state, and `sudo rm -r /sys/fs/bpf/zoyya` or a reboot at the console opens a closed network.
+- **A full queue in a strict mode drops:** in `silent-deny` and `block-all` a connection the kernel cannot queue is dropped; `silent-allow` still lets it pass.
+- **Health says when enforcement is off:** `zoyya status` says `degraded`, and `zoyya doctor` fails its queue line, while a strict mode runs without its queue. The journal says why.
+- **Fair limits:** each service and each person has its own limit of new connections a second, so one cannot crowd out the others.
+- **Socket lookups:** a failed lookup no longer leaves its socket open.
+- **Audit log size:** the audit log is bounded by rows, and `zoyya audit check` reads it in pages.
+
+### Changed
+
+- With `zoyyad` stopped in a strict mode, the way out at the console is `sudo rm -r /sys/fs/bpf/zoyya` and `sudo nft delete table inet zoyya`, or a reboot. Removing the package, or `sudo zoyya service uninstall`, removes the table.
 
 ## v0.3.0
 
