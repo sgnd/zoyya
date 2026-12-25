@@ -140,6 +140,27 @@ type Decider interface {
 	Decide(ev Event) Verdict
 }
 
+// DropCause is why a sensor dropped a flow it held.
+type DropCause uint8
+
+// The causes of a drop.
+const (
+	// DropDecided: the Decider dropped it.
+	DropDecided DropCause = iota
+	// DropFail: nothing decided it in time, and the fail action of the
+	// mode in force drops it (late, or its headers could not be read).
+	DropFail
+)
+
+// DropLogger logs the flows a sensor drops. A sink that is also a
+// DropLogger gets each held flow the sensor dropped, with the event the
+// verdict was made on: the program only when the sensor proved it, so the
+// log can show the verdict the flow really got. Dropped is called from
+// several goroutines at once and must not block.
+type DropLogger interface {
+	Dropped(ev Event, cause DropCause)
+}
+
 // Status is how one finding of a sensor stands.
 type Status uint8
 

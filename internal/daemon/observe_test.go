@@ -5,8 +5,10 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -514,5 +516,78 @@ func TestObserverWritesTheDecisionThatWouldApply(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// A flow the queue dropped is logged as dropped, with what dropped it,
+// even when the row of its connect showed allow: here the queue could not
+// prove the program, so a deny rule by program stops it (rule 1), while
+// the connect's row, which proved curl, was allowed by the mode. A drop
+// the connect's row already showed adds no row; a drop by the fail action
+// is shown as decided by fail.
+func TestObserverLogsTheQueuesDrop(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st, Rules: rulesFrom(t, "[[rule]]\nprogram = \"/usr/bin/wget\"\naction = \"deny\"\n"+
+		"[[rule]]\nip = \"192.0.2.66\"\naction = \"deny\"\n")}
+	seen := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	curl := sensor.Event{Seen: seen, UID: 1000, Comm: "curl", NamesWhole: true,
+		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
+		IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}
+	unknown := sensor.Event{Seen: seen, UID: 1000, NamesWhole: true,
+		IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}
+	o.Observe(curl)
+	o.Dropped(unknown, sensor.DropDecided)
+	denied := curl
+	denied.IP = netip.MustParseAddr("192.0.2.66")
+	o.Observe(denied)
+	o.Dropped(denied, sensor.DropDecided)
+	late := curl
+	late.Port = 8443
+	o.Dropped(late, sensor.DropFail)
+
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	want := []connRow{
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "allow", "mode", "silent-allow", 443},
+		{"unknown ()", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "rule", "silent-allow", 443},
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.66", "tcp", "deny", "rule", "silent-allow", 443},
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "fail", "silent-allow", 8443},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d rows: %+v", len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	golden(t, dir, "testdata/queue-drop-rows.json")
+}
+
+// golden compares the log's rows as the API gives them, oldest first,
+// with the JSON file at path.
+func golden(t *testing.T, dir, path string) {
+	t.Helper()
+	st, err := store.Open(context.Background(), store.Options{Dir: dir, Owner: me()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	page, err := st.Connections(context.Background(), store.ConnectionQuery{Limit: 10, Follow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.MarshalIndent(page.Rows, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got)+"\n" != string(want) {
+		t.Errorf("rows:\n%s\nwant:\n%s", got, want)
 	}
 }

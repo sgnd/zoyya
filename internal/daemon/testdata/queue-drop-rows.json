@@ -1,0 +1,82 @@
+[
+  {
+    "id": 1,
+    "seen_at": "2026-12-25T10:00:00Z",
+    "account": "1000",
+    "program": "/usr/bin/curl",
+    "sha256": "",
+    "parents": [
+      "unknown"
+    ],
+    "direction": "out",
+    "host": "",
+    "host_source": "unknown",
+    "ip": "192.0.2.1",
+    "port": 443,
+    "protocol": "tcp",
+    "verdict": "allow",
+    "decided_by": "mode",
+    "mode": "silent-allow"
+  },
+  {
+    "id": 2,
+    "seen_at": "2026-12-25T10:00:00Z",
+    "account": "1000",
+    "program": "unknown ()",
+    "sha256": "",
+    "parents": [
+      "unknown"
+    ],
+    "direction": "out",
+    "host": "",
+    "host_source": "unknown",
+    "ip": "192.0.2.1",
+    "port": 443,
+    "protocol": "tcp",
+    "verdict": "deny",
+    "decided_by": "rule",
+    "rule_origin": "local",
+    "rule_number": 1,
+    "mode": "silent-allow"
+  },
+  {
+    "id": 3,
+    "seen_at": "2026-12-25T10:00:00Z",
+    "account": "1000",
+    "program": "/usr/bin/curl",
+    "sha256": "",
+    "parents": [
+      "unknown"
+    ],
+    "direction": "out",
+    "host": "",
+    "host_source": "unknown",
+    "ip": "192.0.2.66",
+    "port": 443,
+    "protocol": "tcp",
+    "verdict": "deny",
+    "decided_by": "rule",
+    "rule_origin": "local",
+    "rule_number": 2,
+    "mode": "silent-allow"
+  },
+  {
+    "id": 4,
+    "seen_at": "2026-12-25T10:00:00Z",
+    "account": "1000",
+    "program": "/usr/bin/curl",
+    "sha256": "",
+    "parents": [
+      "unknown"
+    ],
+    "direction": "out",
+    "host": "",
+    "host_source": "unknown",
+    "ip": "192.0.2.1",
+    "port": 8443,
+    "protocol": "tcp",
+    "verdict": "deny",
+    "decided_by": "fail",
+    "mode": "silent-allow"
+  }
+]

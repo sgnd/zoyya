@@ -55,6 +55,8 @@ type queueOptions struct {
 	joined func(flow, joinResult, time.Duration)
 	// decider decides each flow; nil: every flow passes.
 	decider sensor.Decider
+	// drops logs each flow the queue drops; nil: none is logged.
+	drops sensor.DropLogger
 	// ready, when set, is called once the table sends flows to the queue.
 	ready func()
 }
@@ -296,11 +298,16 @@ func (q *queue) decide(src joinSource, j job) {
 	var f flow
 	undec := q.undecided()
 	v, late := undec, false
+	var (
+		ev      sensor.Event
+		decided bool
+	)
 	defer func() {
 		if recover() != nil {
-			res, v = joinResult{Why: joinFailed}, undec
+			res, v, decided = joinResult{Why: joinFailed}, undec, false
 		}
 		q.verdict(j.id, v)
+		q.logDrop(v, ev, decided)
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
 		q.stats.decided(res, v, took, late)
@@ -314,11 +321,25 @@ func (q *queue) decide(src joinSource, j job) {
 		joined := time.Since(j.at)
 		late = joined > decisionDeadline
 		if late && lateDrops(j) { // late because its own account floods
-			v = sensor.Drop
+			v, ev = sensor.Drop, eventOf(f, res)
 		} else {
-			v = verdictOf(q.o.decider, f, res, joined, undec)
+			v, ev, decided = verdictOf(q.o.decider, f, res, joined, undec)
 		}
 	}
+}
+
+// logDrop hands a dropped flow to the drop logger, with the event its
+// verdict was made on and whether the decider made it; a flow that passed,
+// or one whose headers could not be read, is not logged here.
+func (q *queue) logDrop(v sensor.Verdict, ev sensor.Event, decided bool) {
+	if v != sensor.Drop || q.o.drops == nil || !ev.IP.IsValid() {
+		return
+	}
+	cause := sensor.DropFail
+	if decided {
+		cause = sensor.DropDecided
+	}
+	q.o.drops.Dropped(ev, cause)
 }
 
 // accounts is the table that names the person of a uid; nil with no

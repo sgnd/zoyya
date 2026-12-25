@@ -61,7 +61,8 @@ type Options struct {
 	// Queue runs the queue: the nft table inet zoyya sends each new
 	// outgoing flow of the host's network namespace to zoyyad, which joins
 	// it to its socket and program and sends the verdict of the sink when it
-	// is a sensor.Decider, else accept. Its sockets and those of
+	// is a sensor.Decider, else accept; a sink that is a
+	// sensor.DropLogger gets each flow it drops. Its sockets and those of
 	// zoyyad's own cgroup skip it.
 	Queue bool
 	// queue sets up the queue of a test: its namespace, the cgroup that
@@ -522,6 +523,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	qo := *s.queue
 	if d, ok := sink.(sensor.Decider); ok && qo.decider == nil {
 		qo.decider = d
+	}
+	if l, ok := sink.(sensor.DropLogger); ok && qo.drops == nil {
+		qo.drops = l
 	}
 	// Armed once the queue's table is in place too, or the queue ended
 	// without it; its doctor line then says why.

@@ -39,7 +39,7 @@ func TestVerdictAsksTheDeciderWithTheFlow(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &recordingDecider{v: sensor.Drop}
-			if v := verdictOf(d, f, tt.res, 0, sensor.Accept); v != sensor.Drop {
+			if v, _, _ := verdictOf(d, f, tt.res, 0, sensor.Accept); v != sensor.Drop {
 				t.Fatalf("verdict %v, want the decider's drop", v)
 			}
 			got := d.asked[0]
@@ -63,13 +63,13 @@ func TestVerdictGivesWhatItCannotDecideTheFailAction(t *testing.T) {
 	f := flow{Src: local4, Dst: dest4, Proto: protoTCP}
 	for _, undecided := range []sensor.Verdict{sensor.Accept, sensor.Drop} {
 		d := &recordingDecider{v: sensor.Accept}
-		if v := verdictOf(nil, f, joinResult{Why: joinNoSocket}, 0, undecided); v != undecided {
+		if v, _, _ := verdictOf(nil, f, joinResult{Why: joinNoSocket}, 0, undecided); v != undecided {
 			t.Fatalf("no decider: %v, want %v", v, undecided)
 		}
-		if v := verdictOf(d, f, joinResult{Why: joinNoSocket}, decisionDeadline+time.Millisecond, undecided); v != undecided || len(d.asked) != 0 {
+		if v, _, _ := verdictOf(d, f, joinResult{Why: joinNoSocket}, decisionDeadline+time.Millisecond, undecided); v != undecided || len(d.asked) != 0 {
 			t.Fatalf("past the deadline: %v, asked %d, want %v", v, len(d.asked), undecided)
 		}
-		if v := verdictOf(d, flow{}, joinResult{Why: joinNoPacket}, 0, undecided); v != undecided || len(d.asked) != 0 {
+		if v, _, _ := verdictOf(d, flow{}, joinResult{Why: joinNoPacket}, 0, undecided); v != undecided || len(d.asked) != 0 {
 			t.Fatalf("unreadable packet: %v, asked %d, want %v", v, len(d.asked), undecided)
 		}
 	}

@@ -50,11 +50,68 @@ func (o *Observer) Decide(ev sensor.Event) sensor.Verdict {
 	return sensor.Drop
 }
 
+// Dropped logs a flow the queue dropped (sensor.DropLogger), so the log
+// shows the verdict the flow got and not only the one its connect's row
+// showed. ev is the event the verdict was made on: the program only when
+// the queue proved it. A drop by the fail action is a deny decided by
+// fail. A drop by the decider is shown as the rule that holds ev back
+// with its names unconfirmed shows it (deny or ask), or a deny by the mode when no rule does (a rule or a
+// switch changed since the queue decided). A drop of a proven program
+// whose connect's row shows deny already adds no row: that row is the
+// same flow's.
+func (o *Observer) Dropped(ev sensor.Event, cause sensor.DropCause) {
+	if o.Log == nil {
+		return
+	}
+	now := time.Now()
+	if ev.Seen.IsZero() {
+		ev.Seen = now
+	}
+	if cause == sensor.DropFail {
+		row := o.rowOf(ev, names.Outcome{})
+		row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byFail, "", 0
+		o.Log.Observe(row)
+		return
+	}
+	if ev.Program.Why == sensor.WhyProven {
+		o.mu.Lock()
+		out, _ := o.decide(ev, now, false, nil)
+		o.mu.Unlock()
+		if allow, _ := judge(o.policy(), ev, out, o.Facts); !allow {
+			return
+		}
+	}
+	var (
+		m *rules.Matcher
+		q rules.Query
+	)
+	if o.Rules != nil {
+		m, q = o.Rules()
+	}
+	out := names.Decide(m, q, build(ev, o.Facts), unconfirmed(ev))
+	row := o.rowOf(ev, out)
+	if allow, _ := judge(o.policy(), ev, out, o.Facts); allow {
+		row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byMode, "", 0
+	}
+	o.Log.Observe(row)
+}
+
+// unconfirmed are the names of ev as candidates none of which is
+// confirmed, as the queue's decision counts them when it cannot tell.
+func unconfirmed(ev sensor.Event) []names.Candidate {
+	cands := make([]names.Candidate, len(ev.Names))
+	for i, n := range ev.Names {
+		cands[i] = names.Candidate{Name: n}
+	}
+	return cands
+}
+
 // What decided a connection, as its row names it.
 const (
 	byList = "list" // a switch: allow-dns, allow-localhost
 	byRule = "rule"
 	byMode = "mode"
+	byFail = "fail" // the fail action of the mode: nothing decided in time
 )
 
 // judge is the one place that turns the rule outcome out of ev into a
