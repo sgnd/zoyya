@@ -2,6 +2,8 @@ package linux
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"time"
 
 	"github.com/google/nftables"
@@ -9,6 +11,7 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
+	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
 )
 
@@ -156,6 +159,96 @@ func ownExprs(level uint32, id uint64) []expr.Any {
 // queueExprs: `ct state new meta l4proto @protos queue flags bypass to N`.
 func queueExprs(num uint16, protos *nftables.Set) []expr.Any {
 	return append(newFlowExprs(protos), &expr.Queue{Num: num, Flag: expr.QueueFlagBypass})
+}
+
+// The hold table, which replaces the queue's table when the queue ends by
+// an error in a strict mode, until a queue runs again:
+//
+//	chain output {
+//		type filter hook output priority filter; policy accept;
+//		socket cgroupv2 level L <zoyyad's cgroup> accept
+//		ip daddr 127.0.0.0/8 accept; ip6 daddr ::1 accept          (allow-localhost)
+//		ip daddr <resolver> tcp|udp dport 53 accept                (allow-dns, each resolver)
+//		ct state new meta l4proto { tcp, udp, icmp, ipv6-icmp } drop
+//	}
+//
+// The connect hook runs once per connect, so a connect that passed it
+// while zoyyad beat sends its next SYN past the hook; only this table stops
+// it. New connects meet the fail map's drop state as well.
+func holdRuleset(c *nftables.Conn, ownLevel uint32, ownID uint64, f sensor.FailState, resolvers []netip.Addr) error {
+	t := &nftables.Table{Name: service.QueueTable, Family: nftables.TableFamilyINet}
+	c.AddTable(t)
+	c.DelTable(t)
+	c.AddTable(t)
+	accept := nftables.ChainPolicyAccept
+	ch := c.AddChain(&nftables.Chain{Name: "output", Table: t, Type: nftables.ChainTypeFilter,
+		Hooknum: nftables.ChainHookOutput, Priority: nftables.ChainPriorityFilter, Policy: &accept})
+	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: ownExprs(ownLevel, ownID)})
+	if f.AllowLocalhost {
+		c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: daddrExprs(netip.MustParsePrefix("127.0.0.0/8"), 0)})
+		c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: daddrExprs(netip.MustParsePrefix("::1/128"), 0)})
+	}
+	if f.AllowDNS {
+		for _, r := range resolvers {
+			r = r.Unmap()
+			for _, proto := range []byte{protoTCP, protoUDP} {
+				c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: daddrExprs(netip.PrefixFrom(r, r.BitLen()), proto)})
+			}
+		}
+	}
+	protos := &nftables.Set{Table: t, Anonymous: true, Constant: true, KeyType: nftables.TypeInetProto}
+	if err := c.AddSet(protos, []nftables.SetElement{
+		{Key: []byte{protoTCP}}, {Key: []byte{protoUDP}}, {Key: []byte{protoICMP}}, {Key: []byte{protoICMPv6}},
+	}); err != nil {
+		return err
+	}
+	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: append(newFlowExprs(protos), &expr.Verdict{Kind: expr.VerdictDrop})})
+	return nil
+}
+
+// daddrExprs: `ip daddr P accept` or `ip6 daddr P accept`; with proto
+// (TCP or UDP) also `meta l4proto proto th dport 53`.
+func daddrExprs(p netip.Prefix, proto byte) []expr.Any {
+	family, off := byte(unix.NFPROTO_IPV4), uint32(16)
+	if p.Addr().Is6() {
+		family, off = unix.NFPROTO_IPV6, 24
+	}
+	addr := p.Addr().AsSlice()
+	mask := net.CIDRMask(p.Bits(), len(addr)*8)
+	masked := make([]byte, len(addr))
+	for i := range addr {
+		masked[i] = addr[i] & mask[i]
+	}
+	exprs := []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{family}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: off, Len: uint32(len(addr))},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: uint32(len(addr)), Mask: mask, Xor: make([]byte, len(addr))},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: masked},
+	}
+	if proto != 0 {
+		exprs = append(exprs,
+			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
+			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.BigEndian.PutUint16(53)})
+	}
+	return append(exprs, &expr.Verdict{Kind: expr.VerdictAccept})
+}
+
+// holdQueueTable writes the hold table in netns, in one batch.
+func holdQueueTable(netns int, ownLevel uint32, ownID uint64, f sensor.FailState, resolvers []netip.Addr) error {
+	c, err := nftConn(netns)
+	if err != nil {
+		return err
+	}
+	if err := holdRuleset(c, ownLevel, ownID, f, resolvers); err != nil {
+		return fmt.Errorf("building the hold table inet %s: %w", service.QueueTable, err)
+	}
+	if err := c.Flush(); err != nil {
+		return fmt.Errorf("adding the hold table inet %s: %w", service.QueueTable, err)
+	}
+	return nil
 }
 
 // addQueueTable writes the table in the network namespace netns (a file

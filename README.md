@@ -89,7 +89,7 @@ Every mode change, and turning either switch on or off, needs a person: a strict
 What happens when `zoyyad` is gone:
 
 - It crashes, hangs or is stopped: 3 seconds after its last heartbeat the kernel applies the fail action of the mode: `silent-deny` and `block-all` let only the switches above through; `silent-allow` lets everything through. While `block-all` waits for its confirmation, the fail action is the one of the mode that comes back. systemd starts `zoyyad` again; a `block-all` that was not confirmed starts its 60 seconds again and then rolls back.
-- It cannot start again (a crash loop): a strict mode stays closed. The way out at the console, as root: `sudo rm -r /sys/fs/bpf/zoyya` detaches every program of `zoyyad` and opens the network; or reboot, which opens it until `zoyyad` runs again. Then fix `/etc/zoyya/rules.toml` or remove zoyya.
+- It cannot start again (a crash loop): a strict mode stays closed. The way out at the console, as root: `sudo rm -r /sys/fs/bpf/zoyya` detaches every program of `zoyyad` and opens the network (if a queue that ended left its hold table, also `sudo nft delete table inet zoyya`); or reboot, which opens it until `zoyyad` runs again. Then fix `/etc/zoyya/rules.toml` or remove zoyya.
 - At boot the network is open until `zoyyad` runs; a `zoyyad` that fails to start at boot leaves it open.
 
 `zoyya doctor` names each limit of the fail state on Linux in a line `sensor: fail state: …`. They are known limits, not faults:
@@ -97,8 +97,8 @@ What happens when `zoyyad` is gone:
 | Line | What it says |
 |---|---|
 | `strict modes` | `silent-deny` and `block-all` fail closed 3 seconds after the last heartbeat; only DNS and localhost pass, as `allow-dns` and `allow-localhost` say |
-| `way out` | the way to open a closed network at the console without `zoyyad`: `sudo rm -r /sys/fs/bpf/zoyya`, or a reboot |
-| `queue full` | a connection the kernel cannot queue, or `zoyyad` cannot hold, is dropped in the strict modes, also loopback and DNS; it passes in `silent-allow`; a mode change reaches the queue within half a second; a queue that ends in a strict mode holds the fail state at once, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts `zoyyad` |
+| `way out` | the way to open a closed network at the console without `zoyyad`: `sudo rm -r /sys/fs/bpf/zoyya`, and `sudo nft delete table inet zoyya` when a queue that ended left its hold table, or a reboot |
+| `queue full` | a connection the kernel cannot queue, or `zoyyad` cannot hold, is dropped in the strict modes, also loopback and DNS; it passes in `silent-allow`; a mode change reaches the queue within half a second; a queue that ends in a strict mode holds the fail state at once and leaves a hold table that drops new flows but the allow list, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts `zoyyad` |
 | `boot` | the network is open until `zoyyad` runs |
 | `failed start` | a `zoyyad` that fails to start at boot leaves the network open in every mode; a crash loop after it ran keeps a strict mode closed |
 | `crash` | connections waiting for a decision when `zoyyad` ends are dropped, also in a mode that fails open; the program's own retry then passes |

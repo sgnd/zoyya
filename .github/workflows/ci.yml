@@ -82,6 +82,14 @@ jobs:
           -exec "sudo env ZOYYA_SENSOR_TEST_ROOT_CGROUP=1
           ZOYYA_REQUIRE_FEATURES=checkpoint_restore,btrfs,ext4,xfs,tmpfs_birth_time,mptcp,smc,rds,vxlan,l2tp,kernel_sockets,dummy,user_namespaces,nfqueue"
           ./internal/sensor/linux/
+      # The tests of a queue that ends, five more times: a window there
+      # shows as a pass only now and then.
+      - name: Queue end tests, repeated
+        run: >-
+          go test -v -race -count=5 -tags privileged
+          -run 'TestAQueueThatEndsKeepsAStrictModeClosed|TestAConnectInFlightWhenTheQueueEndsDoesNotPass'
+          -exec "sudo env ZOYYA_SENSOR_TEST_ROOT_CGROUP=1 ZOYYA_REQUIRE_FEATURES=nfqueue"
+          ./internal/sensor/linux/
       - name: The committed objects are this build
         run: |
           git status --porcelain -- internal/sensor/linux/objects

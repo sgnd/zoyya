@@ -206,7 +206,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	// The stop: no new packet is queued once the table is gone; then the
 	// ones still coming are answered, the workers drain, and only then the
 	// queue closes (which drops what the kernel still holds).
-	_, rmErr := service.RemoveQueueTable(o.netns)
+	rmErr := q.endTable(ctx.Err() == nil, level, id)
 	q.drain()
 	q.jobs.close()
 	// A worker that never finishes cannot hold the stop: after drainMax
@@ -296,6 +296,29 @@ func (q *queue) readError(err error, fatal func(error)) int {
 	}
 	fatal(fmt.Errorf("reading the queue: %w", err))
 	return 1
+}
+
+// endTable takes the queue's table away as the queue stops. A queue that
+// ended by an error (byError) in a strict mode leaves the hold table in its
+// place, so a connect already past the hook cannot send its next SYN out
+// while no queue runs; when the hold table cannot be written the table is
+// removed, and the fail map's drop state still holds new connects. A clean
+// stop, or an open mode, removes the table.
+func (q *queue) endTable(byError bool, level uint32, id uint64) error {
+	if byError && q.s != nil {
+		if f := q.s.failState(); f.Closed {
+			err := holdQueueTable(q.o.netns, level, id, f, q.s.failResolvers())
+			if err == nil {
+				q.s.logf("zoyyad: queue: the hold table drops new flows but the allow list until the queue runs again")
+				return nil
+			}
+			q.s.logf("zoyyad: queue: writing the hold table: %v; the table is removed", err)
+			_, rmErr := service.RemoveQueueTable(q.o.netns)
+			return errors.Join(err, rmErr)
+		}
+	}
+	_, err := service.RemoveQueueTable(q.o.netns)
+	return err
 }
 
 // refusalErrno tells whether err is an error message of the kernel with an
