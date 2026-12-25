@@ -44,13 +44,12 @@ func TestHelpOfAKeyNotBuiltSaysComingSoon(t *testing.T) {
 	}
 }
 
-// The safety line of config set names what an agent may do now (a stricter
-// mode, allow-dns or allow-localhost off), that block-all and its
-// confirmation need the person, and says the mode and keys not built answer
+// The safety line of config set names that every mode change, block-all's
+// confirmation and the switches of the fail allow list need the person, and says the mode and keys not built answer
 // NOT_BUILT.
 func TestConfigSetSafetyLineNamesTheModesAndWhatIsNotBuilt(t *testing.T) {
 	line := safetyLine(tier.Key{Scope: "config", Verb: "set"})
-	for _, want := range []string{"a stricter mode", "allow-dns or allow-localhost turned off", "mode block-all and its confirmation",
+	for _, want := range []string{"every mode change", "allow-dns or allow-localhost turned on or off", "mode block-all's confirmation",
 		"mode ask", "NOT_BUILT: Coming soon", "allow-*", "ask-scope", "dns.*", "make-rules", "unknown-network"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("safety line does not name %q: %q", want, line)

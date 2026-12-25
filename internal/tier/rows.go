@@ -155,8 +155,8 @@ var confirmRows = map[Key][]Confirm{
 		// The same directions as the config store's (internal/config, tightens):
 		// a test there fails for a key this row does not name.
 		{TierPerson, "", "the change is not one known to tighten (only these are: an agent-read or show-other-users switch turned off, " +
-			"a longer retention, a stricter mode, allow-dns or allow-localhost turned off); so mode silent-allow, a looser mode, " +
-			"mode block-all and its confirmation, profile, agent-read on, show-other-users on, allow-dns or allow-localhost on " +
+			"a longer retention); so every mode change, mode block-all's confirmation, profile, agent-read on, show-other-users on, " +
+			"allow-dns or allow-localhost turned on or off " +
 			"and a shorter retention need the person, and so will make-rules on or off, the other allow-* switches turned on, ask-scope, " +
 			"unknown-network and dns.* once they are built. Until then mode ask, and those keys, answer NOT_BUILT: Coming soon"},
 	},

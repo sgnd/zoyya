@@ -29,8 +29,8 @@ func TestPlanChangeLoosensExactlyWhenNotKnownToTighten(t *testing.T) {
 		same    bool
 	}{
 		{"mode: silent-allow to ask tightens", "", "", "mode", "ask", false, false},
-		{"mode: silent-allow to silent-deny tightens", "", "", "mode", "silent-deny", false, false},
-		{"mode: ask to silent-deny tightens", "mode = \"ask\"\n", "", "mode", "silent-deny", false, false},
+		{"mode: silent-allow to silent-deny cuts the network: person", "", "", "mode", "silent-deny", true, false},
+		{"mode: ask to silent-deny cuts the network: person", "mode = \"ask\"\n", "", "mode", "silent-deny", true, false},
 		{"mode: silent-deny to ask loosens", "mode = \"silent-deny\"\n", "", "mode", "ask", true, false},
 		{"mode: silent-deny to silent-allow loosens", "mode = \"silent-deny\"\n", "", "mode", "silent-allow", true, false},
 		{"mode: block-all to silent-deny loosens", "mode = \"block-all\"\n", "", "mode", "silent-deny", true, false},
@@ -39,7 +39,8 @@ func TestPlanChangeLoosensExactlyWhenNotKnownToTighten(t *testing.T) {
 		{"mode: the default written out is no change", "", "", "mode", "silent-allow", false, true},
 		{"mode: a file without a mode runs silent-allow", "", "", "mode", "ask", false, false},
 
-		{"allow-dns off tightens", "", "", "allow-dns", "off", false, false},
+		{"allow-dns off cuts lookups: person", "", "", "allow-dns", "off", true, false},
+		{"allow-localhost off cuts local connections: person", "", "", "allow-localhost", "off", true, false},
 		{"allow-dns on again is no change", "", "", "allow-dns", "on", false, true},
 		{"allow-platform on loosens", "", "", "allow-platform", "on", true, false},
 		{"allow-localhost on after off loosens", "", "allow-localhost = \"off\"\n", "allow-localhost", "on", true, false},

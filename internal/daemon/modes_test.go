@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/out"
 	"net/netip"
 	"testing"
 	"time"
@@ -109,5 +111,22 @@ func TestTheObserverTellsTheFailState(t *testing.T) {
 	}
 	if got := o.FailState(); got != (sensor.FailState{Closed: true, AllowDNS: true}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// Changes that cut the network for every program are person tier, as a
+// wide deny rule is: an agent cannot set a strict mode or turn a switch of
+// the fail allow list off. Nothing is written.
+func TestAnAgentCannotCutTheNetwork(t *testing.T) {
+	for _, c := range []struct{ key, value string }{
+		{"mode", "silent-deny"}, {"mode", "block-all"}, {"allow-dns", "off"}, {"allow-localhost", "off"},
+	} {
+		f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n"})
+		h := start(t, f.config(nil), nil)
+		before, beforeSet := f.read(config.RulesFile), f.read(config.SettingsFile)
+		wantCode(t, h.mustCall(setReq(c.key, c.value, true)), out.NeedsPerson)
+		if f.read(config.RulesFile) != before || f.read(config.SettingsFile) != beforeSet {
+			t.Errorf("%s %s: a refused change wrote a file", c.key, c.value)
+		}
 	}
 }

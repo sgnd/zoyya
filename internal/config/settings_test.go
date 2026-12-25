@@ -137,6 +137,9 @@ func TestTheStrictestSettingsTurnOffOnlySwitchesThatWiden(t *testing.T) {
 	}
 }
 
+// Turning allow-dns or allow-localhost off cuts lookups or local
+// connections for every program, so it waits for the person, as a wide
+// deny rule does.
 func TestLoosensEveryKeyInEachDirection(t *testing.T) {
 	switches := []string{"allow-platform", "allow-installed", "allow-dns", "allow-localhost",
 		"allow-simulators", "agent-read", "show-other-users"}
@@ -151,7 +154,7 @@ func TestLoosensEveryKeyInEachDirection(t *testing.T) {
 	for _, k := range switches {
 		rows = append(rows,
 			row{k, text("off"), text("on"), true, "turned on"},
-			row{k, text("on"), text("off"), false, "turned off"})
+			row{k, text("on"), text("off"), k == "allow-dns" || k == "allow-localhost", "turned off"})
 	}
 	rows = append(rows,
 		row{"make-rules", text("off"), text("on"), true, "turned on"},

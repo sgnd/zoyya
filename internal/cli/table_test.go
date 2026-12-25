@@ -402,7 +402,7 @@ var loosening = []struct{ path, cue string }{
 	{"request allow", ""},
 	{"request deny", ""},  // an agent never answers a question
 	{"request shell", ""}, // an agent never opens it
-	{"config set", "mode silent-allow"},
+	{"config set", "every mode change"},
 	{"config set", "profile"},
 	{"config set", "allow-*"},
 	{"config set", "agent-read on"},

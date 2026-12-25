@@ -320,11 +320,11 @@ func TestHandEditOfSettingsThatLoosensIsHeld(t *testing.T) {
 		v, _ := snap.Settings().Get(k)
 		got[k] = v.Text
 	}
-	want := map[string]string{"agent-read": "off", "show-other-users": "off", "retention": "60d", "allow-dns": "off"}
+	want := map[string]string{"agent-read": "off", "show-other-users": "off", "retention": "60d", "allow-dns": "on"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("in force %v; want %v", got, want)
 	}
-	if held := state(t, snap, SettingsFile).Held; len(held) != 2 {
+	if held := state(t, snap, SettingsFile).Held; len(held) != 3 {
 		t.Fatalf("held %v", held)
 	}
 }

@@ -25,13 +25,14 @@ func ParseMode(text string) (rules.Mode, bool) {
 }
 
 // ModeLoosens reports whether a change of mode from old to next needs the
-// person: every change that is not a stricter mode, and block-all always,
-// because it cuts the network. A mode that stays is no change.
+// person: every change that is not a stricter mode, and a change into
+// silent-deny or block-all always, because it cuts the network for every
+// program, as a wide deny rule does. A mode that stays is no change.
 func ModeLoosens(old, next rules.Mode) bool {
 	if modeStrictness(old) == modeStrictness(next) {
 		return false
 	}
-	return next == rules.ModeBlockAll || modeStrictness(next) < modeStrictness(old)
+	return next == rules.ModeBlockAll || next == rules.ModeSilentDeny || modeStrictness(next) < modeStrictness(old)
 }
 
 // modeReleases are the releases that first carry the modes this release
