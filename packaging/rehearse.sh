@@ -474,17 +474,18 @@ for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain
 done
 
 say "Boot order: ready only once the fail state is in force (end-to-end check 9)"
-for check in "fail state: this release" "fail state: boot" "fail state: failed start" "fail state: crash" "fail state: hang" "fail state: containers"; do
+for gap in "this release" boot "failed start" crash hang containers; do
+	check="sensor: fail state: $gap"
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is named"; else fail "doctor: $check is missing"; fi
 done
 expect 0 journalctl -u "$unit" -b --no-pager -o cat
 lacks "did not hold the fail state"
-# The way back from every state: service stop ends the hold, and the
-# restart brings it back.
+# A restart arms again, inside the wait.
 expect 0 systemctl restart "$unit"
 until_ok 30 active
 expect 0 journalctl -u "$unit" -b --no-pager -o cat
 lacks "did not hold the fail state"
+pid=$(mainpid) # the steps below compare with the restarted zoyyad
 
 say "The first-time person, after the service is installed"
 expect 0 zoyya config get mode -o text
