@@ -918,13 +918,13 @@ type holdDecider struct {
 	once    sync.Once
 }
 
-func (h *holdDecider) Decide(sensor.Event) sensor.Verdict {
+func (h *holdDecider) Decide(sensor.Event) sensor.Decision {
 	first := false
 	h.once.Do(func() { first = true; close(h.asked) })
 	if first {
 		<-h.release
 	}
-	return sensor.Drop
+	return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
 }
 
 // A connect whose SYN the queue held when it ended does not get through
