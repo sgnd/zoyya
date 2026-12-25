@@ -1,0 +1,127 @@
+package linux
+
+import (
+	"sync"
+	"time"
+)
+
+// The queue's backlog is split into one lane per account (the uid of the
+// socket that sent the packet), and the workers take the lanes in turn.
+// One account then holds at most laneShare packets, and one account's
+// flood delays another account's packet by about one join per busy
+// account, not by the whole flood.
+const (
+	// laneShare is the most packets of one account that wait at once. A
+	// packet past it is dropped: only the account that floods pays.
+	laneShare = 64
+	// laneLate is how many packets of its own account a late packet had
+	// ahead of it for its lateness to count as its own account's flood:
+	// such a packet is dropped, any other late packet passes.
+	laneLate = 8
+	// queueBacklog bounds the packets taken and not yet joined, of every
+	// account together; one more passes at once.
+	queueBacklog = 1024
+	// noUID is the lane of a packet with no socket uid (a kernel socket).
+	noUID = uint64(1) << 32
+)
+
+// job is one packet taken from the queue.
+type job struct {
+	id      uint32
+	payload []byte
+	taken   uint64 // ns since boot
+	at      time.Time
+	acct    uint64 // the socket's uid, or noUID
+	ahead   int    // packets of the same account waiting when it came
+}
+
+// pushResult is what lanes.push did with a job.
+type pushResult uint8
+
+const (
+	pushed      pushResult = iota
+	overShare              // the account holds its share: drop the packet
+	fullLanes              // every lane together holds queueBacklog: pass the packet
+	closedLanes            // the queue stops: pass the packet
+)
+
+func (r pushResult) String() string {
+	return [...]string{"pushed", "over share", "full", "closed"}[r]
+}
+
+// lateDrops tells whether a packet past the deadline is dropped: when its
+// own account had laneLate or more packets ahead of it.
+func lateDrops(j job) bool { return j.ahead >= laneLate }
+
+// lanes holds the packets taken and not yet decided.
+type lanes struct {
+	mu     sync.Mutex
+	ready  *sync.Cond
+	q      map[uint64][]job
+	order  []uint64 // accounts with a waiting packet, in turn
+	total  int
+	closed bool
+}
+
+func newLanes() *lanes {
+	l := &lanes{q: map[uint64][]job{}}
+	l.ready = sync.NewCond(&l.mu)
+	return l
+}
+
+// push adds j to its account's lane. It never blocks.
+func (l *lanes) push(j job) pushResult {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lane := l.q[j.acct]
+	switch {
+	case l.closed:
+		return closedLanes
+	case len(lane) >= laneShare:
+		return overShare
+	case l.total >= queueBacklog:
+		return fullLanes
+	}
+	j.ahead = len(lane)
+	if len(lane) == 0 {
+		l.order = append(l.order, j.acct)
+	}
+	l.q[j.acct] = append(lane, j)
+	l.total++
+	l.ready.Signal()
+	return pushed
+}
+
+// pop waits for a packet and returns the first of the next account in
+// turn; false once the lanes are closed and empty.
+func (l *lanes) pop() (job, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for l.total == 0 {
+		if l.closed {
+			return job{}, false
+		}
+		l.ready.Wait()
+	}
+	acct := l.order[0]
+	l.order = l.order[1:]
+	lane := l.q[acct]
+	j := lane[0]
+	if len(lane) == 1 {
+		delete(l.q, acct)
+	} else {
+		l.q[acct] = lane[1:]
+		l.order = append(l.order, acct)
+	}
+	l.total--
+	return j, true
+}
+
+// close takes no more packets and wakes the workers; they hand out what
+// is held, then end. It may be called more than once.
+func (l *lanes) close() {
+	l.mu.Lock()
+	l.closed = true
+	l.mu.Unlock()
+	l.ready.Broadcast()
+}

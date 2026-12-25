@@ -70,10 +70,10 @@ type pendingRow struct {
 // beat comes at least this often while it runs.
 const IdleTick = 500 * time.Millisecond
 
-// The sensor of this step holds and denies nothing, so every connection it
-// sees went out as in silent-allow, whatever mode the settings name. A row
-// shows the verdict of the rule that would decide it, and the mode's
-// allow when no rule would.
+// The mode in force is silent-allow, whatever mode the settings name: the
+// modes that hold back are not built. A row shows the verdict of the rule
+// that decides it (the queue drops a flow a deny or an ask rule matches,
+// Decide), and the mode's allow when no rule does.
 const (
 	observedVerdict = "allow"
 	observedMode    = "silent-allow"

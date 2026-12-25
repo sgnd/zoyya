@@ -121,6 +121,8 @@ func helper(mode string) error {
 		return varlinkClient()
 	case "flood":
 		return flood()
+	case "udpflood":
+		return udpFlood()
 	case "thread":
 		return connectFromALaterThread()
 	case "locality":

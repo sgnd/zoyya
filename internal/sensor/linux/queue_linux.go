@@ -21,17 +21,14 @@ import (
 	"github.com/sgnd/zoyya/internal/service"
 )
 
-// The queue (design, step 7). This build sends accept for every packet: it
-// joins each to its socket and program, and counts how, so the join and its
-// time are known before any verdict depends on them.
+// The queue (design, step 7). Each packet is joined to its socket and
+// program, then decided by the rules (verdictOf): a flow a rule holds back
+// is dropped, every other one accepted.
 const (
 	queueNum     = 2817 // the nfqueue number of the table's queue rule
 	queueLen     = 4096 // packets the kernel holds for zoyyad; more pass (fail-open)
 	queueCopy    = 256  // bytes of each packet copied to zoyyad: the headers
 	queueWorkers = 4
-	// queueBacklog bounds the packets taken and not yet joined; one more
-	// passes at once.
-	queueBacklog = 1024
 	// diagTimeout bounds one sock_diag answer; a join past it is unknown.
 	diagTimeout = 100 * time.Millisecond
 	// verdictTimeout bounds one verdict's write.
@@ -55,14 +52,8 @@ type queueOptions struct {
 	num uint16
 	// joined, when set, gets each join and its time from queue to verdict.
 	joined func(flow, joinResult, time.Duration)
-}
-
-// job is one packet taken from the queue.
-type job struct {
-	id      uint32
-	payload []byte
-	taken   uint64 // ns since boot
-	at      time.Time
+	// decider decides each flow; nil: every flow passes.
+	decider sensor.Decider
 }
 
 type queue struct {
@@ -72,15 +63,13 @@ type queue struct {
 	stats *queueStats
 	snaps *snapshots
 
-	mu       sync.RWMutex // stopping and sends on jobs
-	stopping bool
-	jobs     chan job
+	jobs     *lanes
 	inflight atomic.Int64
 	lastPkt  atomic.Int64 // unix ns of the last packet taken
 }
 
-// runQueue listens on the queue, then adds the nft table, and sends accept
-// for every packet until ctx ends. Then it removes the table first, answers
+// runQueue listens on the queue, then adds the nft table, and sends the
+// verdict of each packet until ctx ends. Then it removes the table first, answers
 // what is still queued, and closes. Any error before the table is added
 // leaves no table; the stats say why the queue does not run.
 func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats) (err error) {
@@ -98,10 +87,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if err != nil {
 		return err
 	}
-	q := &queue{o: o, s: s, stats: stats, jobs: make(chan job, queueBacklog)}
+	q := &queue{o: o, s: s, stats: stats, jobs: newLanes()}
 	q.snaps = &snapshots{run: q.kernelRun}
 	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
-		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagFailOpen,
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagFailOpen | nfqueue.NfQaCfgFlagUIDGid,
 		WriteTimeout: verdictTimeout})
 	if err != nil {
 		return fmt.Errorf("opening the queue: %w", err)
@@ -126,14 +115,17 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	for _, c := range conns {
 		src := &liveSource{diag: c, s: s, q: q}
 		workers.Go(func() {
-			for j := range q.jobs {
+			for {
+				j, ok := q.jobs.pop()
+				if !ok {
+					return
+				}
 				q.decide(src, j)
 			}
 		})
 	}
 	defer func() {
-		q.stopTaking()
-		close(q.jobs)
+		q.jobs.close()
 		// Bounded as the drain is: a stuck worker does not hold the stop.
 		done := make(chan struct{})
 		go func() { workers.Wait(); close(done) }()
@@ -175,7 +167,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	// queue closes (which drops what the kernel still holds).
 	_, rmErr := service.RemoveQueueTable(o.netns)
 	q.drain()
-	q.stopTaking()
+	q.jobs.close()
 	// A worker that never finishes cannot hold the stop: after drainMax
 	// the queue closes, and the kernel drops what it still holds.
 	for end := time.Now().Add(drainMax); q.inflight.Load() > 0 && time.Now().Before(end); {
@@ -223,39 +215,37 @@ func ownCgroup(own string) (uint32, uint64, error) {
 	return level, st.Ino, nil
 }
 
-// take is the queue's callback: it hands the packet to a worker, or, with
-// every worker busy and the backlog full, or while stopping, passes it at
-// once. It never blocks the reader.
+// take is the queue's callback: it hands the packet to its account's lane.
+// A packet of an account that holds its share is dropped; with the whole
+// backlog full, or while stopping, the packet passes at once. It never
+// blocks the reader.
 func (q *queue) take(a nfqueue.Attribute) int {
 	if a.PacketID == nil {
 		return 0
 	}
-	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now()}
+	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now(), acct: noUID}
+	if a.UID != nil {
+		j.acct = uint64(*a.UID)
+	}
 	if a.Payload != nil {
 		j.payload = slices.Clone(*a.Payload)
 	}
 	q.lastPkt.Store(j.at.UnixNano())
 	q.inflight.Add(1)
-	q.mu.RLock()
-	if !q.stopping {
-		select {
-		case q.jobs <- j:
-			q.mu.RUnlock()
-			return 0
-		default:
-			q.stats.count(&q.stats.busy)
-		}
+	switch q.jobs.push(j) {
+	case pushed:
+		return 0
+	case overShare:
+		q.stats.count(&q.stats.overShare)
+		q.verdict(j.id, sensor.Drop)
+	case fullLanes:
+		q.stats.count(&q.stats.busy)
+		q.accept(j.id)
+	default:
+		q.accept(j.id)
 	}
-	q.mu.RUnlock()
-	q.accept(j.id)
 	q.inflight.Add(-1)
 	return 0
-}
-
-func (q *queue) stopTaking() {
-	q.mu.Lock()
-	q.stopping = true
-	q.mu.Unlock()
 }
 
 // drain waits until no packet came for drainIdle, or drainMax passed.
@@ -269,19 +259,21 @@ func (q *queue) drain() {
 	}
 }
 
-// decide joins one packet and sends its verdict, accept. The verdict is
-// sent in a defer, so a join that fails, or panics, still answers.
+// decide joins one packet, decides it, and sends its verdict. The verdict
+// is sent in a defer, so a join or a decision that fails, or panics, still
+// answers: accept, as the mode in force does for an undecided flow.
 func (q *queue) decide(src joinSource, j job) {
 	res := joinResult{Why: joinNoPacket}
 	var f flow
+	v, late := sensor.Accept, false
 	defer func() {
 		if recover() != nil {
-			res = joinResult{Why: joinFailed}
+			res, v = joinResult{Why: joinFailed}, sensor.Accept
 		}
-		q.accept(j.id)
+		q.verdict(j.id, v)
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
-		q.stats.joined(res.Why, took)
+		q.stats.decided(res, v, took, late)
 		if q.o.joined != nil {
 			q.o.joined(f, res, took)
 		}
@@ -289,17 +281,32 @@ func (q *queue) decide(src joinSource, j job) {
 	var err error
 	if f, err = parseFlow(j.payload); err == nil {
 		res = joinFlow(src, f, j.taken)
+		joined := time.Since(j.at)
+		late = joined > decisionDeadline
+		if late && lateDrops(j) { // late because its own account floods
+			v = sensor.Drop
+		} else {
+			v = verdictOf(q.o.decider, f, res, joined)
+		}
 	}
 }
 
-// accept sends the verdict accept for id, and once more if the first write
-// fails.
-func (q *queue) accept(id uint32) {
+// accept sends the verdict accept for id.
+func (q *queue) accept(id uint32) { q.verdict(id, sensor.Accept) }
+
+// verdict sends v for id, and once more if the first write fails. A drop
+// that the kernel never takes leaves the packet held until the queue
+// closes or the kernel's queue is full, which then passes it (fail-open).
+func (q *queue) verdict(id uint32, v sensor.Verdict) {
+	nv := nfqueue.NfAccept
+	if v == sensor.Drop {
+		nv = nfqueue.NfDrop
+	}
 	q.stats.count(&q.stats.verdicts)
-	if q.nf.SetVerdict(id, nfqueue.NfAccept) == nil {
+	if q.nf.SetVerdict(id, nv) == nil {
 		return
 	}
-	if q.nf.SetVerdict(id, nfqueue.NfAccept) != nil {
+	if q.nf.SetVerdict(id, nv) != nil {
 		q.stats.count(&q.stats.refused)
 	}
 }
@@ -438,3 +445,7 @@ func (l *liveSource) sentSince(cookie uint64, dst netip.AddrPort, proto uint8, t
 }
 
 func (l *liveSource) kernelAfter(t uint64) snapshot { return l.q.snaps.after(t, bootNS) }
+
+func (l *liveSource) connectSince(cookie uint64, dst netip.AddrPort, proto uint8, proc sensor.ProcessKey, t uint64, wait time.Duration) (sensor.Event, bool) {
+	return l.s.sends.connectSince(cookie, dst, proto, proc, t, wait)
+}

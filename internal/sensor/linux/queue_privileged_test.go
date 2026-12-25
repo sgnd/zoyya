@@ -143,6 +143,27 @@ func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 		echo := []byte{8, 0, 0, 0, 0, 1, 0, 1}
 		err = unix.Sendto(fd, echo, 0, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		return flowReply{Src: "127.0.0.1:0", Dst: "127.0.0.1:0"}, []io.Closer{f}, err
+	case "flood": // n UDP sends to n ports, as fast as they go; Took[0] counts the refused
+		n, err := strconv.Atoi(arg)
+		if err != nil {
+			return flowReply{}, nil, err
+		}
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return flowReply{}, nil, err
+		}
+		defer unix.Close(fd)
+		var refused int64
+		for i := range n {
+			err := unix.Sendto(fd, []byte("x"), 0, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 20000 + i})
+			if errors.Is(err, unix.EPERM) {
+				refused++
+			}
+		}
+		return flowReply{Dst: "127.0.0.1:20000", Took: []int64{refused}}, nil, nil
+	case "floodas": // "UID MS": a process of that uid sends UDP to new ports for MS ms
+		uid, ms, _ := strings.Cut(arg, " ")
+		return floodAs(uid, ms)
 	case "many": // n TCP connects at 1,000 a second
 		n, err := strconv.Atoi(arg)
 		if err != nil {
@@ -315,6 +336,15 @@ func (c *flowsClient) read() flowReply {
 	return r
 }
 
+// try runs one command and returns its reply, failed or not.
+func (c *flowsClient) try(cmd string) flowReply {
+	c.t.Helper()
+	if _, err := io.WriteString(c.in, cmd+"\n"); err != nil {
+		c.t.Fatal(err)
+	}
+	return c.read()
+}
+
 // do runs one command, and fails the test when it failed.
 func (c *flowsClient) do(cmd string) flowReply {
 	c.t.Helper()
@@ -384,9 +414,15 @@ func (j *joins) seen(dst string) bool {
 // cgroup own skips the queue. stop ends it and returns Run's error.
 func queueSensor(t *testing.T, path string, c *flowsClient, own string) (*Sensor, *joins, func() error) {
 	t.Helper()
+	return deciderSensor(t, path, c, own, nil)
+}
+
+// deciderSensor is queueSensor with d deciding each flow.
+func deciderSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider) (*Sensor, *joins, func() error) {
+	t.Helper()
 	j := &joins{got: map[netip.AddrPort][]joinResult{}}
 	rel := strings.TrimPrefix(own, rootCgroup)
-	s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add}})
+	s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add, decider: d}})
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, discard{}) }()
@@ -532,15 +568,17 @@ func TestTheOwnCgroupSkipsTheQueue(t *testing.T) {
 }
 
 // At 1,000 new connections a second, the time from taking a packet to its
-// verdict stays within the budget at the 99th percentile.
+// verdict stays within the budget at the 99th percentile. 1,500 connects
+// stay within one account's limit of new flows (a burst of 1,000, then 500
+// a second), so none is dropped before the queue.
 func TestTheQueueKeepsItsLatencyBudget(t *testing.T) {
 	path, cg := testCgroup(t)
 	c := startFlows(t, cg)
 	_, j, _ := queueSensor(t, path, c, otherCgroup(t))
-	r := c.do("many 2000")
+	r := c.do("many 1500")
 	// The callback runs right after each verdict: give the last a moment.
 	var took []time.Duration
-	for end := time.Now().Add(2 * time.Second); len(took) < 2000 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(2 * time.Second); len(took) < 1500 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		j.mu.Lock()
 		took = append([]time.Duration(nil), j.took...)
 		j.mu.Unlock()
@@ -551,8 +589,8 @@ func TestTheQueueKeepsItsLatencyBudget(t *testing.T) {
 	}
 	p99 := percentile(took, 99)
 	t.Logf("%d verdicts: p50 %s, p99 %s; connect p99 %s (budget %s)", len(took), percentile(took, 50), p99, percentile(conn, 99), p99Budget)
-	if len(took) < 2000 {
-		t.Fatalf("%d verdicts, want at least 2000", len(took))
+	if len(took) < 1500 {
+		t.Fatalf("%d verdicts, want at least 1500", len(took))
 	}
 	if p99 > p99Budget {
 		t.Fatalf("p99 %s from queue to verdict, budget %s", p99, p99Budget)
@@ -630,5 +668,161 @@ func TestAFullQueuePasses(t *testing.T) {
 	c.do("tcp4")  // the queue is full: passes
 	if _, err := service.RemoveQueueTable(int(c.netns.Fd())); err != nil && !errors.Is(err, unix.ENOENT) {
 		t.Fatal(err)
+	}
+}
+
+// dropProgram drops the flows of one program and lets every other pass.
+type dropProgram struct {
+	path  string
+	mu    sync.Mutex
+	asked int
+}
+
+func (d *dropProgram) Decide(ev sensor.Event) sensor.Verdict {
+	d.mu.Lock()
+	d.asked++
+	path := d.path
+	d.mu.Unlock()
+	if ev.Program.Path == path {
+		return sensor.Drop
+	}
+	return sensor.Accept
+}
+
+// A flow the decider drops does not go out: the helper's TCP connect
+// never completes, and its UDP send never reaches the listener. A flow of
+// another program passes.
+func TestADroppedVerdictHoldsTheFlowBack(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dropProgram{path: self}
+	s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+	if r := c.try("tcp4"); r.Err == "" {
+		t.Fatalf("the connect to %s went through a drop", r.Dst)
+	}
+	d.mu.Lock()
+	d.path = "/nowhere"
+	d.mu.Unlock()
+	if r := c.try("tcp4"); r.Err != "" {
+		t.Fatalf("a flow the decider lets pass: %s", r.Err)
+	}
+	if msg := checkOf(s, queueCheckName).Message; !strings.Contains(msg, "dropped") || strings.Contains(msg, " 0 dropped") {
+		t.Errorf("doctor: %q", msg)
+	}
+}
+
+// One account's flood of new flows is dropped before the queue, past its
+// burst: the sends past it are refused (EPERM) and never queued.
+func TestAFloodFromOneAccountIsDroppedBeforeTheQueue(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	_, j, _ := queueSensor(t, path, c, otherCgroup(t))
+	const n = 4000
+	r := c.do("flood " + strconv.Itoa(n))
+	time.Sleep(500 * time.Millisecond)
+	j.mu.Lock()
+	queued := len(j.took)
+	j.mu.Unlock()
+	refused := r.Took[0]
+	t.Logf("%d sends: %d refused, %d queued", n, refused, queued)
+	if refused == 0 || queued >= n || int64(queued)+refused > n {
+		t.Fatalf("%d sends: %d refused, %d queued; want the flood held back before the queue", n, refused, queued)
+	}
+}
+
+// floodAs starts a copy of the test binary as uid, in the helper's
+// network namespace and cgroup, that floods UDP sends for ms
+// milliseconds. The copy lies in a folder any account can read, since the
+// test binary's own folder may not be. Closing the closer waits for it.
+func floodAs(uid, ms string) (flowReply, []io.Closer, error) {
+	id, err := strconv.ParseUint(uid, 10, 32)
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	dir, err := os.MkdirTemp("", "zoyya-floodas-")
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	bin := filepath.Join(dir, "flood")
+	b, err := os.ReadFile(self)
+	if err == nil {
+		err = os.WriteFile(bin, b, 0o755)
+	}
+	if err == nil {
+		err = os.Chmod(dir, 0o755)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return flowReply{}, nil, err
+	}
+	cmd := exec.Command(bin, "-test.run=^$")
+	cmd.Env = append(withMode("udpflood"), "ZOYYA_FLOOD_MS="+ms)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(id), Gid: uint32(id)}}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(dir)
+		return flowReply{}, nil, err
+	}
+	return flowReply{PID: cmd.Process.Pid}, []io.Closer{closerFunc(func() error {
+		err := cmd.Wait()
+		return errors.Join(err, os.RemoveAll(dir))
+	})}, nil
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// udpFlood sends UDP to a new loopback port each time, as fast as it
+// goes, for ZOYYA_FLOOD_MS milliseconds.
+func udpFlood() error {
+	ms, err := strconv.Atoi(os.Getenv("ZOYYA_FLOOD_MS"))
+	if err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+	for i := 0; time.Now().Before(end); i++ {
+		_ = unix.Sendto(fd, []byte("x"), 0, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 10000 + i%50000})
+	}
+	return nil
+}
+
+// While one account floods the queue past its share, another account's
+// flows are still decided by the rules: a connect the decider drops does
+// not get through as an undecided flow. Only the flooding account's
+// packets past its share are dropped unasked.
+func TestAFloodOfOneAccountLeavesOthersDecided(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dropProgram{path: self}
+	s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+	c.do("floodas 65534 20000")
+	time.Sleep(3 * time.Second) // the flood fills its lane
+	for i := range 3 {
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("connect %d of root went through undecided during the flood", i)
+		}
+	}
+	msg := checkOf(s, queueCheckName).Message
+	t.Logf("doctor: %s", msg)
+	if !strings.Contains(msg, "held its share of the queue") {
+		t.Fatalf("the flood never passed its share: %q", msg)
 	}
 }

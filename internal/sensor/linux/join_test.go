@@ -19,6 +19,8 @@ type fakeSource struct {
 	sent    map[uint64]sentEvent // by cookie; the destination is checked
 	snap    snapshot
 	err     error
+	// conns are the connect records with names, by cookie.
+	conns map[uint64]sentEvent
 }
 
 func (f *fakeSource) lookupTCP(fl flow) (diagSock, bool, error) {
@@ -38,6 +40,13 @@ func (f *fakeSource) sentSince(c uint64, dst netip.AddrPort, proto uint8, t uint
 	return e.ev, true
 }
 func (f *fakeSource) kernelAfter(uint64) snapshot { return f.snap }
+func (f *fakeSource) connectSince(c uint64, dst netip.AddrPort, proto uint8, proc sensor.ProcessKey, t uint64, _ time.Duration) (sensor.Event, bool) {
+	e, ok := f.conns[c]
+	if !ok || e.time < t || e.ev.Process != proc || !sameAddr(e.ev.IP, dst.Addr()) || e.ev.Port != dst.Port() || e.ev.Protocol != proto {
+		return sensor.Event{}, false
+	}
+	return e.ev, true
+}
 
 var (
 	local4 = netip.MustParseAddrPort("10.0.0.2:40000")
@@ -131,6 +140,46 @@ func TestJoinMPTCPSubflow(t *testing.T) {
 			}
 			if tt.want == joinProven && (got.Event.Process.PID != 7 || got.Event.Cookie != 2 || !got.Event.MPTCP) {
 				t.Fatalf("event %+v, want the MPTCP socket's owner on the subflow", got.Event)
+			}
+		})
+	}
+}
+
+// A proven connected flow takes the names of its connect's record: the
+// same process, the same destination, and the socket's last connect,
+// within the deadline. Without that record its names are not known
+// (NamesWhole false), never "no name".
+func TestJoinTakesTheNamesOfTheConnect(t *testing.T) {
+	f := flow{Src: local4, Dst: dest4, Proto: protoTCP}
+	at := now - uint64(10*time.Millisecond)
+	rec := connect(2, dest4, protoTCP)
+	rec.Names, rec.NamesWhole = []sensor.Name{{Host: "a.example", Own: true}}, true
+	other := rec
+	other.Process.PID = 8
+	for _, tt := range []struct {
+		name     string
+		lastTime uint64
+		conns    map[uint64]sentEvent
+		names    int
+		whole    bool
+	}{
+		{"its record", at, map[uint64]sentEvent{2: {ev: rec, time: at}}, 1, true},
+		{"no record", at, nil, 0, false},
+		{"another process's record", at, map[uint64]sentEvent{2: {ev: other, time: at}}, 0, false},
+		{"an older connect's record", at, map[uint64]sentEvent{2: {ev: rec, time: at - 1}}, 0, false},
+		{"a connect past the deadline", now - uint64(2*decisionDeadline), map[uint64]sentEvent{2: {ev: rec, time: now - uint64(2*decisionDeadline)}}, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			last := connect(2, dest4, protoTCP)
+			last.NamesWhole = true // the kernel's record carries no names: must not count
+			src := &fakeSource{tcp: map[flow]diagSock{f: {Cookie: 2}}, conns: tt.conns,
+				sockets: map[uint64]sensor.Socket{2: {Created: true, Connected: true, Last: last, LastTime: tt.lastTime}}}
+			got := joinFlow(src, f, now)
+			if got.Why != joinProven {
+				t.Fatalf("join %v", got.Why)
+			}
+			if len(got.Event.Names) != tt.names || got.Event.NamesWhole != tt.whole {
+				t.Fatalf("names %+v whole %v, want %d names, whole %v", got.Event.Names, got.Event.NamesWhole, tt.names, tt.whole)
 			}
 		})
 	}
@@ -369,6 +418,7 @@ func TestPortFilter(t *testing.T) {
 func TestSendsSince(t *testing.T) {
 	s := newSends(decisionDeadline)
 	ev := connect(4, dest4, protoUDP)
+	ev.Send = true
 	s.add(ev, now)
 	if _, ok := s.since(4, dest4, protoUDP, now, 0); !ok {
 		t.Fatal("the send is not found")
@@ -386,6 +436,64 @@ func TestSendsSince(t *testing.T) {
 	}()
 	if _, ok := s.since(4, dest4, protoUDP, now+5, time.Second); !ok {
 		t.Fatal("the waiting join missed the send")
+	}
+}
+
+// A connect is kept apart from a send: a connect record never proves a
+// send, and a send never stands for a connect.
+func TestConnectsAreKeptApartFromSends(t *testing.T) {
+	s := newSends(decisionDeadline)
+	c := connect(4, dest4, protoTCP)
+	c.Names = []sensor.Name{{Host: "a.example"}}
+	s.add(c, now)
+	if _, ok := s.since(4, dest4, protoTCP, 0, 0); ok {
+		t.Fatal("a connect counted as a send")
+	}
+	got, ok := s.connectSince(4, dest4, protoTCP, c.Process, now, 0)
+	if !ok || len(got.Names) != 1 {
+		t.Fatalf("the connect is not found: %+v %v", got, ok)
+	}
+	if _, ok := s.connectSince(4, dest4, protoTCP, sensor.ProcessKey{PID: 8}, now, 0); ok {
+		t.Fatal("another process's connect counted")
+	}
+	if _, ok := s.connectSince(4, dest4, protoTCP, c.Process, now+1, 0); ok {
+		t.Fatal("an older connect counted")
+	}
+	snd := connect(5, dest4, protoUDP)
+	snd.Send = true
+	s.add(snd, now)
+	if _, ok := s.connectSince(5, dest4, protoUDP, snd.Process, 0, 0); ok {
+		t.Fatal("a send counted as a connect")
+	}
+}
+
+// One account fills at most its share of the table: past it its own new
+// records are not kept, and another account's still are.
+func TestOneAccountCannotFillTheTable(t *testing.T) {
+	s := newSends(decisionDeadline)
+	for i := range sendsPerAccount {
+		ev := connect(uint64(i+1), dest4, protoTCP)
+		ev.UID = 1000
+		s.add(ev, now)
+	}
+	over := connect(uint64(sendsPerAccount+1), dest4, protoTCP)
+	over.UID = 1000
+	s.add(over, now)
+	if _, ok := s.connectSince(over.Cookie, dest4, protoTCP, over.Process, 0, 0); ok {
+		t.Fatal("the account kept more than its share")
+	}
+	other := connect(uint64(sendsPerAccount+2), dest4, protoTCP)
+	other.UID = 1001
+	s.add(other, now)
+	if _, ok := s.connectSince(other.Cookie, dest4, protoTCP, other.Process, 0, 0); !ok {
+		t.Fatal("another account's record was not kept")
+	}
+	// Once the old records end, the account has room again.
+	later := connect(uint64(sendsPerAccount+3), dest4, protoTCP)
+	later.UID = 1000
+	s.add(later, now+uint64(decisionDeadline)+1)
+	if _, ok := s.connectSince(later.Cookie, dest4, protoTCP, later.Process, 0, 0); !ok {
+		t.Fatal("the account has no room after its records ended")
 	}
 }
 
@@ -493,8 +601,8 @@ func TestQueueCheck(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	s.off = nil
-	s.joined(joinProven, time.Millisecond)
-	s.joined(joinMany, time.Millisecond)
+	s.decided(joinResult{Why: joinProven}, sensor.Accept, time.Millisecond, false)
+	s.decided(joinResult{Why: joinMany}, sensor.Accept, time.Millisecond, false)
 	if c := s.check(); c.Status != sensor.OK || c.Name != queueCheckName {
 		t.Fatalf("%+v", c)
 	}

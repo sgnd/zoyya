@@ -58,7 +58,8 @@ type Options struct {
 	Accounts *account.Table
 	// Queue runs the queue: the nft table inet zoyya sends each new
 	// outgoing flow of the host's network namespace to zoyyad, which joins
-	// it to its socket and program and accepts it. Its sockets and those of
+	// it to its socket and program and sends the verdict of the sink when it
+	// is a sensor.Decider, else accept. Its sockets and those of
 	// zoyyad's own cgroup skip it.
 	Queue bool
 	// queue sets up the queue of a test: its namespace, the cgroup that
@@ -493,7 +494,11 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// sensor running; its doctor line says why.
 	qctx, stopQueue := context.WithCancel(ctx)
 	var qwg sync.WaitGroup
-	qwg.Go(func() { _ = runQueue(qctx, s, *s.queue, &s.queueStats) })
+	qo := *s.queue
+	if d, ok := sink.(sensor.Decider); ok && qo.decider == nil {
+		qo.decider = d
+	}
+	qwg.Go(func() { _ = runQueue(qctx, s, qo, &s.queueStats) })
 	defer qwg.Wait()
 	defer stopQueue()
 	return s.read(rd, recs)

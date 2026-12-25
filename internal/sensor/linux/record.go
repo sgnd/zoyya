@@ -179,7 +179,8 @@ type records struct {
 	lost     uint64 // that count when the lineage last forgot
 	// dns reads the DNS ring into the names; nil: no names.
 	dns *dnsReader
-	// sends keeps each send with an address for the queue's join; nil: none.
+	// sends keeps each send with an address and each connect for the
+	// queue: the join and the names of a flow; nil: none.
 	sends *sends
 }
 
@@ -236,7 +237,7 @@ func (r *records) handle(raw []byte, now time.Time) error {
 		ev.Names = r.dns.tracker.Names(ev.Process, ev.IP, now)
 		ev.NamesWhole = r.dns.Whole(ev.UID, now)
 	}
-	if ev.Send && r.sends != nil {
+	if r.sends != nil { // sends prove an unconnected flow; connects give a flow its names
 		r.sends.add(ev, c.time)
 	}
 	r.sink.Observe(ev)
