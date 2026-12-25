@@ -92,6 +92,9 @@ type Sensor struct {
 	// a name; both are set once the programs run.
 	names    *names.Tracker
 	namesOff error
+	// resolverOff is why the resolver program does not run while a local
+	// resolver's account exists (dnsReader.resolverOff).
+	resolverOff error
 
 	queue      *queueOptions // nil: no queue
 	queueStats queueStats
@@ -173,7 +176,8 @@ func (s *Sensor) Checks() []sensor.Check {
 		}
 		checks = append(checks, namesCheck(s.namesOff, s.names.Resolvers(), gave, ign, dropped))
 		if s.namesOff == nil {
-			checks = append(checks, completeCheck(s.names.Losses().Counts()))
+			byWhy, others := s.names.Losses().Counts()
+			checks = append(checks, completeCheck(byWhy, others, s.resolverOff))
 		}
 	}
 	if s.queue != nil {
@@ -414,6 +418,13 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		}
 	}
 	s.addChecks(resolverCheck(resolverErr))
+	// Without it, while a local resolver's account exists, names it gave
+	// may be missing for any account: every connect reads "name unknown".
+	if namesErr == nil && resolverErr != nil && len(resolverUIDs()) > 0 {
+		s.mu.Lock()
+		s.resolverOff = resolverErr
+		s.mu.Unlock()
+	}
 	if s.pins != nil {
 		// Every link of this start is attached and pinned: from here a
 		// crash leaves it attached, and the older links go.
@@ -433,6 +444,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}
 	dns := s.openNames(dnsRd, namesErr)
 	if dns != nil {
+		s.mu.Lock()
+		dns.resolverOff = s.resolverOff
+		s.mu.Unlock()
 		dns.lost = func() (uint64, error) { return perCPUSum(m.dnsLost, 0) }
 		dns.over = func() (uint64, error) { return perCPUSum(m.dnsDropped, dnsDropOver) }
 		dns.accounts = func() (map[uint32]dnsAccount, dnsAccount, error) { return readDNSAccounts(m.dnsAccounts, m.dnsOther) }

@@ -107,3 +107,38 @@ func TestResolverCheck(t *testing.T) {
 		}
 	}
 }
+
+// A request whose reply never reaches the ring marks the asking account
+// once it expires, at the next read of the ring.
+func TestDNSReaderMarksAnUnansweredResolverRequest(t *testing.T) {
+	ring := &fakeRing{recs: [][]byte{rawResolver(resolverRequest, 7, 1000, len(varlinkRequest), varlinkRequest)}}
+	d := &dnsReader{rd: ring, tracker: names.NewTracker(hostNS)}
+	now := time.Unix(1, 0)
+	if err := d.drain(now); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Whole(1000, now) {
+		t.Fatal("a waiting request marked its account")
+	}
+	later := now.Add(10 * time.Second)
+	if err := d.drain(later); err != nil {
+		t.Fatal(err)
+	}
+	if d.Whole(1000, later) || !d.Whole(1001, later) {
+		t.Fatalf("whole after expiry: 1000 %v, 1001 %v", d.Whole(1000, later), d.Whole(1001, later))
+	}
+}
+
+// Without the resolver program, a name a local resolver gave any program
+// may be missing: every account reads "unknown", and the doctor line of
+// complete names says why.
+func TestDNSReaderWithoutTheResolverProgramNamesUnknown(t *testing.T) {
+	d := &dnsReader{rd: &fakeRing{}, tracker: names.NewTracker(hostNS), resolverOff: errors.New("no BTF")}
+	if d.Whole(1000, time.Unix(1, 0)) {
+		t.Fatal("names read whole without the resolver program")
+	}
+	c := completeCheck([names.NumWhy]int{}, false, d.resolverOff)
+	if c.Status == sensor.OK || !strings.Contains(c.Message, "no BTF") {
+		t.Fatalf("%+v", c)
+	}
+}

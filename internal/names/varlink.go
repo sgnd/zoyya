@@ -57,8 +57,9 @@ func (t *Tracker) Varlink(v Varlink, now time.Time) {
 		t.resolveRequest(v, now)
 		return
 	}
+	t.Expire(now)
 	w, ok := t.resolving[v.Stream]
-	if !ok || !w.until.After(now) {
+	if !ok {
 		// Not a reply to a request: the resolver's other streams.
 		t.noQuery.Add(1)
 		return
@@ -87,6 +88,18 @@ func (t *Tracker) Varlink(v Varlink, now time.Time) {
 	}
 }
 
+// Expire drops each request to the local resolver that waited past its
+// life, and marks its account (WhyReply): its reply never came, or the
+// kernel could not keep it, so its names may be missing.
+func (t *Tracker) Expire(now time.Time) {
+	for k, w := range t.resolving {
+		if !w.until.After(now) {
+			t.dropResolving(k, w)
+			t.losses.Lose(w.uid, WhyReply, now)
+		}
+	}
+}
+
 func (t *Tracker) resolveRequest(v Varlink, now time.Time) {
 	frames, _ := splitFrames(v.Data)
 	for _, f := range frames {
@@ -95,11 +108,7 @@ func (t *Tracker) resolveRequest(v Varlink, now time.Time) {
 			continue
 		}
 		if len(t.resolving) >= MaxQueries || t.held[v.UID] >= QueriesPerAccount {
-			for k, w := range t.resolving {
-				if !w.until.After(now) {
-					t.dropResolving(k, w)
-				}
-			}
+			t.Expire(now)
 			if len(t.resolving) >= MaxQueries || t.held[v.UID] >= QueriesPerAccount {
 				t.tooMany.Add(1)
 				t.losses.Lose(v.UID, WhyQueries, now)

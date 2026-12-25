@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 )
 
 // The frames below are the messages nss-resolve and systemd-resolved pass
@@ -162,4 +163,31 @@ func FuzzTrackerVarlink(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A request the resolver never answers, or whose reply the kernel could
+// not keep, marks the asking account once it expires: its names may be
+// missing, so it reads "unknown", never "no name". An answered request
+// marks nothing.
+func TestTrackerMarksAnUnansweredResolverRequest(t *testing.T) {
+	tr := newTracker()
+	tr.Varlink(request(9, resolveRequest), t0)
+	b := request(10, resolveRequest)
+	b.UID = appUID + 1
+	tr.Varlink(b, t0)
+	tr.Varlink(Varlink{Stream: 10, UID: appUID + 1, Data: []byte(resolveReply)}, t0)
+	tr.Expire(t0.Add(queryLife - time.Nanosecond))
+	if tr.Losses().Lost(appUID, t0) {
+		t.Fatal("a request still waiting marked its account")
+	}
+	tr.Expire(t0.Add(queryLife))
+	if !tr.Losses().Lost(appUID, t0.Add(queryLife)) {
+		t.Fatal("an unanswered request did not mark its account")
+	}
+	if tr.Losses().Lost(appUID+1, t0.Add(queryLife)) {
+		t.Fatal("an answered request marked its account")
+	}
+	if byWhy, _ := tr.Losses().Counts(); byWhy[WhyReply] != 1 {
+		t.Fatalf("marks by why %v", byWhy)
+	}
 }

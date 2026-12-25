@@ -1901,8 +1901,8 @@ static __always_inline void resolver_send(__u64 *ctx)
 {
 	struct socket *sock = (struct socket *)ctx[0];
 	struct msghdr *msg = (struct msghdr *)ctx[1];
-	struct sock *sk = 0, *client = 0;
-	const struct cred *cred = 0;
+	struct sock *sk = 0, *client = 0, *server = 0;
+	const struct cred *cred = 0, *ccred = 0;
 	struct resolver_event *e;
 	struct dns_account *a = 0;
 	struct task_struct *task;
@@ -1910,7 +1910,7 @@ static __always_inline void resolver_send(__u64 *ctx)
 	__u8 one = 1;
 	__u32 me = (__u32)bpf_get_current_uid_gid(), peer = 0xFFFFFFFF, uid = 0, len;
 	__u64 n = 0, wire = (__u64)ctx[2];
-	__u8 dir = 0;
+	__u8 dir = 0, cut = 0;
 	void *buf = 0;
 
 	read(sk, sock->sk);
@@ -1925,24 +1925,43 @@ static __always_inline void resolver_send(__u64 *ctx)
 		if (!bpf_map_lookup_elem(&resolver_streams, &stream))
 			client = 0;
 	} else if (peer != 0xFFFFFFFF && !is_resolver(me) && is_resolver(peer)) {
+		// The request counts as the account the resolver's end holds
+		// for the program (sk_peer_cred at connect), as the reply does,
+		// not as the sender's uid now: both go to one account.
 		dir = RESOLVER_REQUEST;
-		uid = me;
 		client = sk;
 		stream = (__u64)client;
-		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
+		read(server, ((struct unix_sock *)sk)->peer);
+		read(ccred, server->sk_peer_cred);
+		if (ccred)
+			read(uid, ccred->uid.val);
+		else
+			client = 0;
 	}
-	if (likely(dir && client && wire > 0))
+	if (likely(dir && client && wire > 0)) {
 		buf = send_buffer(msg, &n);
-	if (likely(buf != 0)) {
+		// A reply it cannot find the bytes of goes as a cut record, so the
+		// daemon charges it to the program, as it does an unreadable copy.
+		if (!buf && dir == RESOLVER_REPLY)
+			cut = 1;
+	}
+	if (likely(buf != 0 || cut)) {
 		uid = owner_of(uid);
 		a = account_of(uid);
 		// even: clang lays a block it takes for cold after the exit.
 		if (even(!within_budget(a, uid))) {
 			count(&dns_dropped, DNS_DROP_OVER);
 			buf = 0;
+			cut = 0;
 		}
 	}
-	if (likely(buf != 0)) {
+	// The stream map is written only for a request within its account's
+	// budget, so an account past it cannot push others' streams out
+	// unrecorded; one that pushes them out within it leaves their requests
+	// unanswered, which the daemon marks when they expire.
+	if (dir == RESOLVER_REQUEST && buf)
+		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
+	if (likely(buf != 0 || cut)) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (even(e != 0)) {
 			e->stream = stream;
@@ -1968,7 +1987,7 @@ static __always_inline void resolver_send(__u64 *ctx)
 			e->len = len;
 			// A send that cannot be read goes as one zero byte of more:
 			// a cut reply, which the daemon charges to the program.
-			if (bpf_probe_read_user(e->data, len, buf) != 0) {
+			if (cut || bpf_probe_read_user(e->data, len, buf) != 0) {
 				e->len = 1;
 				e->data[0] = 0;
 				if (e->wire_len < 2)
