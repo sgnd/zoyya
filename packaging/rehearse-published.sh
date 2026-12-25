@@ -81,6 +81,11 @@ case $kind in
 deb) has "$(basename "$(deb_of "$pub")"): OK" ;;
 rpm) has "$(basename "$(rpm_of "$pub")"): OK" ;;
 esac
+# Nothing is installed from a file that was not proven.
+if [ "$failures" != 0 ]; then
+	echo "STOP: the published package does not match SHA256SUMS; nothing was installed"
+	exit 1
+fi
 
 say "Install the published release ($pub) and give it a setting"
 case $kind in

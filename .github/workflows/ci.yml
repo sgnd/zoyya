@@ -260,6 +260,31 @@ jobs:
           name: walk-${{ matrix.kind }}
           path: walk-${{ matrix.kind }}.log
 
+  # Gate kind 8: code size and start time of this commit against the
+  # published v0.2.0 (packaging/budgets.sh), on a fresh runner.
+  budgets:
+    name: budgets
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Fetch the published v0.2.0 archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya_0.2.0_linux_*.tar.gz'
+          (cd published && sha256sum --check --ignore-missing SHA256SUMS)
+          cp dist/zoyya_0.3.0~ci1_linux_*.tar.gz published/
+      - name: Code size and start time
+        run: packaging/budgets.sh published 0.2.0 0.3.0~ci1
+
   # The upgrade from the published release and the rollback to it
   # (packaging/rehearse-published.sh), on a fresh runner: the v0.2.0 deb from
   # the GitHub release, checked against its SHA256SUMS, then this commit,
@@ -283,6 +308,20 @@ jobs:
         run: |
           gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya_0.2.0_amd64.deb'
           cp dist/zoyya_0.3.0~ci1_amd64.deb published/
+      - name: A wrong checksum stops before any install
+        shell: bash
+        run: |
+          mkdir bad
+          cp published/zoyya_0.2.0_amd64.deb published/zoyya_0.3.0~ci1_amd64.deb bad/
+          sed 's/^[0-9a-f]\{8\}/00000000/' published/SHA256SUMS >bad/SHA256SUMS
+          set +e
+          sudo packaging/rehearse-published.sh deb bad 0.2.0 0.3.0~ci1 2>&1 | tee bad.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" = 0 ]; then echo "the rehearsal went on past a wrong checksum"; exit 1; fi
+          grep -q '^STOP: the published package does not match SHA256SUMS' bad.log
+          if dpkg -s zoyya >/dev/null 2>&1; then echo "a package was installed after a wrong checksum"; exit 1; fi
+          ! grep -q 'apt-get install' bad.log
       - name: Rehearse
         shell: bash
         run: sudo packaging/rehearse-published.sh deb published 0.2.0 0.3.0~ci1 2>&1 | tee walk-published-deb.log
