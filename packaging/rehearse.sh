@@ -1049,13 +1049,16 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 		journalctl -u "$unit" -b --no-pager -o cat 2>&1 | grep -F 'zoyyad: queue:' | tail -20 || true
 		fail "a confirmed block-all went back by itself"
 	else ok "a confirmed block-all stays"; fi
-	# The console way out without zoyyad: remove the pins.
+	# The console way out without zoyyad: remove the pins and the table.
 	expect 0 systemctl stop "$unit"
 	until_ok 8 refused_now
 	say_connects
+	check "the stopped block-all keeps its table, which holds" nft list table inet zoyya
 	expect 0 rm -r /sys/fs/bpf/zoyya
+	if reach; then fail "the table of block-all let a connection pass with the pins gone"; else ok "the table holds block-all with the pins gone"; fi
+	expect 0 nft delete table inet zoyya
 	until_ok 5 reach
-	ok "removing the pin folder opened the network with zoyyad gone"
+	ok "removing the pin folder and the table opened the network with zoyyad gone"
 	expect 0 systemctl start "$unit"
 	until_ok 30 active
 	expect 0 confirm config set mode silent-allow -o text
