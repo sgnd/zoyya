@@ -1882,11 +1882,13 @@ static __always_inline void *send_buffer(struct msghdr *msg, __u64 *n)
 		read(base, iov->iov_base);
 		read(len, iov->iov_len);
 	}
-	if (!base || len <= off)
-		base = 0;
-	else
+	if (likely(base && len > off)) {
 		*n = len - off;
-	return base ? base + off : 0;
+		base += off;
+	} else {
+		base = 0;
+	}
+	return base;
 }
 
 // The resolver program copies each send on a unix stream between a
