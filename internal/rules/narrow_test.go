@@ -28,6 +28,20 @@ func TestNarrowDestination(t *testing.T) {
 		{Rule{Net: NetLocal}, false},
 		{Rule{Port: Port{443, 443}}, false}, // no destination
 		{Rule{}, false},
+		// A public suffix is a registry, not one owner's domain: every
+		// two-label suffix below is on the public suffix list.
+		{Rule{Host: "co.uk"}, false},
+		{Rule{Host: "github.io"}, false},
+		{Rule{Host: "com.au"}, false},
+		{Rule{Host: "CO.UK"}, false},
+		{Rule{Host: "co.uk."}, false},
+		{Rule{Host: "co.uk", Match: MatchExact}, false},
+		{Rule{Host: "*.co.uk", Match: MatchGlob}, false},
+		{Rule{Host: "*.github.io", Match: MatchGlob}, false},
+		{Rule{Host: "blogspot.com"}, false},
+		{Rule{Host: "bbc.co.uk"}, true},
+		{Rule{Host: "me.github.io"}, true},
+		{Rule{Host: "*.bbc.co.uk", Match: MatchGlob}, true},
 	} {
 		if got := NarrowDestination(c.r); got != c.want {
 			t.Errorf("%+v: got %v, want %v", c.r, got, c.want)

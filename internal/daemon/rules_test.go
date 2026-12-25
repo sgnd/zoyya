@@ -91,6 +91,9 @@ func TestRuleCreateThatLoosensIsForAPerson(t *testing.T) {
 		{map[string]string{"port": "443", "action": "deny"}, "--port 443"},
 		{map[string]string{"host": "com", "action": "deny"}, "--host com"},
 		{map[string]string{"host": ".*", "match": "regex", "action": "ask"}, "--match regex"},
+		// A public suffix is a registry: a deny on it stops many owners.
+		{map[string]string{"host": "co.uk", "action": "deny"}, "--host co.uk"},
+		{map[string]string{"host": "github.io", "action": "deny"}, "--host github.io"},
 	} {
 		before := f.read(config.RulesFile)
 		resp := h.mustCall(createReq(true, c.fields))
@@ -105,6 +108,7 @@ func TestRuleCreateThatLoosensIsForAPerson(t *testing.T) {
 	// A deny for any program to one host tightens, and so do hide and notify.
 	for _, fields := range []map[string]string{
 		{"host": "example.org", "action": "deny"},
+		{"host": "me.github.io", "action": "deny"},
 		{"ip": "192.0.2.0/24", "action": "deny"},
 		{"program": "curl", "net": "dns", "action": "deny"},
 		{"program": "curl", "action": "hide"},

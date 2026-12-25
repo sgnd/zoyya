@@ -492,7 +492,7 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 // createLoosens reports whether a new rule can let a connection pass that
 // passes no more, or can stop most connections: an allow, or a deny or ask
 // for every program whose destination is not narrow (rules.NarrowDestination:
-// one host, a domain below a top-level domain, an IPv4 /24 or IPv6 /64 at
+// one host, a domain below a public suffix, an IPv4 /24 or IPv6 /64 at
 // most), which a person decides.
 func createLoosens(r rules.Rule) bool {
 	if r.Action == rules.ActionAllow {
