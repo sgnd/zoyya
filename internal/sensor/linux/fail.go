@@ -86,7 +86,8 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 			"3 seconds after its last heartbeat only the allow list of DNS and localhost passes, as allow-dns and allow-localhost say"),
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), or reboot; then fix or remove zoyyad"),
-		gap("queue full", "while zoyyad runs, a connection the kernel cannot queue passes, in every mode"),
+		gap("queue full", "a connection the kernel cannot queue passes, in every mode, but only while zoyyad runs and its reader is stalled; "+
+			"one zoyyad cannot hold is dropped in silent-deny and block-all"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+

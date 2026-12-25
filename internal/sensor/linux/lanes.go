@@ -3,6 +3,8 @@ package linux
 import (
 	"sync"
 	"time"
+
+	"github.com/sgnd/zoyya/internal/sensor"
 )
 
 // The queue's backlog is split into one lane per account (the uid of the
@@ -47,6 +49,17 @@ const (
 
 func (r pushResult) String() string {
 	return [...]string{"pushed", "over share", "full", "closed"}[r]
+}
+
+// overflowVerdict is the verdict on a packet push did not take: past its
+// account's share it is dropped in every mode, so only the account that
+// floods pays; with the backlog full or the queue stopping it gets the
+// fail action of f, so a strict mode drops it.
+func overflowVerdict(r pushResult, f sensor.FailState) sensor.Verdict {
+	if r == overShare {
+		return sensor.Drop
+	}
+	return undecided(f)
 }
 
 // lateDrops tells whether a packet past the deadline is dropped: when its

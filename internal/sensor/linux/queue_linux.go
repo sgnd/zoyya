@@ -237,18 +237,20 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	}
 	q.lastPkt.Store(j.at.UnixNano())
 	q.inflight.Add(1)
-	switch q.jobs.push(j) {
+	r := q.jobs.push(j)
+	switch r {
 	case pushed:
 		return 0
 	case overShare:
 		q.stats.count(&q.stats.overShare)
-		q.verdict(j.id, sensor.Drop)
 	case fullLanes:
 		q.stats.count(&q.stats.busy)
-		q.verdict(j.id, q.undecided())
-	default:
-		q.verdict(j.id, q.undecided())
 	}
+	f := sensor.FailState{}
+	if q.s != nil {
+		f = q.s.failState()
+	}
+	q.verdict(j.id, overflowVerdict(r, f))
 	q.inflight.Add(-1)
 	return 0
 }
