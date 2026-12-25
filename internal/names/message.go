@@ -203,7 +203,12 @@ func start(p *dnsmessage.Parser, msg []byte) (dnsmessage.Header, Query, error) {
 // name a rule can name: labels of letters, digits, hyphens and
 // underscores, at most maxName bytes. Any other name is not one.
 func hostName(n dnsmessage.Name) (string, bool) {
-	s := strings.TrimSuffix(strings.ToLower(n.String()), ".")
+	return hostNameString(n.String())
+}
+
+// hostNameString is hostName for a name given as text.
+func hostNameString(name string) (string, bool) {
+	s := strings.TrimSuffix(strings.ToLower(name), ".")
 	if s == "" || len(s) > maxName {
 		return "", false
 	}

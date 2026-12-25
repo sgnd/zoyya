@@ -549,12 +549,21 @@ func (d *dnsReader) drain(now time.Time) error {
 		if err != nil {
 			return fmt.Errorf("reading the DNS ring: %w", err)
 		}
+		if d.seen == nil {
+			d.seen = make(map[uint32]bool)
+		}
+		if len(d.rec.RawSample) == resolverRecordSize {
+			v, err := decodeResolver(d.rec.RawSample)
+			if err != nil {
+				return err
+			}
+			d.seen[v.UID] = true
+			d.tracker.Varlink(v, now)
+			continue
+		}
 		p, err := decodeDNS(d.rec.RawSample)
 		if err != nil {
 			return err
-		}
-		if d.seen == nil {
-			d.seen = make(map[uint32]bool)
 		}
 		d.seen[p.UID] = true
 		d.tracker.Packet(p, now)

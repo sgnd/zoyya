@@ -215,6 +215,7 @@ type objectMaps struct {
 	dnsDropped               *ebpf.Map
 	dnsAccounts, dnsOther    *ebpf.Map
 	dnsBig, dnsOwners        *ebpf.Map
+	resolverUIDs, resolverSt *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -230,6 +231,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
 		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig, dnsOwnersMap: &m.dnsOwners,
+		resolverUIDsMap: &m.resolverUIDs, resolverStreams: &m.resolverSt,
 		standing4Name: &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
@@ -287,6 +289,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	for _, a := range dnsAttachments {
 		delete(spec.Programs, a.name)
 	}
+	delete(spec.Programs, resolverProgram)
 	if marksErr != nil {
 		withoutMarks(spec)
 	}
@@ -401,6 +404,16 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		dnsLinks, namesErr = openDNS(full, m, cache, cg, gen)
 	}
 	defer closeLinks(dnsLinks)
+	// The resolver program loads on its own too: without it a name a
+	// local resolver gives a program over varlink is a name of others.
+	var resolverErr error = errors.New("the DNS programs do not run")
+	if namesErr == nil {
+		var rl link.Link
+		if rl, resolverErr = openResolver(full, m, cache, gen); rl != nil {
+			dnsLinks = append(dnsLinks, rl)
+		}
+	}
+	s.addChecks(resolverCheck(resolverErr))
 	if s.pins != nil {
 		// Every link of this start is attached and pinned: from here a
 		// crash leaves it attached, and the older links go.
@@ -549,6 +562,43 @@ func openDNS(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, cg *os.F
 		}
 	}
 	return links, nil
+}
+
+// openResolver loads the resolver program of spec with the maps of the
+// running collection, gives it the accounts of the local resolvers, and
+// attaches it to its kernel function, pinned in pin unless pin is "".
+func openResolver(spec *ebpf.CollectionSpec, m objectMaps, cache *btf.Cache, pin string) (l link.Link, err error) {
+	for _, uid := range resolverUIDs() {
+		if err := m.resolverUIDs.Put(uid, uint8(1)); err != nil {
+			return nil, fmt.Errorf("giving the resolver program the account %d: %w", uid, err)
+		}
+	}
+	var objs struct {
+		Prog *ebpf.Program `ebpf:"zoyya_resolver"`
+	}
+	if err := spec.LoadAndAssign(&objs, &ebpf.CollectionOptions{Cache: cache, MapReplacements: resolverMaps(m)}); err != nil {
+		return nil, fmt.Errorf("the kernel refused the resolver program: %w", err)
+	}
+	defer objs.Prog.Close()
+	l, err = link.AttachTracing(link.TracingOptions{Program: objs.Prog})
+	if err != nil {
+		return nil, fmt.Errorf("attaching %s to %s: %w", resolverProgram, resolverHook, err)
+	}
+	if err := pinLink(l, pin, resolverProgram); err != nil {
+		dropLinks([]link.Link{l})
+		return nil, err
+	}
+	return l, nil
+}
+
+// resolverMaps are the maps of the running collection the resolver
+// program shares with the DNS programs.
+func resolverMaps(m objectMaps) map[string]*ebpf.Map {
+	return map[string]*ebpf.Map{
+		dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost, dnsDroppedMap: m.dnsDropped,
+		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig, dnsOwnersMap: m.dnsOwners,
+		resolverUIDsMap: m.resolverUIDs, resolverStreams: m.resolverSt,
+	}
 }
 
 // openIterator loads the UDP socket iterator of spec with the maps of the

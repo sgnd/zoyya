@@ -22,7 +22,11 @@
 // MPTCP socket; each kernel socket they see is marked in socket-local
 // storage. The iterator lists the kernel's UDP sockets of a network
 // namespace with those facts, so the daemon can tell a tunnel that sends
-// below every hook. The DNS programs, on each packet a socket in the
+// below every hook. The resolver program, on each send on a unix stream
+// between a program and a local resolver (systemd-resolved, which
+// nss-resolve asks over varlink), copies the send onto the DNS ring,
+// charged to the program's account, so a name the resolver gives a program
+// is that program's own. The DNS programs, on each packet a socket in the
 // cgroup tree sends to port 53 or receives from it, copy the DNS message
 // with the socket's cookie, network namespace and last connect onto a ring
 // of their own, from which the daemon reads host names. They drop a record
@@ -176,9 +180,58 @@ struct sock_common {
 	atomic64_t skc_cookie;
 } __attribute__((preserve_access_index));
 
+typedef struct {
+	__u32 val;
+} kuid_t;
+
+struct cred {
+	kuid_t uid;
+} __attribute__((preserve_access_index));
+
 struct sock {
 	struct sock_common __sk_common;
 	__u8 sk_kern_sock : 1;
+	const struct cred *sk_peer_cred;
+} __attribute__((preserve_access_index));
+
+// The unix socket types read with CO-RE. peer is the socket at the other
+// end of a stream; sk_peer_cred of a stream socket holds the credentials
+// of the process at the other end, from connect(2) (unix(7), SO_PEERCRED).
+struct unix_sock {
+	struct sock sk;
+	struct sock *peer;
+} __attribute__((preserve_access_index));
+
+struct socket {
+	struct sock *sk;
+} __attribute__((preserve_access_index));
+
+struct iovec {
+	void *iov_base;
+	__u64 iov_len;
+} __attribute__((preserve_access_index));
+
+// The iterator of a send's bytes: since Linux 6.0 one user buffer may be
+// ubuf (ITER_UBUF); since 6.4 the vector is __iov, before that iov.
+enum iter_type {
+	ITER_IOVEC,
+	ITER_UBUF,
+};
+
+struct iov_iter {
+	__u8 iter_type;
+	__u64 iov_offset;
+	__u64 count;
+	const struct iovec *__iov;
+	void *ubuf;
+} __attribute__((preserve_access_index));
+
+struct iov_iter___old {
+	const struct iovec *iov;
+} __attribute__((preserve_access_index));
+
+struct msghdr {
+	struct iov_iter msg_iter;
 } __attribute__((preserve_access_index));
 
 struct inet_sock {
@@ -230,6 +283,7 @@ static long (*bpf_current_task_under_cgroup)(void *map, __u32 index) = (void *)3
 static __u64 (*bpf_get_socket_cookie)(void *ctx) = (void *)46;
 static __u32 (*bpf_get_socket_uid)(void *skb) = (void *)47;
 static __u64 (*bpf_get_current_cgroup_id)(void) = (void *)80;
+static long (*bpf_probe_read_user)(void *dst, __u32 size, const void *src) = (void *)112;
 static long (*bpf_probe_read_kernel)(void *dst, __u32 size, const void *src) = (void *)113;
 static __u64 (*bpf_get_netns_cookie)(void *ctx) = (void *)122;
 static __u64 (*bpf_ktime_get_boot_ns)(void) = (void *)125;
@@ -256,6 +310,8 @@ static long (*bpf_seq_write)(struct seq_file *m, const void *data, __u32 len) = 
 #define FIELD_LSHIFT_U64 4
 #define FIELD_RSHIFT_U64 5
 #define TYPE_EXISTS 0
+#define ENUMVAL_EXISTS 0
+#define ENUMVAL_VALUE 1
 
 // field_offset is where field lies in type, in the running kernel.
 #define field_offset(type, field) __builtin_preserve_field_info(((type *)0)->field, FIELD_BYTE_OFFSET)
@@ -810,6 +866,49 @@ struct dns_event {
 	__u8 data[DNS_DATA]; // UDP: the message; TCP: the segment, with the message's length first
 };
 
+// RESOLVER_DATA is the most bytes of one send between a program and a
+// local resolver a record holds; a longer send is cut. internal/sensor/linux
+// mirrors it.
+#define RESOLVER_DATA 2048
+
+// The directions of a resolver record.
+#define RESOLVER_REQUEST 1 // the program's send to the resolver
+#define RESOLVER_REPLY 2   // the resolver's send to the program
+
+// resolver_uids holds the accounts local resolvers run as; zoyyad writes
+// it. Root is never among them.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[16];
+	__u32 *key;
+	__u8 *value;
+} resolver_uids SEC(".maps");
+
+// resolver_streams holds the program ends of the streams on which a
+// program sent a local resolver a request: only a reply on one of them is
+// copied, so the resolver's other streams (its log, its bus) cost nothing.
+struct {
+	int (*type)[BPF_MAP_TYPE_LRU_HASH];
+	int (*max_entries)[4096];
+	__u64 *key;
+	__u8 *value;
+} resolver_streams SEC(".maps");
+
+// resolver_event is one send between a program and a local resolver, on
+// the DNS ring. Its size differs from dns_event's, which is how the daemon
+// tells the two apart. internal/sensor/linux mirrors it.
+struct resolver_event {
+	__u64 stream;       // the program's end of the stream, the same for a request and its reply
+	__u64 client_start; // RESOLVER_REQUEST: the program's start, ns since boot
+	__u32 client_tgid;  // RESOLVER_REQUEST: the program
+	__u32 uid;          // the program's account: the owner of its subuid range
+	__u32 len;          // bytes of the send in data
+	__u32 wire_len;     // bytes of the send
+	__u8 dir;           // RESOLVER_REQUEST or RESOLVER_REPLY
+	__u8 pad[7];
+	__u8 data[RESOLVER_DATA];
+};
+
 // The kinds of a process record.
 #define PROC_EXEC 1
 #define PROC_FORK 2
@@ -836,6 +935,7 @@ struct kernel_udp *unused_kernel_udp __attribute__((unused));
 struct dns_event *unused_dns_event __attribute__((unused));
 struct dns_resolver *unused_dns_resolver __attribute__((unused));
 struct dns_owner_key *unused_dns_owner_key __attribute__((unused));
+struct resolver_event *unused_resolver_event __attribute__((unused));
 struct fail_state *unused_fail_state __attribute__((unused));
 struct standing_value *unused_standing_value __attribute__((unused));
 struct standing_key4 *unused_standing_key4 __attribute__((unused));
@@ -1740,6 +1840,136 @@ int zoyya_kernel_udp(struct bpf_iter__udp *ctx)
 			if (bpf_map_lookup_elem(&unmarked, &rec.cookie))
 				rec.flags |= KUDP_UNMARKED;
 			bpf_seq_write(seq, &rec, sizeof(rec));
+		}
+	}
+	return 0;
+}
+
+// is_resolver tells whether uid is the account of a local resolver.
+static __always_inline int is_resolver(__u32 uid)
+{
+	return bpf_map_lookup_elem(&resolver_uids, &uid) != 0;
+}
+
+// send_buffer is where the bytes of the send at msg start, and how many
+// follow in that first buffer; NULL when it cannot be read.
+static __always_inline void *send_buffer(struct msghdr *msg, __u64 *n)
+{
+	struct iov_iter *it = &msg->msg_iter;
+	const struct iovec *iov = 0;
+	void *base = 0;
+	__u64 off = 0, len = 0;
+	__u8 type = 0;
+
+	read(type, it->iter_type);
+	read(off, it->iov_offset);
+	if (__builtin_preserve_enum_value(*(enum iter_type *)ITER_UBUF, ENUMVAL_EXISTS) &&
+	    type == __builtin_preserve_enum_value(*(enum iter_type *)ITER_UBUF, ENUMVAL_VALUE)) {
+		read(base, it->ubuf);
+		read(len, it->count);
+		off = 0; // the kernel moves ubuf itself as it goes
+	} else if (type == __builtin_preserve_enum_value(*(enum iter_type *)ITER_IOVEC, ENUMVAL_VALUE)) {
+		if (__builtin_preserve_field_info(it->__iov, FIELD_EXISTS))
+			read(iov, it->__iov);
+		else
+			read(iov, ((struct iov_iter___old *)it)->iov);
+		read(base, iov->iov_base);
+		read(len, iov->iov_len);
+	}
+	if (!base || len <= off)
+		return 0;
+	*n = len - off;
+	return base + off;
+}
+
+// The resolver program copies each send on a unix stream between a
+// program and a local resolver onto the DNS ring: a request when the
+// program at the other end (sk_peer_cred) runs as a resolver, a reply when
+// the sender does and the other end does not. The record counts against
+// the program's account, so a flood of one account loses only its own
+// records. Every path runs on to the one end, with no return before it.
+SEC("fentry/unix_stream_sendmsg")
+int zoyya_resolver(__u64 *ctx)
+{
+	struct socket *sock = (struct socket *)ctx[0];
+	struct msghdr *msg = (struct msghdr *)ctx[1];
+	struct sock *sk = 0, *client = 0;
+	const struct cred *cred = 0;
+	struct resolver_event *e;
+	struct dns_account *a = 0;
+	struct task_struct *task;
+	__u64 stream = 0;
+	__u8 one = 1;
+	__u32 me = (__u32)bpf_get_current_uid_gid(), peer = 0xFFFFFFFF, uid = 0, len;
+	__u64 n = 0, wire = (__u64)ctx[2];
+	__u8 dir = 0;
+	void *buf = 0;
+
+	read(sk, sock->sk);
+	read(cred, sk->sk_peer_cred);
+	if (cred)
+		read(peer, cred->uid.val);
+	if (peer != 0xFFFFFFFF && is_resolver(me) && !is_resolver(peer)) {
+		dir = RESOLVER_REPLY;
+		uid = peer;
+		read(client, ((struct unix_sock *)sk)->peer);
+		stream = (__u64)client;
+		if (!bpf_map_lookup_elem(&resolver_streams, &stream))
+			client = 0;
+	} else if (peer != 0xFFFFFFFF && !is_resolver(me) && is_resolver(peer)) {
+		dir = RESOLVER_REQUEST;
+		uid = me;
+		client = sk;
+		stream = (__u64)client;
+		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
+	}
+	if (dir && client && wire > 0)
+		buf = send_buffer(msg, &n);
+	if (buf) {
+		uid = owner_of(uid);
+		a = account_of(uid);
+		if (!within_budget(a, uid)) {
+			count(&dns_dropped, DNS_DROP_OVER);
+			buf = 0;
+		}
+	}
+	if (buf) {
+		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
+		if (e) {
+			e->stream = stream;
+			e->uid = uid;
+			e->dir = dir;
+			e->client_start = 0;
+			e->client_tgid = 0;
+			__builtin_memset(e->pad, 0, sizeof(e->pad));
+			if (dir == RESOLVER_REQUEST) {
+				task = (struct task_struct *)bpf_get_current_task();
+				e->client_tgid = bpf_get_current_pid_tgid() >> 32;
+				e->client_start = leader_start(task);
+			}
+			e->wire_len = wire > 0xFFFFFFFF ? 0xFFFFFFFF : wire;
+			len = n > RESOLVER_DATA ? RESOLVER_DATA : n;
+			if (len > wire)
+				len = wire;
+			// As in capture: the verifier must see 1 to RESOLVER_DATA.
+			asm volatile("" : "+r"(len));
+			len = ((len - 1) & 4095) + 1;
+			if (len > RESOLVER_DATA)
+				len = RESOLVER_DATA;
+			e->len = len;
+			// A send that cannot be read goes as one zero byte of more:
+			// a cut reply, which the daemon charges to the program.
+			if (bpf_probe_read_user(e->data, len, buf) != 0) {
+				e->len = 1;
+				e->data[0] = 0;
+				if (e->wire_len < 2)
+					e->wire_len = 2;
+			}
+			bpf_ringbuf_submit(e, 0);
+		} else {
+			count(&dns_lost, 0);
+			if (a)
+				__sync_fetch_and_add(&a->full, 1);
 		}
 	}
 	return 0;

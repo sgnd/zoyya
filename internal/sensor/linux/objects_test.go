@@ -47,6 +47,7 @@ var programs = map[string]program{
 	"zoyya_fork":         {typ: ebpf.RawTracepoint, to: "sched_process_fork", exit: 0},
 	"zoyya_exit":         {typ: ebpf.RawTracepoint, to: "sched_process_exit", exit: 0},
 	kernelUDPProgram:     {typ: ebpf.Tracing, attach: ebpf.AttachTraceIter, to: "udp", exit: 0},
+	resolverProgram:      {typ: ebpf.Tracing, attach: ebpf.AttachTraceFEntry, to: resolverHook, exit: 0},
 }
 
 // The programs the sensor attaches are the programs of the object.
@@ -74,6 +75,10 @@ func TestTheSensorAttachesEveryProgram(t *testing.T) {
 		t.Errorf("no iterator %s", kernelUDPProgram)
 	}
 	attached[kernelUDPProgram] = true
+	if p, ok := programs[resolverProgram]; !ok || p.attach != ebpf.AttachTraceFEntry {
+		t.Errorf("no resolver program %s", resolverProgram)
+	}
+	attached[resolverProgram] = true
 	if len(attached) != len(programs) {
 		t.Errorf("the sensor attaches %v, the object has %d programs", attached, len(programs))
 	}
@@ -113,7 +118,7 @@ func TestTheEBPFSourcesAreGPL2Only(t *testing.T) {
 }
 
 var (
-	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|cgroup_skb|raw_tp|iter)/[a-z0-9_]+"\)\nint (\w+)\(`)
+	programRe = regexp.MustCompile(`(?m)^SEC\("(cgroup|cgroup_skb|raw_tp|iter|fentry)/[a-z0-9_]+"\)\nint (\w+)\(`)
 	returnRe  = regexp.MustCompile(`\breturn\b[^;]*;`)
 )
 
@@ -473,6 +478,8 @@ var maps = map[string]mapShape{
 	dnsBigMap:        {ebpf.Hash, 4, 1, 16},
 	dnsOwnersMap:     {ebpf.LPMTrie, 8, 4, maxOwnerPrefixes},
 	dnsDroppedMap:    {ebpf.PerCPUArray, 4, 8, 2},
+	resolverUIDsMap:  {ebpf.Hash, 4, 1, maxResolverUIDs},
+	resolverStreams:  {ebpf.LRUHash, 8, 1, 4096},
 	failMapName:      {ebpf.Array, 4, 16, 1},
 	standing4Name:    {ebpf.LPMTrie, 8, 4 + 2*standingPortBytes, standingKeys},
 	standing6Name:    {ebpf.LPMTrie, 20, 4 + 2*standingPortBytes, standingKeys},
