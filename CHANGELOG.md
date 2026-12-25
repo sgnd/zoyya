@@ -6,7 +6,7 @@ All notable changes to Zoyya are listed here.
 
 ### ✨ New
 
-- **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. These drops are counted in one row per account every 10 seconds.
+- **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds to a destination it was already denied dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. Its flows to other destinations are still decided, so an allowed host stays reachable. These drops are counted in one row per account every 10 seconds.
 
 ### 🔧 Changed
 

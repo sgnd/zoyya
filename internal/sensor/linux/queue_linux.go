@@ -542,15 +542,16 @@ type judged struct {
 
 // judge decides the flow f whose join gave res, joined after it was
 // taken, at now: dropped at once when its process is past procDrops in
-// the window, else by verdictOf; a drop of a proven process is counted.
+// the window and was already denied f's destination in it, else by
+// verdictOf; a drop of a proven process is counted with its destination.
 func (q *queue) judge(f flow, res joinResult, joined time.Duration, undec sensor.Verdict, now time.Time) judged {
 	k, limited := limitKey(res)
-	if limited && q.procs.over(k, now) {
+	if limited && q.procs.over(k, destOf(f), now) {
 		return judged{v: sensor.Drop, ev: eventOf(f, res), summed: true}
 	}
 	dec, ev, decided := verdictOf(q.o.decider, f, res, joined, undec)
 	if limited && dec.Verdict == sensor.Drop {
-		q.procs.dropped(k, now)
+		q.procs.dropped(k, destOf(f), now)
 	}
 	return judged{v: dec.Verdict, ev: ev, dec: dec, decided: decided}
 }
