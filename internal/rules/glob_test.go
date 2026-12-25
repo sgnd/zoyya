@@ -65,3 +65,23 @@ func TestGlobMatchIsNotExponential(t *testing.T) {
 		t.Fatalf("globMatch took %v", d)
 	}
 }
+
+func TestRegexNamesDomain(t *testing.T) {
+	for pattern, want := range map[string]bool{
+		`localhost`:                 true,
+		`(.+\.example\.com)`:        true,
+		`^api[0-9]+\.example\.com$`: true,
+		`.+\.com`:                   true,
+		`.+`:                        false,
+		`[a-z0-9.-]{2,}`:            false,
+		`.+\..+`:                    false,
+		`.+\.`:                      false,
+		`.+\.-`:                     false,
+		`foo\.com|.+`:               false,
+		`.+com`:                     false,
+	} {
+		if got := regexNamesDomain(pattern); got != want {
+			t.Errorf("regexNamesDomain(%q) = %v, want %v", pattern, got, want)
+		}
+	}
+}

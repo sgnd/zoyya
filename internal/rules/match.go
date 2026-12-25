@@ -75,6 +75,8 @@ type compiled struct {
 	strict bool   // *.domain: below the domain, not the domain itself
 	glob   string
 	re     *regexp.Regexp
+	// namesDomain: the regular expression names a domain (regexNamesDomain)
+	namesDomain bool
 
 	anyProgram bool
 	idKind     byte // 0 none, 's' signer, 'h' sha256
@@ -165,6 +167,7 @@ func compile(num int, r Rule) (compiled, error) {
 			}
 			rk[rkDest] = destRegex
 			c.re = re
+			c.namesDomain = regexNamesDomain(r.Host)
 		default:
 			rk[rkDest] = destDomain
 			name, strict := strings.CutPrefix(host, "*.")
@@ -212,14 +215,15 @@ func compile(num int, r Rule) (compiled, error) {
 	return c, nil
 }
 
-// matchesEveryName reports whether a glob or a regular expression matches
-// every name, judged by the probe names. Such a pattern ranks as any host.
+// matchesEveryName reports whether a pattern says nothing about the
+// destination, so it ranks as any host: a glob that matches every probe name,
+// or a regular expression that does not name a domain (regexNamesDomain).
 func (c *compiled) matchesEveryName() bool {
 	switch c.kind {
 	case destGlob:
 		return matchesEveryName(func(n string) bool { return globMatch(c.glob, n) })
 	case destRegex:
-		return matchesEveryName(c.re.MatchString)
+		return !c.namesDomain
 	}
 	return false
 }

@@ -12,6 +12,7 @@ All notable changes to Zoyya are listed here.
 
 ### 🐛 Fixed
 
+- **A regular expression host ranks by what it names:** it ranks as a regular expression only when it is fixed text or ends with a fixed domain (`.+\.example\.com`). Any other one, also one that matches nearly every host such as `[a-z0-9.-]{2,}`, ranks as any host, so a deny on an address range beats it.
 - **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow. Flows dropped in a flood or with the queue full are counted in one row per account and cause every 10 seconds.
 
 ## v0.3.1
