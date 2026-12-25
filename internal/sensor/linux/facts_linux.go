@@ -90,12 +90,7 @@ func (f *Facts) route(ip netip.Addr) (rules.Locality, error) {
 	}
 	buf := make([]byte, 8192)
 	for {
-		n, from, err := unix.Recvfrom(fd, buf, 0)
-		if errors.Is(err, unix.EINTR) {
-			// A socket with a receive timeout is not restarted after a
-			// signal, and the Go runtime signals its own threads.
-			continue
-		}
+		n, from, err := recvfromAgainOnEINTR(func() (int, unix.Sockaddr, error) { return unix.Recvfrom(fd, buf, 0) })
 		if err != nil {
 			return rules.LocalityUnknown, err
 		}
@@ -184,4 +179,22 @@ func localityOf(typ byte, attrs []syscall.NetlinkRouteAttr) rules.Locality {
 		return l
 	}
 	return rules.LocalityUnknown
+}
+
+// eintrTries bounds how often a call cut short by a signal is tried again.
+const eintrTries = 10
+
+// recvfromAgainOnEINTR runs recv again while a signal cut it short, at most
+// eintrTries times, then returns its error. A socket with a receive
+// timeout is not restarted after a signal, and the Go runtime signals its
+// own threads.
+func recvfromAgainOnEINTR(recv func() (int, unix.Sockaddr, error)) (int, unix.Sockaddr, error) {
+	n, from, err := recv()
+	for range eintrTries {
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+		n, from, err = recv()
+	}
+	return n, from, err
 }
