@@ -2,12 +2,12 @@ package linux
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/nftables"
@@ -204,28 +204,78 @@ func daddrMatch(p netip.Prefix, proto byte) []expr.Any {
 // after a clean stop while the unit stays enabled (a restart, an upgrade).
 // A stop for a removal or an uninstall (the unit disabled first) and an
 // open mode remove it.
-func keepTable(f sensor.FailState, byError, enabled bool) bool {
-	return f.Closed && (byError || enabled)
+//
+// enabled is called only when its answer decides.
+func keepTable(f sensor.FailState, byError bool, enabled func() bool) bool {
+	return f.Closed && (byError || enabled())
 }
 
-// unitEnabled tells whether zoyyad's unit is enabled, as systemd says
-// (`systemctl is-enabled`): a removal or an uninstall disables it before
-// the stop, a restart or an upgrade does not.
-func unitEnabled() bool {
-	return enabledFrom(func() error {
+// endAction is what a queue's end does with its table and the fail map.
+type endAction uint8
+
+const (
+	endRemove         endAction = iota // an open mode: the table goes
+	endKeep                            // a strict mode that must hold: the table stays
+	endOpenThenRemove                  // a strict mode, the unit surely disabled: the fail map opens, then the table goes
+)
+
+func (a endAction) String() string {
+	return [...]string{"remove", "keep", "open, then remove"}[a]
+}
+
+// endActionFor decides a queue's end in the fail state f (keepTable): a
+// strict mode the person took the unit off (disable or mask, then stop)
+// opens on purpose, the fail map first, so that the network is open, not
+// open for up to 3 seconds and then closed by a heartbeat gone stale.
+func endActionFor(f sensor.FailState, byError bool, enabled func() bool) endAction {
+	switch {
+	case keepTable(f, byError, enabled):
+		return endKeep
+	case f.Closed:
+		return endOpenThenRemove
+	}
+	return endRemove
+}
+
+// unitEnabled tells whether zoyyad's unit stays enabled, as systemd
+// answers `systemctl is-enabled`: a removal or an uninstall disables it
+// before the stop, a restart or an upgrade does not. The answer goes to
+// the journal.
+func unitEnabled(log func(string, ...any)) bool {
+	var answer string
+	enabled := enabledFrom(func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		return exec.CommandContext(ctx, "systemctl", "is-enabled", "--quiet", service.UnitName).Run()
+		cmd := exec.CommandContext(ctx, "systemctl", "is-enabled", service.UnitName)
+		// A systemctl that hangs is killed at the deadline; WaitDelay ends
+		// the wait for its output then, also when a child of it holds the
+		// pipe, so the stop never waits longer.
+		cmd.WaitDelay = 500 * time.Millisecond
+		out, err := cmd.Output()
+		answer = strings.TrimSpace(string(out))
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			answer = fmt.Sprintf("%q (%v)", answer, err)
+		}
+		return string(out), err
 	})
+	log("zoyyad: queue: systemctl is-enabled says %s; the table %s", answer, map[bool]string{true: "stays", false: "goes"}[enabled])
+	return enabled
 }
 
-// enabledFrom reads the answer of is-enabled: exit 0 is enabled, another
-// exit is not; when it cannot run, the unit counts as enabled, so the
-// table stays and holds rather than open a strict mode.
-func enabledFrom(isEnabled func() error) bool {
-	err := isEnabled()
-	var exit *exec.ExitError
-	return err == nil || !errors.As(err, &exit)
+// enabledFrom reads the text answer of is-enabled. Only a sure "disabled"
+// or "masked" counts as not enabled; any other answer, an error (a bus that
+// does not answer, a timeout, no systemctl) or no answer counts as
+// enabled, so the table stays and holds rather than open a strict mode.
+func enabledFrom(isEnabled func() (string, error)) bool {
+	out, _ := isEnabled()
+	switch strings.TrimSpace(out) {
+	case "disabled", "masked", "masked-runtime":
+		return false
+	}
+	return true
 }
 
 // The limit of new flows of one unit (or of one uid with no unit) before

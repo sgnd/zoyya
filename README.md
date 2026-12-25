@@ -131,8 +131,8 @@ gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.githu
 ```
 
 ```
-sudo apt install ./zoyya_0.3.1_amd64.deb          # Debian, Ubuntu
-sudo dnf install ./zoyya-0.3.1-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo apt install ./zoyya_0.4.0_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.4.0-1.x86_64.rpm       # Fedora, RHEL and the like
 sudo zoyya service install
 ```
 
@@ -146,7 +146,7 @@ The package puts `zoyya` in `/usr/bin`, `zoyyad` in `/usr/libexec/zoyya` and its
 | `zoyya service uninstall` | `zoyyad` records it; then the service stops, leaves the boot, its eBPF programs are detached (also with `--keep-data`) and, without `--keep-data`, its rules, settings and log are deleted. A package's files stay: the answer names the package manager's command | a person, confirmed by the person check |
 | `zoyya service read` | Shows the log of `zoyyad` itself (daemon events, never connections), at most the newest 10,000 lines; `--since` and `--until` take `30m`, `7d`, `today`, `yesterday`, a date or a time; `--follow` prints new lines until Ctrl-C. The log is for root and the groups `systemd-journal` and `adm` | anyone |
 
-Every command takes `--dry-run` where it changes something, and says what it would do and need. Root can also stop and remove `zoyya` the way root removes any service: `sudo systemctl stop zoyyad`, and `sudo apt purge zoyya` (which also deletes the rules, settings and log) or `sudo dnf remove zoyya` (which keeps them in `/etc/zoyya` and `/var/lib/zoyya`). An install from an archive has no package: `sudo systemctl disable --now zoyyad`, then remove `/etc/systemd/system/zoyyad.service`, `/usr/local/bin/zoyya`, `/usr/local/libexec/zoyya` and `/usr/local/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy`, and, to delete the data, `/etc/zoyya`, `/var/lib/zoyya` and `/sys/fs/bpf/zoyya`. Where `sudo` does not search `/usr/local/bin` (Fedora), run the installed archive's command as `sudo /usr/local/bin/zoyya`.
+Every command takes `--dry-run` where it changes something, and says what it would do and need. Root can also stop and remove `zoyya` the way root removes any service: `sudo systemctl stop zoyyad` (in a strict mode the network stays held after it, but for DNS and localhost, until `zoyyad` starts again; `sudo systemctl disable --now zoyyad` is the way out that opens it, also for a strict mode), and `sudo apt purge zoyya` (which also deletes the rules, settings and log) or `sudo dnf remove zoyya` (which keeps them in `/etc/zoyya` and `/var/lib/zoyya`). An install from an archive has no package: `sudo systemctl disable --now zoyyad`, then remove `/etc/systemd/system/zoyyad.service`, `/usr/local/bin/zoyya`, `/usr/local/libexec/zoyya` and `/usr/local/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy`, and, to delete the data, `/etc/zoyya`, `/var/lib/zoyya` and `/sys/fs/bpf/zoyya`. Where `sudo` does not search `/usr/local/bin` (Fedora), run the installed archive's command as `sudo /usr/local/bin/zoyya`.
 
 ### The person check
 

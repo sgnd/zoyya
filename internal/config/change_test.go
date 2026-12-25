@@ -284,7 +284,7 @@ func TestHelpCoversModeAndEveryKey(t *testing.T) {
 // offering it. A built mode's help never does.
 func TestOnlyAskWaitsForItsRelease(t *testing.T) {
 	for m, release := range map[rules.Mode]string{
-		rules.ModeSilentAllow: "", "": "", rules.ModeSilentDeny: "", rules.ModeBlockAll: "", rules.ModeAsk: "v0.4.0",
+		rules.ModeSilentAllow: "", "": "", rules.ModeSilentDeny: "", rules.ModeBlockAll: "", rules.ModeAsk: "v0.5.0",
 	} {
 		if got := ModeRelease(m); got != release {
 			t.Errorf("release of %q: %q; want %q", m, got, release)

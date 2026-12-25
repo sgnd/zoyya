@@ -1158,6 +1158,50 @@ func TestAModeChangeRewritesTheTable(t *testing.T) {
 	}
 }
 
+// A clean stop of a strict mode asks systemctl whether the unit stays
+// enabled. A fake systemctl first on PATH gives each answer: the table
+// stays on every answer but a sure "disabled", also when systemctl cannot
+// reach systemd or takes too long.
+func TestAStopKeepsAStrictModeTableUnlessSystemdSaysDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		keep         bool
+	}{
+		{"bus error", "echo 'Failed to connect to bus: No such file or directory' >&2; exit 1", true},
+		{"timeout", "sleep 30", true},
+		{"no answer, exit 1", "exit 1", true},
+		{"enabled", "echo enabled", true},
+		{"disabled", "echo disabled; exit 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(sensor.FailState{Closed: true})
+			_, _, stop := sinkSensor(t, path, c, otherCgroup(t), nil, p)
+			began := time.Now()
+			_ = stop()
+			if took := time.Since(began); took > 8*time.Second {
+				t.Errorf("the stop took %v: a systemctl that hangs holds it", took)
+			}
+			netns := int(c.netns.Fd())
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			removed, err := service.RemoveQueueTable(netns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed != tc.keep {
+				t.Fatalf("systemctl %s: the table stayed %v, want %v", tc.name, removed, tc.keep)
+			}
+		})
+	}
+}
+
 // dropProgram drops the flows of one program and lets every other pass.
 type dropProgram struct {
 	path  string
@@ -1421,5 +1465,127 @@ func TestAKilledSensorLeavesAStrictModeHeld(t *testing.T) {
 		if r := c.try("tcp4"); r.Err == "" {
 			t.Fatalf("a connect to %s passed after a strict-mode zoyyad was killed", r.Dst)
 		}
+	}
+}
+
+// A sensor that cannot load at all (here its cgroup does not exist) still
+// holds a strict mode: the table goes in before anything else, and stays.
+func TestAStrictModeHoldsWhenTheSensorCannotLoad(t *testing.T) {
+	_, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true})
+	netns := int(c.netns.Fd())
+	s := New(Options{Cgroup: "/sys/fs/cgroup/zoyya-none-" + strconv.Itoa(os.Getpid()), Queue: true,
+		queue: queueOptions{netns: netns, own: strings.TrimPrefix(otherCgroup(t), rootCgroup)}})
+	defer func() { _, _ = service.RemoveQueueTable(netns) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(ctx, p) }()
+	select {
+	case <-s.Armed():
+	case err := <-errc:
+		cancel()
+		t.Fatalf("Run ended before zoyyad was ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("not ready after a failed load")
+	}
+	if holdingRules(t, netns) == 0 {
+		t.Fatal("no holding rule after a sensor that could not load")
+	}
+	if r := c.try("tcp4"); r.Err == "" {
+		t.Fatalf("a connect to %s passed while the sensor could not load", r.Dst)
+	}
+	cancel()
+	if err := <-errc; err == nil {
+		t.Fatal("Run started with a cgroup that does not exist")
+	}
+}
+
+// After a sensor that could not load, zoyyad still serves mode changes, so
+// every way back opens: a switch to silent-allow removes the hold and a
+// switch back to a strict mode brings it back; a stop with the unit
+// disabled removes it; a stop with the unit enabled keeps it.
+func TestAStrictModeAfterAFailedLoadStillOpensEveryWayBack(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+	}{
+		{"stop, unit disabled", false},
+		{"stop, unit enabled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(sensor.FailState{Closed: true})
+			netns := int(c.netns.Fd())
+			enabled := tc.enabled
+			s := New(Options{Cgroup: "/sys/fs/cgroup/zoyya-none-" + strconv.Itoa(os.Getpid()), Queue: true,
+				queue: queueOptions{netns: netns, own: strings.TrimPrefix(otherCgroup(t), rootCgroup),
+					enabled: func() bool { return enabled }}})
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			ctx, cancel := context.WithCancel(context.Background())
+			errc := make(chan error, 1)
+			go func() { errc <- s.Run(ctx, p) }()
+			waitRules := func(want bool, what string) {
+				t.Helper()
+				for end := time.Now().Add(5 * time.Second); (holdingRules(t, netns) > 0) != want; time.Sleep(50 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("%s: holding rules present %v, want %v", what, !want, want)
+					}
+				}
+			}
+			waitRules(true, "after the failed load")
+			select {
+			case <-s.Armed():
+			case <-time.After(5 * time.Second):
+				t.Fatal("zoyyad is not ready after a failed load: it would not serve the way back")
+			}
+			p.set(sensor.FailState{})
+			waitRules(false, "after the switch to silent-allow")
+			if r := c.try("tcp4"); r.Err != "" {
+				t.Fatalf("a connect after the switch to silent-allow: %s", r.Err)
+			}
+			p.set(sensor.FailState{Closed: true})
+			waitRules(true, "after the switch back to block-all")
+			cancel()
+			if err := <-errc; err == nil {
+				t.Fatal("Run gave no error for a sensor that could not load")
+			}
+			waitRules(tc.enabled, "after the stop")
+		})
+	}
+}
+
+// A start into an open mode after a failed load removes a strict table an
+// earlier zoyyad left, so an open mode always opens on start.
+func TestAnOpenStartAfterAFailedLoadRemovesAStrictModeTable(t *testing.T) {
+	_, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	netns := int(c.netns.Fd())
+	own := strings.TrimPrefix(otherCgroup(t), rootCgroup)
+	level, id, err := ownCgroup(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := addQueueTable(netns, queueNum, level, id, tableFor(sensor.FailState{Closed: true}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = service.RemoveQueueTable(netns) }()
+	p := &policySink{} // silent-allow
+	s := New(Options{Cgroup: "/sys/fs/cgroup/zoyya-none-" + strconv.Itoa(os.Getpid()), Queue: true,
+		queue: queueOptions{netns: netns, own: own}})
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(ctx, p) }()
+	defer func() { cancel(); <-errc }()
+	for end := time.Now().Add(5 * time.Second); holdingRules(t, netns) > 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the strict table of before stayed after an open start")
+		}
+	}
+	if r := c.try("tcp4"); r.Err != "" {
+		t.Fatalf("a connect after an open start: %s", r.Err)
 	}
 }
