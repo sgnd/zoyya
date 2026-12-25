@@ -208,7 +208,7 @@ jobs:
           ZOYYA_REQUIRE_FEATURES: nfqueue
         run: >-
           vimto -kernel "$PWD/bzImage" -sudo -- go test -v -race -count=1 -tags privileged
-          -run 'Queue|OwnCgroup|StopRemovesTheTable|Bypass|Verdict|Deny|Flood' ./internal/sensor/linux/
+          -run 'Queue|OwnCgroup|StopRemovesTheTable|Bypass|Verdict|Deny|Flood|StrictMode|StrictTable|RewritesTheTable|RefusedSwitch' ./internal/sensor/linux/
 
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
