@@ -56,6 +56,9 @@ func statusText(cliVersion string, d api.StatusData) string {
 	w.line("service", plain(d.Service))
 	if d.Mode != "" {
 		w.line("mode", plain(d.Mode)+" ("+failActionText(d.FailAction)+")")
+		if d.Waits != nil {
+			w.more("  " + waitText(*d.Waits))
+		}
 		if d.ModeSet != "" {
 			w.more("  set: " + plain(d.ModeSet) + modeLaterText(d.ModeSet))
 		}
@@ -117,7 +120,7 @@ func failActionText(a string) string {
 	case "open":
 		return "if zoyyad stops, connections that no cached rule denies pass"
 	case "closed":
-		return "if zoyyad stops, connections that no cached rule allows are blocked"
+		return "if zoyyad stops, only DNS and localhost pass, as allow-dns and allow-localhost say"
 	}
 	return "what happens when zoyyad stops is not known"
 }

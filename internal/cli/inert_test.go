@@ -44,19 +44,16 @@ func TestHelpOfAKeyNotBuiltSaysComingSoon(t *testing.T) {
 	}
 }
 
-// The safety line of config set lists no mode but silent-allow as a change an
-// agent may make, and says the modes and keys not built answer NOT_BUILT.
-func TestConfigSetSafetyLineDoesNotOfferModesNotBuilt(t *testing.T) {
+// The safety line of config set names what an agent may do now (a stricter
+// mode, allow-dns or allow-localhost off), that block-all and its
+// confirmation need the person, and says the mode and keys not built answer
+// NOT_BUILT.
+func TestConfigSetSafetyLineNamesTheModesAndWhatIsNotBuilt(t *testing.T) {
 	line := safetyLine(tier.Key{Scope: "config", Verb: "set"})
-	if strings.Contains(line, "stricter mode") {
-		t.Errorf("safety line offers a stricter mode: %q", line)
-	}
-	if !strings.Contains(line, "NOT_BUILT: Coming soon") {
-		t.Errorf("safety line does not say what is not built: %q", line)
-	}
-	for _, k := range []string{"allow-*", "ask-scope", "dns.*", "make-rules", "unknown-network"} {
-		if !strings.Contains(line, k) {
-			t.Errorf("safety line does not name %s", k)
+	for _, want := range []string{"a stricter mode", "allow-dns or allow-localhost turned off", "mode block-all and its confirmation",
+		"mode ask", "NOT_BUILT: Coming soon", "allow-*", "ask-scope", "dns.*", "make-rules", "unknown-network"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("safety line does not name %q: %q", want, line)
 		}
 	}
 }

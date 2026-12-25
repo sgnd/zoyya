@@ -430,7 +430,9 @@ func TestNotBuiltPartsNameALaterRelease(t *testing.T) {
 		}
 	}
 	for _, mode := range []rules.Mode{rules.ModeSilentDeny, rules.ModeBlockAll, rules.ModeAsk} {
-		later("mode "+string(mode), config.ModeRelease(mode))
+		if r := config.ModeRelease(mode); r != "" {
+			later("mode "+string(mode), r)
+		}
 	}
 }
 

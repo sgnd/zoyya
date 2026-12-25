@@ -140,13 +140,13 @@ func TestANewInstallRunsSilentAllow(t *testing.T) {
 func TestConfigThroughARealDaemon(t *testing.T) {
 	f := serve(t)
 	// A key nothing reads yet says so, and is refused.
-	_, stdout, _ := runCmd(t, f.sock, "config", "get", "allow-dns", "-o", "text")
-	if stdout != "on (stored, not in force: Coming soon)\n" {
+	_, stdout, _ := runCmd(t, f.sock, "config", "get", "make-rules", "-o", "text")
+	if stdout != "off (stored, not in force: Coming soon)\n" {
 		t.Fatalf("get: %q", stdout)
 	}
-	code, stdout, _ := runCmd(t, f.sock, "config", "set", "allow-dns", "off", "-o", "json")
+	code, stdout, _ := runCmd(t, f.sock, "config", "set", "make-rules", "on", "-o", "json")
 	if _, _, _, errCode := envelopeOf(t, stdout); code == 0 || errCode != "NOT_BUILT" {
-		t.Fatalf("allow-dns: exit %d %s", code, stdout)
+		t.Fatalf("make-rules: exit %d %s", code, stdout)
 	}
 	if _, err := os.Stat(filepath.Join(f.files, config.SettingsFile)); err == nil {
 		t.Fatal("a refused key wrote config.toml")
