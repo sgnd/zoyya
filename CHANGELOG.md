@@ -2,6 +2,63 @@
 
 All notable changes to zoyya are listed here.
 
+## v0.3.0
+
+**zoyya blocks: rules decide each connection, and two strict modes hold what no rule allows**
+
+v0.3.0 is a minor release of the Linux program. Each new outgoing connection now waits for a decision by your rules and the mode, and the rule commands, `export` and `import` are built.
+
+Semver level: MINOR, because commands and modes that answered `NOT_BUILT` now work. No command was removed and the JSON keeps its shape.
+
+### ✨ New
+
+- **Each connection is decided:** `zoyyad` holds each new outgoing TCP, UDP, ICMP and ICMPv6 flow until the rules decide it. A flow that a deny or ask rule matches is dropped. A flow nothing decides in 500 ms gets the fail action of the mode.
+- **Modes `silent-deny` and `block-all`:** `silent-deny` blocks what no rule allows; `block-all` blocks everything but DNS and localhost, also what a rule allows. `block-all` goes back to the mode before unless the same command confirms it within 60 seconds, also across a crash or a restart.
+- **`allow-dns` and `allow-localhost` are in force:** in every mode they let DNS to your resolvers and loopback traffic pass before any rule.
+- **The network stays closed in a strict mode while `zoyyad` is gone:** 3 seconds after its last heartbeat the kernel lets only DNS and localhost through. `silent-allow` stays open. At the console, `sudo rm -r /sys/fs/bpf/zoyya` or a reboot opens a closed network. `zoyya doctor` names each limit of this in eight lines `sensor: fail state: …`.
+- **Rule commands:** `rule create`, `rule edit`, `rule remove`, `rule list`, `rule show` and `rule check`. Each change gives the command that undoes it. A denied connection names the rule that denied it and that command.
+- **`zoyya export` and `zoyya import`:** export writes your rules to a new file; import adds the rules of a zoyya, Little Snitch (`.lsrules`) or LuLu file. A rule zoyya cannot hold as it was meant is skipped and named, never widened.
+- **Names from the local resolver:** a program that resolves through systemd-resolved over varlink now gets its own host names.
+- **Programs that exit quickly are named** from the file the kernel recorded, when that file was proved before the process started.
+
+### 🔧 Changed
+
+- **Unknown facts read strictly:** when the account, direction, port, host or locality of a connection is not known, a rule limited by it no longer allows; a deny or ask rule decides as deny.
+- **Host patterns:** a `*` matches exactly one label (`example.*` matches `example.com`, not `example.foo.net`), and a pattern that matches every name ranks as any host.
+- **Nix and Homebrew paths:** a rule for a program in the Nix store or a Homebrew Cellar keeps matching after an upgrade; only the hash and the version are ignored.
+- **`hide` and `notify` never pass or deny** a connection; they change only what is shown or told.
+- **DNS answers come only from your resolvers,** and each program has a share of queries, so one program cannot crowd out the names of others. `doctor` gains `sensor: complete host names`; `status` gains a `names` line.
+- **The eBPF programs stay attached while `zoyyad` restarts,** and an upgrade attaches the new programs before the old ones leave.
+- **`zoyyad` is ready only once the fail state of the mode is in force,** at most 30 seconds after it starts.
+- **`zoyya schema` names v0.4.0** for `update`, `connection traffic list`, the `request` commands, `agent skill install` and `uninstall`, `audit show`, `run` and the mode `ask`.
+
+New dependencies, each at a release at least 14 days old: `github.com/florianl/go-nfqueue/v2` v2.1.0 (MIT) and `github.com/google/nftables` v0.3.0 (Apache-2.0).
+
+### Known issues
+
+- While `zoyyad` runs but cannot keep up, a packet the kernel cannot queue passes, also in a strict mode. `zoyya doctor` says so in the line `queue full`.
+- Host names a program gets through nscd or over D-Bus are not traced: its connections show the address, and a host rule reads the host as not known.
+- Connections of a container with its own network namespace are not held for a decision.
+- At boot the network is open until `zoyyad` runs, and a `zoyyad` that fails to start at boot leaves it open.
+- The mode `ask` and questions for unknown connections are Coming soon. An `ask` rule holds back as deny.
+- The packages are attested, not yet signed with a package key.
+- The arm64 packages are built and not yet walked on an arm64 machine.
+- `connection list --group country` and `--denied` answer `NOT_BUILT`.
+
+### Install
+
+```
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify zoyya_0.3.0_amd64.deb --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+sudo apt install ./zoyya_0.3.0_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.3.0-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo zoyya service install
+```
+
+### Rollback
+
+Rollback: set `sudo zoyya config set mode silent-allow`, install the v0.2.0 package (`sudo apt install --allow-downgrades ./zoyya_0.2.0_amd64.deb` or `sudo dnf downgrade ./zoyya-0.2.0-1.x86_64.rpm`), then remove the programs v0.3.0 left attached with `sudo rm -r /sys/fs/bpf/zoyya` and run `sudo systemctl restart zoyyad`.
+
 ## v0.2.0
 
 **Settings that do nothing yet are refused, not stored**
