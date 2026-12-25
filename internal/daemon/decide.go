@@ -25,6 +25,16 @@ const decideLockWait = 20 * time.Millisecond
 // address. The observer's lock is held only to read the lookups' states,
 // and waited for at most decideLockWait; the rules are matched outside it.
 func (o *Observer) Decide(ev sensor.Event) sensor.Verdict {
+	if allow, _ := judge(o.policy(), ev, o.outcome(ev), o.Facts); allow {
+		return sensor.Accept
+	}
+	return sensor.Drop
+}
+
+// outcome is the rule outcome of ev with its names as the lookups stand
+// now, read under the observer's lock, waited for at most decideLockWait
+// (Decide).
+func (o *Observer) outcome(ev sensor.Event) names.Outcome {
 	now := time.Now()
 	cands := make([]names.Candidate, len(ev.Names))
 	for i, n := range ev.Names {
@@ -43,11 +53,7 @@ func (o *Observer) Decide(ev sensor.Event) sensor.Verdict {
 	if o.Rules != nil {
 		m, q = o.Rules()
 	}
-	out := names.Decide(m, q, build(ev, o.Facts), cands)
-	if allow, _ := judge(o.policy(), ev, out, o.Facts); allow {
-		return sensor.Accept
-	}
-	return sensor.Drop
+	return names.Decide(m, q, build(ev, o.Facts), cands)
 }
 
 // Dropped logs a flow the queue dropped (sensor.DropLogger), so the log
@@ -55,17 +61,18 @@ func (o *Observer) Decide(ev sensor.Event) sensor.Verdict {
 // showed. ev is the event the verdict was made on: the program only when
 // the queue proved it. A drop by the fail action is a deny decided by
 // fail. A drop by the decider is shown as the rule that holds ev back
-// with its names unconfirmed shows it (deny or ask), or a deny by the mode when no rule does (a rule or a
-// switch changed since the queue decided). A drop of a proven program
-// whose connect's row shows deny already adds no row: that row is the
-// same flow's.
+// shows it (deny or ask), or as a deny by the mode when nothing holds it
+// back now (a rule or a switch changed since). A drop of a proven program
+// that a rule or the mode holds back adds no row: its connect's row,
+// decided on the same program, shows it. Like Decide it never waits on
+// the observer's lock past decideLockWait, and the log's queue drops and
+// counts rather than block.
 func (o *Observer) Dropped(ev sensor.Event, cause sensor.DropCause) {
 	if o.Log == nil {
 		return
 	}
-	now := time.Now()
 	if ev.Seen.IsZero() {
-		ev.Seen = now
+		ev.Seen = time.Now()
 	}
 	if cause == sensor.DropFail {
 		row := o.rowOf(ev, names.Outcome{})
@@ -73,37 +80,14 @@ func (o *Observer) Dropped(ev sensor.Event, cause sensor.DropCause) {
 		o.Log.Observe(row)
 		return
 	}
-	if ev.Program.Why == sensor.WhyProven {
-		o.mu.Lock()
-		out, _ := o.decide(ev, now, false, nil)
-		o.mu.Unlock()
-		if allow, _ := judge(o.policy(), ev, out, o.Facts); !allow {
-			return
-		}
-	}
-	var (
-		m *rules.Matcher
-		q rules.Query
-	)
-	if o.Rules != nil {
-		m, q = o.Rules()
-	}
-	out := names.Decide(m, q, build(ev, o.Facts), unconfirmed(ev))
+	out := o.outcome(ev)
 	row := o.rowOf(ev, out)
 	if allow, _ := judge(o.policy(), ev, out, o.Facts); allow {
 		row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byMode, "", 0
+	} else if ev.Program.Why == sensor.WhyProven {
+		return
 	}
 	o.Log.Observe(row)
-}
-
-// unconfirmed are the names of ev as candidates none of which is
-// confirmed, as the queue's decision counts them when it cannot tell.
-func unconfirmed(ev sensor.Event) []names.Candidate {
-	cands := make([]names.Candidate, len(ev.Names))
-	for i, n := range ev.Names {
-		cands[i] = names.Candidate{Name: n}
-	}
-	return cands
 }
 
 // What decided a connection, as its row names it.

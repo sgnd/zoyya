@@ -591,3 +591,22 @@ func golden(t *testing.T, dir, path string) {
 		t.Errorf("rows:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// A drop that nothing would hold back now (the rule that denied it was
+// removed before the row was written) is still logged as the deny it was,
+// decided by the mode, never as allow.
+func TestObserverLogsADropNothingHoldsBackNowAsDeny(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st}
+	o.Dropped(sensor.Event{Seen: time.Now(), UID: 1000, Comm: "curl",
+		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
+		IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}, sensor.DropDecided)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := connRows(t, dir)
+	want := connRow{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "mode", "silent-allow", 443}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("rows %+v, want %+v", got, want)
+	}
+}
