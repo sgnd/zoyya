@@ -190,7 +190,7 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 	if id.Admin {
 		cd.Account = "admin"
 	}
-	sd := api.StatusData{Service: "running", Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx),
+	sd := api.StatusData{Service: s.serviceState(), Version: s.cfg.Version, API: api.Version, Caller: cd, Log: s.logData(ctx),
 		Person: s.personData(ctx), Names: s.namesData()}
 	if snap := s.configSnapshot(ctx); snap != nil {
 		// The mode in force, which the sensor applies; a mode the files name
@@ -221,6 +221,19 @@ func modeWait(snap *config.Snapshot) *api.ModeWait {
 		return nil
 	}
 	return &api.ModeWait{To: string(to), At: at}
+}
+
+// serviceState is "degraded" while the sensor's queue line fails (a queue
+// that ended holds a strict mode in its drop state), else "running".
+func (s *Server) serviceState() string {
+	if s.cfg.Sensor != nil {
+		for _, c := range s.cfg.Sensor.Checks() {
+			if c.Name == sensor.QueueCheckName && c.Status == sensor.Fail {
+				return "degraded"
+			}
+		}
+	}
+	return "running"
 }
 
 // namesData is the sensor's check of complete host names, for status.

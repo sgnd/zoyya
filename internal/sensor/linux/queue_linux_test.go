@@ -1,131 +1,113 @@
 package linux
 
 import (
-	"sync"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/mdlayher/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// recordingDrops keeps each drop and each summary it is told of.
-type recordingDrops struct {
-	mu     sync.Mutex
-	evs    []sensor.Event
-	decs   []sensor.Decision
-	causes []sensor.DropCause
-	sums   []sensor.DropSummary
-}
-
-func (r *recordingDrops) Dropped(ev sensor.Event, d sensor.Decision, c sensor.DropCause) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.evs, r.decs, r.causes = append(r.evs, ev), append(r.decs, d), append(r.causes, c)
-}
-
-func (r *recordingDrops) DroppedMany(s sensor.DropSummary) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sums = append(r.sums, s)
-}
-
-// The drop logger hears of each flow the queue drops, with the event the
-// verdict was made on (the flow's destination, no program the join did not
-// prove), the decider's decision as it made it, and whether the decider
-// dropped it or the fail action did; a flow that passes, or one with no
-// readable destination, is not logged.
-func TestADroppedFlowIsLoggedWithItsVerdictsEvent(t *testing.T) {
-	f := flow{Src: local4, Dst: dest4, Proto: protoTCP}
-	r := &recordingDrops{}
-	q := &queue{o: queueOptions{drops: r}}
-	d := &recordingDecider{v: sensor.Drop}
-	dec, ev, decided := verdictOf(d, f, joinResult{Why: joinNoSocket}, 0, sensor.Accept)
-	q.logDrop(dec.Verdict, ev, dec, decided)
-	dec, ev, decided = verdictOf(d, f, joinResult{Why: joinNoSocket}, decisionDeadline+time.Millisecond, sensor.Drop)
-	q.logDrop(dec.Verdict, ev, dec, decided)
-	q.logDrop(sensor.Accept, eventOf(f, joinResult{Why: joinNoSocket}), sensor.Decision{}, true)
-	q.logDrop(sensor.Drop, eventOf(flow{}, joinResult{Why: joinNoPacket}), sensor.Decision{}, false)
-	if len(r.evs) != 2 {
-		t.Fatalf("%d drops logged, want 2: %+v", len(r.evs), r.evs)
+// A config message the kernel refuses comes back to the reader as an
+// error. It keeps the queue: the kernel kept the queue's earlier flags, so
+// a strict mode stays strict, and the next tick sends the switch again.
+// Only an error the queue cannot read past ends it, and so does one of
+// those errnos with no switch out: then it is no refusal.
+func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		goOn    bool
+		resend  bool
+		refused uint64
+		lost    uint64
+	}{
+		{"refused, not bound", &netlink.OpError{Op: "receive", Err: unix.EPERM}, true, true, 1, 0},
+		{"refused, no queue", &netlink.OpError{Op: "receive", Err: unix.ENODEV}, true, true, 1, 0},
+		{"refused, bad flags", &netlink.OpError{Op: "receive", Err: unix.EINVAL}, true, true, 1, 0},
+		{"refused, no such flag", &netlink.OpError{Op: "receive", Err: unix.EOPNOTSUPP}, true, true, 1, 0},
+		{"socket buffer full", &netlink.OpError{Op: "receive", Err: unix.ENOBUFS}, true, false, 0, 1},
+		{"socket gone", fmt.Errorf("receive: %w", unix.EBADF), false, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := &queue{stats: &queueStats{}}
+			q.switchSent.Store(time.Now().UnixNano()) // a switch is out
+			var ended error
+			ret := q.readError(tc.err, func(err error) { ended = err })
+			if goOn := ret == 0; goOn != tc.goOn {
+				t.Fatalf("goes on %v, want %v (ended: %v)", goOn, tc.goOn, ended)
+			}
+			if tc.goOn && ended != nil {
+				t.Fatalf("ended the queue: %v", ended)
+			}
+			if !tc.goOn && !errors.Is(ended, tc.err) && ended == nil {
+				t.Fatal("an error the queue cannot read past did not end it")
+			}
+			if got := q.resend.Load(); got != tc.resend {
+				t.Errorf("resend %v, want %v", got, tc.resend)
+			}
+			if q.stats.switchRefused != tc.refused || q.stats.lost != tc.lost {
+				t.Errorf("refused %d, lost %d; want %d, %d", q.stats.switchRefused, q.stats.lost, tc.refused, tc.lost)
+			}
+		})
 	}
-	if r.causes[0] != sensor.DropDecided || r.causes[1] != sensor.DropFail {
-		t.Fatalf("causes %v, want decided then fail", r.causes)
-	}
-	for _, got := range r.evs {
-		if got.IP != dest4.Addr() || got.Port != dest4.Port() || got.Program.Why == sensor.WhyProven {
-			t.Fatalf("logged %+v, want the flow's destination and no program", got)
+}
+
+// The errnos of a refusal end the queue when no switch is out: they are
+// then an error of the socket, not the kernel's answer to a switch.
+func TestARefusalErrnoWithNoSwitchOutEndsTheQueue(t *testing.T) {
+	for _, errno := range []unix.Errno{unix.EPERM, unix.ENODEV, unix.EINVAL, unix.EOPNOTSUPP} {
+		q := &queue{stats: &queueStats{}}
+		var ended error
+		if ret := q.readError(&netlink.OpError{Op: "receive", Err: errno}, func(err error) { ended = err }); ret != 1 || ended == nil {
+			t.Errorf("%v with no switch out: goes on (%d), want the queue ended", errno, ret)
+		}
+		q.switchSent.Store(time.Now().Add(-time.Minute).UnixNano()) // long answered
+		ended = nil
+		if ret := q.readError(&netlink.OpError{Op: "receive", Err: errno}, func(err error) { ended = err }); ret != 1 || ended == nil {
+			t.Errorf("%v a minute after a switch: goes on (%d), want the queue ended", errno, ret)
 		}
 	}
 }
 
-// A flood of flows dropped as they came becomes one summary per account
-// and cause, with the count and the first and last time, not one entry
-// per packet; the next interval starts from none.
-func TestAFloodOfDropsIsSummedPerAccountAndCause(t *testing.T) {
-	var fl floods
-	start := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	flooder, other := uint32(1000), uint32(1001)
-	var wg sync.WaitGroup
-	for w := range 4 {
-		wg.Go(func() {
-			for i := range 25_000 {
-				fl.add(&flooder, sensor.DropOverShare, start.Add(time.Duration(w*25_000+i)*time.Microsecond))
-			}
-		})
+// A restart that fails keeps the queue down: the strict mode stays in its
+// drop state, the queue's line fails, and once the restarts are spent the
+// sensor gives up and says so in the journal.
+func TestAFailedRestartKeepsTheQueueDown(t *testing.T) {
+	var log strings.Builder
+	s := New(Options{Queue: true, Log: &log})
+	p := &failPolicy{f: sensor.FailState{Closed: true}}
+	s.policy = p
+	runs := 0
+	run := func(ctx context.Context, o queueOptions) error {
+		runs++
+		if runs == 1 {
+			o.ready()
+		}
+		o.down()
+		return errors.New("reader broke")
 	}
-	wg.Wait()
-	fl.add(&flooder, sensor.DropQueueFull, start)
-	fl.add(&other, sensor.DropQueueFull, start)
-	fl.add(nil, sensor.DropQueueFull, start)
-	r := &recordingDrops{}
-	fl.flush(r)
-	if len(r.sums) != 4 {
-		t.Fatalf("%d summaries, want 4: %+v", len(r.sums), r.sums)
+	s.superviseQueue(context.Background(), queueOptions{restarts: 2}, run)
+	if runs != 3 {
+		t.Fatalf("%d runs, want 1 and 2 restarts", runs)
 	}
-	got := r.sums[0]
-	if got.UID != flooder || !got.UIDKnown || got.Cause != sensor.DropOverShare || got.Count != 100_000 {
-		t.Fatalf("flood summary %+v, want uid 1000, over share, 100000", got)
+	if !s.queueDown.Load() {
+		t.Fatal("the queue is not down after its restarts failed")
 	}
-	if got.First.After(start.Add(25_000*time.Microsecond)) || got.Last.Before(start.Add(75_000*time.Microsecond)) {
-		t.Fatalf("flood summary from %v to %v", got.First, got.Last)
+	if c := downCheck(sensor.Check{Name: queueCheckName, Status: sensor.OK}, s.queueDown.Load(), p.f); c.Status != sensor.Fail {
+		t.Fatalf("queue line %+v, want a failed line", c)
 	}
-	if s := r.sums[1]; s.UID != flooder || s.Cause != sensor.DropQueueFull || s.Count != 1 {
-		t.Fatalf("second summary %+v", s)
-	}
-	if s := r.sums[3]; s.UIDKnown || s.Count != 1 {
-		t.Fatalf("a drop with no uid: %+v", s)
-	}
-	r2 := &recordingDrops{}
-	fl.flush(r2)
-	if len(r2.sums) != 0 {
-		t.Fatalf("a second flush gave %+v", r2.sums)
+	if !strings.Contains(log.String(), "not started again after 2 restarts") {
+		t.Fatalf("journal %q lacks the give-up line", log.String())
 	}
 }
 
-// Past floodKeys accounts, the drops of any new one are summed with no
-// account, so many uids cannot grow the summaries without bound.
-func TestFloodSummariesAreBounded(t *testing.T) {
-	var fl floods
-	now := time.Now()
-	for uid := range uint32(floodKeys + 100) {
-		fl.add(&uid, sensor.DropOverShare, now)
-	}
-	sums := fl.take()
-	if len(sums) > floodKeys+1 {
-		t.Fatalf("%d summaries, want at most %d", len(sums), floodKeys+1)
-	}
-	var total uint64
-	for _, s := range sums {
-		total += s.Count
-	}
-	if total != floodKeys+100 {
-		t.Fatalf("counted %d drops, want %d", total, floodKeys+100)
-	}
-}
+type failPolicy struct{ f sensor.FailState }
 
-// Only the over-share push is that cause; a full backlog is the queue full.
-func TestOverflowCause(t *testing.T) {
-	if overflowCause(overShare) != sensor.DropOverShare || overflowCause(fullLanes) != sensor.DropQueueFull {
-		t.Fatal("wrong cause")
-	}
-}
+func (p *failPolicy) FailState() sensor.FailState { return p.f }

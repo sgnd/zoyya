@@ -6,6 +6,7 @@ All notable changes to zoyya are listed here.
 
 ### 🐛 Fixed
 
+- **Strict modes stay closed while `zoyyad` cannot keep up:** in `silent-deny` and `block-all` a connection the kernel cannot queue is now dropped; `silent-allow` still lets it pass. The way back is unchanged: a `zoyyad` that is gone falls to the fail state, and `sudo rm -r /sys/fs/bpf/zoyya` or a reboot at the console opens a closed network.
 - **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow. Flows dropped in a flood or with the queue full are counted in one row per account and cause every 10 seconds.
 
 ## v0.3.0

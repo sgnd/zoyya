@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -65,6 +66,10 @@ type Options struct {
 	// sensor.DropLogger gets each flow it drops. Its sockets and those of
 	// zoyyad's own cgroup skip it.
 	Queue bool
+	// Log gets the lines of the queue's end, restarts and refused switches,
+	// with the error, the mode's fail state and the errno; nil: stderr,
+	// which is zoyyad's journal.
+	Log io.Writer
 	// queue sets up the queue of a test: its namespace, the cgroup that
 	// skips it, and a callback on each join.
 	queue queueOptions
@@ -109,6 +114,11 @@ type Sensor struct {
 
 	queue      *queueOptions // nil: no queue
 	queueStats queueStats
+	// queueDown is set from the end of a queue that ran until a queue runs
+	// again; in a strict mode Beat then writes the drop state.
+	queueDown atomic.Bool
+	// log gets the queue's end, restart and refusals, for the journal.
+	log io.Writer
 	// sends are the recent sends with an address, for the queue's join.
 	sends *sends
 }
@@ -155,6 +165,10 @@ func New(o Options) *Sensor {
 		s.pins = &p
 	}
 	s.sends = newSends(decisionDeadline)
+	s.log = o.Log
+	if s.log == nil {
+		s.log = os.Stderr
+	}
 	s.armed = make(chan struct{})
 	if o.Queue {
 		q := o.queue
@@ -172,6 +186,7 @@ func New(o Options) *Sensor {
 // ran stayed unknown, where host names come from and how many DNS packets
 // gave none, and how many DNS records were lost.
 func (s *Sensor) Checks() []sensor.Check {
+	f := s.failState() // before mu: failState takes it too
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	checks := slices.Clone(s.checks)
@@ -195,7 +210,7 @@ func (s *Sensor) Checks() []sensor.Check {
 		}
 	}
 	if s.queue != nil {
-		checks = append(checks, s.queueStats.check())
+		checks = append(checks, downCheck(s.queueStats.check(), s.queueDown.Load(), f))
 	}
 	checks = append(checks, failGapChecks(service.WatchdogTimeout)...)
 	if s.host != nil {
@@ -357,7 +372,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err := syncFailDNS(m.failDNS, s.failResolvers()); err != nil {
 		return s.failed(err)
 	}
-	if err := writeBeat(m.fail, s.failState()); err != nil {
+	if err := writeBeat(m.fail, s.failState(), false); err != nil {
 		return s.failed(err)
 	}
 	// Also before any link attaches: the standing deny maps of
@@ -529,9 +544,10 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	}
 	// Armed once the queue's table is in place too, or the queue ended
 	// without it; its doctor line then says why.
-	qo.ready = s.arm
 	qwg.Go(func() {
-		_ = runQueue(qctx, s, qo, &s.queueStats)
+		s.superviseQueue(qctx, qo, func(ctx context.Context, o queueOptions) error {
+			return runQueue(ctx, s, o, &s.queueStats)
+		})
 		s.arm()
 	})
 	defer qwg.Wait()

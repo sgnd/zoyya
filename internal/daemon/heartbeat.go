@@ -27,16 +27,18 @@ type Heartbeat struct {
 }
 
 // Beat writes the heartbeat and pings the watchdog, unless the last beat
-// was less than Every before now. A failed write or ping is not retried
-// here: the next pass beats again, and while none succeeds the kernel and
-// systemd take zoyyad for gone, as they should.
+// was less than Every before now. A failed write skips the ping, so a
+// sensor that cannot hold its mode (a queue that ended in a strict mode)
+// has systemd restart zoyyad. Nothing is retried here: the next pass beats
+// again, and while none succeeds the kernel and systemd take zoyyad for
+// gone, as they should.
 func (h *Heartbeat) Beat(now time.Time) {
 	if since := now.Sub(h.last); !h.last.IsZero() && since >= 0 && since < h.Every {
 		return
 	}
 	h.last = now
-	if h.Write != nil {
-		_ = h.Write()
+	if h.Write != nil && h.Write() != nil {
+		return
 	}
 	if h.Ping != nil {
 		_ = h.Ping()

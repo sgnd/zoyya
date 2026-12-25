@@ -12,7 +12,7 @@ import (
 )
 
 // queueCheckName is the doctor line of the queue.
-const queueCheckName = "queue"
+const queueCheckName = sensor.QueueCheckName
 
 // errQueueNotStarted: the queue has not started yet.
 var errQueueNotStarted = errors.New("it has not started yet")
@@ -24,7 +24,7 @@ var errQueueStopped = errors.New("it stopped, and its nft table is removed")
 const latencyKept = 4096
 
 // queueStats counts what the queue did: each join by how it ended, the
-// packets passed with no join because the workers were busy, the verdicts
+// packets given the fail action with no join because the workers were busy, the verdicts
 // the kernel refused, and the time from taking a packet to its verdict.
 type queueStats struct {
 	mu        sync.Mutex
@@ -32,15 +32,21 @@ type queueStats struct {
 	program   [sensor.WhyProven]uint64 // joined sockets whose program is unknown, by the proof's cause
 	dropped   uint64                   // flows the rules held back
 	late      uint64                   // flows past the decision deadline, passed undecided
-	busy      uint64                   // passed at once: every lane together full
+	busy      uint64                   // the fail action at once: every lane together full
 	overShare uint64                   // dropped at once: the account held its share of the backlog
 	verdicts  uint64                   // verdicts sent
 	refused   uint64                   // verdicts the kernel did not take
-	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): it passed those packets
-	latencies [latencyKept]time.Duration
-	n         int // latencies written, up to latencyKept
-	next      int
-	off       error // why the queue does not run; nil while it does
+	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): those packets got the fail action of the mode
+	// switchFailed: switches of the full queue's action to the mode's that
+	// could not be sent; each is tried again.
+	switchFailed uint64
+	// switchRefused: switches the kernel refused; it kept the earlier
+	// action, and the switch is sent again.
+	switchRefused uint64
+	latencies     [latencyKept]time.Duration
+	n             int // latencies written, up to latencyKept
+	next          int
+	off           error // why the queue does not run; nil while it does
 }
 
 // decided counts one flow: how its join ended, why its program is
@@ -126,7 +132,13 @@ func (s *queueStats) check() sensor.Check {
 		msg += fmt.Sprintf("; dropped as their account held its share of the queue: %d", s.overShare)
 	}
 	if s.busy+s.refused+s.lost > 0 {
-		msg += fmt.Sprintf("; passed with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
+		msg += fmt.Sprintf("; given the mode's fail action with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
+	}
+	if s.switchFailed > 0 {
+		msg += fmt.Sprintf("; the full queue's action could not follow the mode %d time(s), tried again", s.switchFailed)
+	}
+	if s.switchRefused > 0 {
+		msg += fmt.Sprintf("; the kernel refused the full queue's action %d time(s) and kept the one before; sent again", s.switchRefused)
 	}
 	return sensor.Check{Name: queueCheckName, Status: sensor.OK, Message: msg}
 }

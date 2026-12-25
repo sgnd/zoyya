@@ -27,6 +27,7 @@ import (
 	"time"
 
 	nfqueue "github.com/florianl/go-nfqueue/v2"
+	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -424,11 +425,14 @@ func deciderSensor(t *testing.T, path string, c *flowsClient, own string, d sens
 }
 
 // sinkSensor is deciderSensor with sink as Run's sink.
-func sinkSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, sink sensor.Sink) (*Sensor, *joins, func() error) {
+func sinkSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, sink sensor.Sink, tweak ...func(*queueOptions)) (*Sensor, *joins, func() error) {
 	t.Helper()
 	j := &joins{got: map[netip.AddrPort][]joinResult{}}
 	rel := strings.TrimPrefix(own, rootCgroup)
 	s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add, decider: d}})
+	for _, f := range tweak {
+		f(s.queue)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, sink) }()
@@ -675,6 +679,203 @@ func TestAFullQueuePasses(t *testing.T) {
 	c.do("tcp4")  // the queue is full: passes
 	if _, err := service.RemoveQueueTable(int(c.netns.Fd())); err != nil && !errors.Is(err, unix.ENOENT) {
 		t.Fatal(err)
+	}
+}
+
+// In each strict mode a full queue drops: a listener that never answers
+// (a stalled reader), a queue of one packet, and no new flow passes while
+// it is full. The way back holds: once the mode fails open the next flow
+// passes, and with the listener gone, as after a crash, the bypass flag
+// passes every flow until the table is removed.
+func TestAFullQueueDropsInAStrictMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+	}{
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}},
+		{"block-all", sensor.FailState{Closed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cg := testCgroup(t)
+			own := otherCgroup(t)
+			c := startFlows(t, cg)
+			netns := int(c.netns.Fd())
+			// Opened as an open mode opens it, then switched live, as a
+			// mode change does.
+			nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: queueNum, NetNS: netns, MaxQueueLen: 1,
+				MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(sensor.FailState{})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := false
+			defer func() {
+				if !closed {
+					_ = nf.Close()
+				}
+			}()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var errs []error
+			var mu sync.Mutex
+			if err := nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(err error) int {
+				if ctx.Err() != nil { // the test closed the queue: its socket's errors end the reader
+					return 1
+				}
+				var op *netlink.OpError
+				if errors.As(err, &op) && op.Timeout() {
+					return 0
+				}
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+				return 0
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := setFullAction(nf, queueNum, tc.f); err != nil {
+				t.Fatal(err)
+			}
+			level, id, err := ownCgroup(strings.TrimPrefix(own, rootCgroup))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addQueueTable(netns, queueNum, level, id); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _, _ = service.RemoveQueueTable(netns) }()
+			c.do("udp4c") // takes the one place, never answered
+			for range 2 {
+				if r := c.try("tcp4"); r.Err == "" {
+					t.Fatalf("a connect to %s passed a full queue in %s", r.Dst, tc.name)
+				}
+			}
+			// The mode fails open again: the full queue passes.
+			if err := setFullAction(nf, queueNum, sensor.FailState{}); err != nil {
+				t.Fatal(err)
+			}
+			if r := c.try("tcp4"); r.Err != "" {
+				t.Fatalf("a full queue after the mode opened: %s", r.Err)
+			}
+			// The listener gone, the table left: bypass passes.
+			cancel()
+			closed = true
+			if err := nf.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if r := c.try("tcp4"); r.Err != "" {
+				t.Fatalf("with no listener, as after a crash: %s", r.Err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, err := range errs {
+				t.Errorf("the queue's socket: %v", err)
+			}
+		})
+	}
+}
+
+// A switch the kernel refuses reaches the reader's error function, which
+// ends the queue in runQueue: here the switch names a queue this socket is
+// not bound to.
+func TestARefusedSwitchReachesTheErrorFunction(t *testing.T) {
+	_, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: queueNum, NetNS: int(c.netns.Fd()),
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(sensor.FailState{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nf.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refused := make(chan error, 1)
+	if err := nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(err error) int {
+		if ctx.Err() != nil {
+			return 1
+		}
+		var op *netlink.OpError
+		if errors.As(err, &op) && op.Timeout() {
+			return 0
+		}
+		select {
+		case refused <- err:
+		default:
+		}
+		return 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setFullAction(nf, queueNum+1, sensor.FailState{Closed: true}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-refused:
+		t.Logf("refused: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a switch of a queue this socket is not bound to was not refused")
+	}
+}
+
+// A reader error ends the queue in a strict mode: no connect passes while
+// it is down, and the sensor says so. With a restart the queue comes back
+// and keeps the mode; without one the heartbeat is the drop state, the
+// queue's doctor line fails, and Beat reports it so systemd restarts zoyyad.
+func TestAQueueThatEndsKeepsAStrictModeClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		f        sensor.FailState
+		restarts int
+	}{
+		// The helper's connects go to loopback, so allow-localhost is off:
+		// its allow list would pass them by design.
+		{"silent-deny, restarted", sensor.FailState{Closed: true, AllowDNS: true}, 3},
+		{"block-all, restarted", sensor.FailState{Closed: true}, 3},
+		{"silent-deny, not restarted", sensor.FailState{Closed: true, AllowDNS: true}, -1},
+		{"block-all, not restarted", sensor.FailState{Closed: true}, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(tc.f)
+			inject := make(chan error, 1)
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), nil, p, func(o *queueOptions) {
+				o.inject, o.restarts = inject, tc.restarts
+			})
+			done := make(chan struct{})
+			beats := make(chan struct{})
+			go func() {
+				defer close(beats)
+				tk := time.NewTicker(200 * time.Millisecond)
+				defer tk.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-tk.C:
+						_ = s.Beat()
+					}
+				}
+			}()
+			t.Cleanup(func() { close(done); <-beats })
+			inject <- errors.New("an injected reader error")
+			// Watch through the end and the restart: no connect passes.
+			for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+				if r := c.try("tcp4"); r.Err == "" {
+					t.Fatalf("a connect to %s passed while the queue was down in %s", r.Dst, tc.name)
+				}
+			}
+			q := checkOf(s, queueCheckName)
+			if tc.restarts < 0 {
+				if q.Status != sensor.Fail || s.Beat() == nil {
+					t.Fatalf("not restarted: queue line %+v, Beat nil; want a failed line and a failed beat", q)
+				}
+				return
+			}
+			if q.Status != sensor.OK || s.Beat() != nil {
+				t.Fatalf("restarted: queue line %+v; want it running again", q)
+			}
+		})
 	}
 }
 

@@ -215,6 +215,11 @@ type Check struct {
 // may be missing after a DNS loss; `status` shows its message too.
 const NamesCompleteCheck = "complete host names"
 
+// QueueCheckName is the doctor line of the queue that holds each new flow
+// for a decision. It fails while a queue that ended keeps a strict mode in
+// its drop state, and status then says the service is degraded.
+const QueueCheckName = "queue"
+
 // Sensor is the platform's eyes.
 type Sensor interface {
 	// Run sees connections and gives each one to sink until ctx ends. It

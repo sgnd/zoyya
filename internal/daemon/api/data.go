@@ -14,7 +14,7 @@ import (
 // StatusData is the answer of `status`: the daemon runs, who it takes the
 // caller for, and what is in force.
 type StatusData struct {
-	Service string     `json:"service"` // "running"
+	Service string     `json:"service"` // "running", or "degraded" while the sensor's queue line fails
 	Version string     `json:"version"`
 	API     int        `json:"api"`
 	Caller  CallerData `json:"caller"`
