@@ -27,8 +27,8 @@ import (
 // A pinned link keeps its program attached after zoyyad ends, and a pinned
 // map keeps its entries. A start attaches a new generation of links before
 // it removes the older ones, so the hooks never go without a program; with
-// multi-attach both run meanwhile, and every program of this step allows,
-// since this build writes the fail map only as fail-open.
+// multi-attach both run meanwhile, and both read the same fail map, so a
+// strict mode stays closed throughout.
 // The layout's number is raised whenever a pinned map changes its shape or
 // the meaning of its entries: a build with another number then loads maps
 // of its own beside the old ones, and removes the old layout only after its
@@ -37,7 +37,7 @@ import (
 // layoutVersion is the number of the layout of the pinned maps. Raise it,
 // and the sum in TestThePinnedLayoutHasItsVersion, whenever a map of
 // pinnedMaps changes in bpf/sensor.c.
-const layoutVersion = 3
+const layoutVersion = 4
 
 // layoutPrefix starts the name of each layout folder. A name in the bpf
 // file system has no dot.
@@ -49,12 +49,13 @@ const linksFolder = "links"
 // pinnedMaps are the maps whose entries outlive zoyyad: each process's
 // exec, each socket's last connect, the kernel's socket marks, the
 // accounts charged for exec entries, the fail state, whose heartbeat
-// ages once zoyyad is gone, and the standing deny map, which holds while
+// ages once zoyyad is gone, the resolvers of its fail allow list, and the
+// standing deny map, which holds while
 // zoyyad is gone. They describe processes and sockets
 // that run on while zoyyad restarts, and the programs keep them up to date
 // meanwhile. The rings and the counts are not pinned: a ring nobody reads
 // only fills, and the counts start again with each start of zoyyad.
-var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName, failMapName, standing4Name, standing6Name}
+var pinnedMaps = []string{execMapName, execAccountsName, sockMapName, kernelMarksName, unmarkedName, unmarkedFullName, failMapName, failDNSMapName, standing4Name, standing6Name}
 
 // pinFolders are the folders of one layout in the pin folder root.
 type pinFolders struct {

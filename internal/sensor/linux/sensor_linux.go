@@ -21,7 +21,6 @@ import (
 	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
-	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
 )
@@ -99,9 +98,9 @@ type Sensor struct {
 	// resolver's account exists (dnsReader.resolverOff).
 	resolverOff error
 
-	// moder tells the mode in force, whose fail action the fail map holds;
-	// nil: silent-allow. Run sets it from its sink.
-	moder sensor.Moder
+	// policy tells the fail state of the mode in force, which the fail map
+	// holds; nil: the open one. Run sets it from its sink.
+	policy sensor.FailPolicy
 	// armed is closed once the fail state is in force (Armed).
 	armed   chan struct{}
 	armOnce sync.Once
@@ -124,6 +123,8 @@ type liveMaps struct {
 	unmarkedFull        *ebpf.Map
 	dnsLost, dnsDropped *ebpf.Map
 	fail                *ebpf.Map  // Beat writes it
+	failDNS             *ebpf.Map  // Beat writes it, at most every resolversEvery
+	failDNSAt           time.Time  // when Beat last wrote failDNS
 	kernelUDP           *link.Iter // nil where the iterator is not loaded
 	seedMissed          uint64     // processes the seed could not write to the exec map
 }
@@ -232,7 +233,7 @@ type objectMaps struct {
 	dnsAccounts, dnsOther    *ebpf.Map
 	dnsBig, dnsOwners        *ebpf.Map
 	resolverUIDs             *ebpf.Map
-	fail                     *ebpf.Map
+	fail, failDNS            *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
 
@@ -244,7 +245,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
 		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
-		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
+		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail, failDNSMapName: &m.failDNS,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
 		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig, dnsOwnersMap: &m.dnsOwners,
 		resolverUIDsMap: &m.resolverUIDs,
@@ -283,9 +284,9 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// A Run that ends, however, cannot hold zoyyad's start.
 	defer s.arm()
-	if m, ok := sink.(sensor.Moder); ok {
+	if p, ok := sink.(sensor.FailPolicy); ok {
 		s.mu.Lock()
-		s.moder = m
+		s.policy = p
 		s.mu.Unlock()
 	}
 	k := runningKernel{}
@@ -347,10 +348,14 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err != nil {
 		return s.failed(err)
 	}
-	// Before any link of this start attaches: the fail action of this
-	// build's mode and a fresh heartbeat, in place of whatever entry a
-	// pinned map kept. From here the decision loop keeps it fresh (Beat).
-	if err := writeBeat(m.fail, failActionOf(s.mode())); err != nil {
+	// Before any link of this start attaches: the resolvers of the fail
+	// allow list, then the fail state of the mode in force and a fresh
+	// heartbeat, in place of whatever a pinned map kept. From here the
+	// decision loop keeps them fresh (Beat).
+	if err := syncFailDNS(m.failDNS, s.failResolvers()); err != nil {
+		return s.failed(err)
+	}
+	if err := writeBeat(m.fail, s.failState()); err != nil {
 		return s.failed(err)
 	}
 	// Also before any link attaches: the standing deny maps of
@@ -484,7 +489,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
-		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, kernelUDP: kernelUDP, seedMissed: missed}
+		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, failDNS: m.failDNS, failDNSAt: time.Now(), kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
 		s.mu.Lock()
@@ -538,16 +543,16 @@ func (s *Sensor) Armed() <-chan struct{} { return s.armed }
 
 func (s *Sensor) arm() { s.armOnce.Do(func() { close(s.armed) }) }
 
-// mode is the mode in force, as the sink of Run tells it; silent-allow
-// before Run, or with a sink that does not tell.
-func (s *Sensor) mode() rules.Mode {
+// failState is the fail state of the mode in force, as the sink of Run
+// tells it; the open one before Run, or with a sink that does not tell.
+func (s *Sensor) failState() sensor.FailState {
 	s.mu.Lock()
-	m := s.moder
+	p := s.policy
 	s.mu.Unlock()
-	if m == nil {
-		return rules.ModeSilentAllow
+	if p == nil {
+		return sensor.FailState{}
 	}
-	return m.Mode()
+	return p.FailState()
 }
 
 // openNames makes the tracker of host names, reading DNS records from rd:

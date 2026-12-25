@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/sys/unix"
 )
 
@@ -43,9 +44,15 @@ func pinRoot(t *testing.T) string {
 // error.
 func startPinned(t *testing.T, s *Sensor) (stop func()) {
 	t.Helper()
+	return startPinnedWith(t, s, discard{})
+}
+
+// startPinnedWith is startPinned with sink as Run's sink.
+func startPinnedWith(t *testing.T, s *Sensor, sink sensor.Sink) (stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- s.Run(ctx, discard{}) }()
+	go func() { errc <- s.Run(ctx, sink) }()
 	stopped := false
 	stop = func() {
 		if stopped {

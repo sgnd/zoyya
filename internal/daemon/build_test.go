@@ -19,6 +19,8 @@ type fakeFacts struct {
 
 func (f fakeFacts) Locality(netip.Addr) rules.Locality { return f.locality }
 
+func (fakeFacts) Resolver(netip.Addr) bool { return false }
+
 func (f fakeFacts) FileServer(netns uint64, ip netip.Addr) bool {
 	return netns == f.hostNS && slices.Contains(f.servers, ip)
 }

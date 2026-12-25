@@ -17,6 +17,9 @@ type Facts interface {
 	// cookie netns goes to the server of a network file system the host
 	// has mounted.
 	FileServer(netns uint64, ip netip.Addr) bool
+	// Resolver tells whether ip is a resolver the machine is configured
+	// to use, whose port 53 allow-dns lets through.
+	Resolver(ip netip.Addr) bool
 }
 
 // rdsTCPPort is the port RDS over TCP always connects to. RDS lets any

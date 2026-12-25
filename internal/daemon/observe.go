@@ -32,9 +32,10 @@ type Observer struct {
 	// Rules returns the rules in force and the query to match them with.
 	// nil: no rules, so no name is looked up.
 	Rules func() (*rules.Matcher, rules.Query)
-	// ModeOf returns the mode in force, which the sensor's fail action
-	// follows. nil: silent-allow.
-	ModeOf func() rules.Mode
+	// Policy returns what the mode in force and its switches ask of each
+	// connection and of the sensor's fail state. nil: silent-allow, every
+	// switch off, open.
+	Policy func() Policy
 	// Lookups confirm names. nil: no name is looked up, and each name is
 	// shown as not confirmed.
 	Lookups *names.Pool
@@ -57,13 +58,42 @@ type Observer struct {
 	wake    chan struct{} // a row began to wait
 }
 
-// Mode is the mode in force (sensor.Moder): ModeOf's answer, or
-// silent-allow without one.
-func (o *Observer) Mode() rules.Mode {
-	if o.ModeOf == nil {
-		return rules.ModeSilentAllow
+// Policy is what the mode in force asks: how a connection no rule
+// decides goes, which switches let their destinations pass, and the fail
+// state the sensor holds while zoyyad is gone.
+type Policy struct {
+	// Mode decides what no rule does: silent-deny and block-all hold it
+	// back; block-all also what a rule allows.
+	Mode rules.Mode
+	// FailClosed: the fail action of the mode whose fail state holds (the
+	// mode that comes back while block-all waits for its confirmation) is
+	// closed.
+	FailClosed bool
+	// AllowDNS lets port 53 of the machine's resolvers pass (allow-dns);
+	// AllowLocalhost, loopback (allow-localhost). Both rank before every
+	// rule, in every mode, and are the fail allow list of a closed state.
+	AllowDNS, AllowLocalhost bool
+}
+
+// policy is Policy's answer, or silent-allow without one.
+func (o *Observer) policy() Policy {
+	if o.Policy == nil {
+		return Policy{Mode: rules.ModeSilentAllow}
 	}
-	return o.ModeOf()
+	p := o.Policy()
+	if p.Mode == "" {
+		p.Mode = rules.ModeSilentAllow
+	}
+	return p
+}
+
+// FailState is the fail state the sensor holds (sensor.FailPolicy).
+func (o *Observer) FailState() sensor.FailState {
+	if o.Policy == nil {
+		return sensor.FailState{}
+	}
+	p := o.Policy()
+	return sensor.FailState{Closed: p.FailClosed, AllowDNS: p.AllowDNS, AllowLocalhost: p.AllowLocalhost}
 }
 
 // pendingRow is a connection whose row waits for the lookups of names.
@@ -81,15 +111,6 @@ type pendingRow struct {
 // IdleTick is the longest time between two passes of Observer.Run, so its
 // beat comes at least this often while it runs.
 const IdleTick = 500 * time.Millisecond
-
-// The mode in force is silent-allow, whatever mode the settings name: the
-// modes that hold back are not built. A row shows the verdict of the rule
-// that decides it (the queue drops a flow a deny or an ask rule matches,
-// Decide), and the mode's allow when no rule does.
-const (
-	observedVerdict = "allow"
-	observedMode    = "silent-allow"
-)
 
 // unknownParents ends the list of parents of a row whose chain is not
 // whole: processes the sensor does not know may stand above the last one.
@@ -303,9 +324,24 @@ func (o *Observer) finish(p *pendingRow, now time.Time) {
 
 // write queues the row of ev, with the name out shows.
 func (o *Observer) write(ev sensor.Event, out names.Outcome) {
-	verdict, by, origin, number := observedVerdict, "mode", "", 0
-	if out.Matched {
-		verdict, by, origin, number = out.Verdict.String(), "rule", out.Origin.String(), out.Number
+	o.Log.Observe(o.rowOf(ev, out))
+}
+
+// rowOf is the row of ev: what decided it by the steps of the queue
+// (judge), the name out shows, and the mode in force.
+func (o *Observer) rowOf(ev sensor.Event, out names.Outcome) store.Connection {
+	p := o.policy()
+	allow, by := judge(p, ev, out, o.Facts)
+	verdict := "deny"
+	if allow {
+		verdict = "allow"
+	}
+	if by == byRule {
+		verdict = out.Verdict.String()
+	}
+	origin, number := "", 0
+	if by == byRule {
+		origin, number = out.Origin.String(), out.Number
 	}
 	host, source := "", "unknown"
 	if out.Host != "" {
@@ -314,7 +350,7 @@ func (o *Observer) write(ev sensor.Event, out names.Outcome) {
 			source = "dns"
 		}
 	}
-	o.Log.Observe(store.Connection{
+	return store.Connection{
 		SeenAt:     ev.Seen,
 		Account:    strconv.FormatUint(uint64(ev.UID), 10),
 		Program:    store.Program{Path: ev.Program.Display(ev.Comm), SHA256: ev.Program.Hash},
@@ -329,8 +365,8 @@ func (o *Observer) write(ev sensor.Event, out names.Outcome) {
 		DecidedBy:  by,
 		RuleOrigin: origin,
 		RuleNumber: number,
-		Mode:       observedMode,
-	})
+		Mode:       string(p.Mode),
+	}
 }
 
 // protocolName is the name of an IP protocol in the log, or its number.

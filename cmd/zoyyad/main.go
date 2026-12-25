@@ -133,7 +133,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// The watchdog is pinged only once zoyyad said it is ready: systemd
 	// takes the first message as the answer to the start.
 	var ready atomic.Bool
-	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), ModeOf: modeOf(cfg), Lookups: lookups, Facts: platformFacts(),
+	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Policy: policyOf(cfg), Lookups: lookups, Facts: platformFacts(),
 		Beat: heartbeat(sen, notify, ready.Load).Beat}
 	observed := make(chan struct{})
 	go func() {
@@ -187,10 +187,25 @@ func waitArmed(ctx context.Context, sen sensor.Sensor) {
 	}
 }
 
-// modeOf returns the mode in force in cfg at each call: the mode the
-// files name when this release carries it, else silent-allow.
-func modeOf(cfg *config.Store) func() rules.Mode {
-	return func() rules.Mode { return config.ModeInForce(cfg.Current().Mode()) }
+// policyOf returns, at each call, what the mode in force in cfg and its
+// switches ask: the mode the files name when this release carries it,
+// else silent-allow; the fail action of the mode whose fail state holds
+// (the mode that comes back while block-all waits for its confirmation);
+// and allow-dns and allow-localhost.
+func policyOf(cfg *config.Store) func() daemon.Policy {
+	return func() daemon.Policy {
+		snap := cfg.Current()
+		on := func(key string) bool {
+			v, ok := snap.Settings().Get(key)
+			return ok && v.Text == "on"
+		}
+		return daemon.Policy{
+			Mode:           config.ModeInForce(snap.Mode()),
+			FailClosed:     config.FailAction(config.ModeInForce(snap.FailMode())) == "closed",
+			AllowDNS:       on("allow-dns"),
+			AllowLocalhost: on("allow-localhost"),
+		}
+	}
 }
 
 // heartbeat is what the decision loop (Observer.Run) tells after each

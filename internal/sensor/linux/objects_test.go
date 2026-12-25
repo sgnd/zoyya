@@ -13,8 +13,6 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
-
-	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // bpfDir is the folder of the eBPF sources, from this package.
@@ -363,9 +361,10 @@ func TestVerdictProblems(t *testing.T) {
 }
 
 // The fail map denies only on FAIL_CLOSED, and only once the heartbeat was
-// written and is older than FAIL_AFTER; FAIL_OPEN is 0, the value of an
-// entry nobody wrote; loopback always passes. The Go side agrees on the
-// numbers, and has no action but failOpen to write.
+// written and is older than FAIL_AFTER, and never a destination of the
+// fail allow list; FAIL_OPEN is 0, the value of an entry nobody wrote, and
+// an allow list of 0 lets nothing pass. The Go side agrees on the numbers,
+// and only beatState makes a fail state.
 func TestOnlyFailClosedDenies(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(bpfDir, "sensor.c"))
 	if err != nil {
@@ -375,21 +374,24 @@ func TestOnlyFailClosedDenies(t *testing.T) {
 	for _, want := range []string{
 		"#define FAIL_OPEN 0\n",
 		"#define FAIL_CLOSED 1\n",
+		fmt.Sprintf("#define FAIL_ALLOW_LOCALHOST %d ", allowLocalhost),
+		fmt.Sprintf("#define FAIL_ALLOW_DNS %d ", allowDNS),
 		fmt.Sprintf("#define FAIL_AFTER %dULL\n", failAfter.Nanoseconds()),
+		fmt.Sprintf("#define FAIL_DNS_KEYS %d\n", maxFailResolvers),
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("bpf/sensor.c lacks %q", want)
 		}
 	}
-	_, body, ok := strings.Cut(src, "static __always_inline int fail_verdict(int loopback)\n{\n")
+	_, body, ok := strings.Cut(src, "static __always_inline int fail_verdict(struct bpf_sock_addr *ctx, int v6)\n{\n")
 	if !ok {
 		t.Fatal("bpf/sensor.c has no fail_verdict")
 	}
 	body, _, _ = strings.Cut(body, "\n}\n")
 	for _, want := range []string{
 		"int verdict = 1;",
-		"if (f && f->action == FAIL_CLOSED && !loopback) {",
-		"if (beat != 0 && now > beat && now - beat > FAIL_AFTER)\n\t\t\tverdict = 0;",
+		"if (f && f->action == FAIL_CLOSED) {",
+		"if (beat != 0 && now > beat && now - beat > FAIL_AFTER && !fail_allowed(ctx, v6, f))\n\t\t\tverdict = 0;",
 		"return verdict;",
 	} {
 		if !strings.Contains(body, want) {
@@ -399,15 +401,36 @@ func TestOnlyFailClosedDenies(t *testing.T) {
 	if n := strings.Count(body, "verdict = "); n != 2 {
 		t.Errorf("fail_verdict sets its verdict %d times, want 2: to 1, then to 0 behind the checks", n)
 	}
+	_, allowed, ok := strings.Cut(src, "static __always_inline int fail_allowed(struct bpf_sock_addr *ctx, int v6, struct fail_state *f)\n{\n")
+	if !ok {
+		t.Fatal("bpf/sensor.c has no fail_allowed")
+	}
+	allowed, _, _ = strings.Cut(allowed, "\n}\n")
+	for _, want := range []string{
+		"int loopback, ok = 0;",
+		"if (loopback && (f->allow & FAIL_ALLOW_LOCALHOST))\n\t\tok = 1;",
+		"if (!ok && (f->allow & FAIL_ALLOW_DNS) && host_port(ctx->user_port) == 53) {",
+		"ok = bpf_map_lookup_elem(&fail_dns, &k) != 0;",
+	} {
+		if !strings.Contains(allowed, want) {
+			t.Errorf("fail_allowed lacks %q", want)
+		}
+	}
+	for _, prog := range []string{"connect4", "sendmsg4"} {
+		if !strings.Contains(src, "int zoyya_"+prog+"(struct bpf_sock_addr *ctx)\n{\n") ||
+			!strings.Contains(strings.SplitN(strings.SplitN(src, "int zoyya_"+prog+"(", 2)[1], "\n}\n", 2)[0], "fail_verdict(ctx, 0)") {
+			t.Errorf("zoyya_%s does not ask fail_verdict as IPv4", prog)
+		}
+	}
+	for _, prog := range []string{"connect6", "sendmsg6"} {
+		if !strings.Contains(strings.SplitN(strings.SplitN(src, "int zoyya_"+prog+"(", 2)[1], "\n}\n", 2)[0], "fail_verdict(ctx, 1)") {
+			t.Errorf("zoyya_%s does not ask fail_verdict as IPv6", prog)
+		}
+	}
 	if failOpen != 0 {
 		t.Errorf("failOpen is %d, want 0, the value of an entry nobody wrote", failOpen)
 	}
-	if got := beatState(42, failActionOf(rules.ModeBlockAll)); got.Action != failOpen || got.Heartbeat != 42 {
-		t.Errorf("a beat in block-all writes %+v, want fail-open with the heartbeat", got)
-	}
-	// No code of the package makes another action: no conversion to
-	// failAction, failActionOf gives only failOpen, and no Action field is
-	// set but by beatState, with the action failActionOf gave.
+	// No code of the package makes a fail state but beatState.
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -421,15 +444,13 @@ func TestOnlyFailClosedDenies(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := string(b)
-		allowed := strings.Count(code, "Action: failOpen")
+		made := strings.Count(code, "failState{")
 		if f == "fail.go" {
-			if !strings.Contains(code, "func failActionOf(rules.Mode) failAction { return failOpen }") {
-				t.Errorf("fail.go: failActionOf gives an action other than failOpen")
-			}
-			allowed += strings.Count(code, "failState{Heartbeat: now, Action: a}")
+			made -= strings.Count(code, "failState{Heartbeat: now")
+			made -= strings.Count(code, "type failState struct")
 		}
-		if strings.Contains(code, "failAction(") || strings.Count(code, "Action:") > allowed {
-			t.Errorf("%s makes a fail action other than failOpen", f)
+		if strings.Contains(code, "failAction(") || made > 0 {
+			t.Errorf("%s makes a fail state outside beatState", f)
 		}
 	}
 }
