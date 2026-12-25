@@ -1881,9 +1881,10 @@ static __always_inline void *send_buffer(struct msghdr *msg, __u64 *n)
 		read(len, iov->iov_len);
 	}
 	if (!base || len <= off)
-		return 0;
-	*n = len - off;
-	return base + off;
+		base = 0;
+	else
+		*n = len - off;
+	return base ? base + off : 0;
 }
 
 // The resolver program copies each send on a unix stream between a
@@ -1926,9 +1927,9 @@ static __always_inline void resolver_send(__u64 *ctx)
 		stream = (__u64)client;
 		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
 	}
-	if (dir && client && wire > 0)
+	if (even(dir && client && wire > 0))
 		buf = send_buffer(msg, &n);
-	if (buf) {
+	if (even(buf != 0)) {
 		uid = owner_of(uid);
 		a = account_of(uid);
 		// even: clang lays a block it takes for cold after the exit.
@@ -1937,7 +1938,7 @@ static __always_inline void resolver_send(__u64 *ctx)
 			buf = 0;
 		}
 	}
-	if (buf) {
+	if (even(buf != 0)) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (even(e != 0)) {
 			e->stream = stream;
