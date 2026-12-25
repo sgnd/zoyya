@@ -685,15 +685,15 @@ type dropProgram struct {
 	asked int
 }
 
-func (d *dropProgram) Decide(ev sensor.Event) sensor.Verdict {
+func (d *dropProgram) Decide(ev sensor.Event) sensor.Decision {
 	d.mu.Lock()
 	d.asked++
 	path := d.path
 	d.mu.Unlock()
 	if ev.Program.Path == path {
-		return sensor.Drop
+		return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
 	}
-	return sensor.Accept
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
 }
 
 // A flow the decider drops does not go out: the helper's TCP connect

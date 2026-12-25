@@ -51,7 +51,7 @@ func TestDecideHoldsBackWhatARuleDenies(t *testing.T) {
 		{"allow by host, names may be incomplete", ev("/usr/bin/wget", "192.0.2.1", false), sensor.Drop},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := o.Decide(tt.ev); got != tt.want {
+			if got := o.Decide(tt.ev).Verdict; got != tt.want {
 				t.Errorf("Decide = %v, want %v", got, tt.want)
 			}
 		})
@@ -62,7 +62,7 @@ func TestDecideHoldsBackWhatARuleDenies(t *testing.T) {
 // flow pass.
 func TestDecideWithoutRulesAccepts(t *testing.T) {
 	o := &Observer{}
-	if got := o.Decide(sensor.Event{IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}); got != sensor.Accept {
+	if got := o.Decide(sensor.Event{IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}).Verdict; got != sensor.Accept {
 		t.Fatalf("Decide = %v, want accept", got)
 	}
 }
@@ -81,7 +81,7 @@ func TestDecideDoesNotWaitOnABusyObserver(t *testing.T) {
 	if took := time.Since(start); took > 4*decideLockWait {
 		t.Fatalf("Decide took %v with the lock held", took)
 	}
-	if got != sensor.Drop {
-		t.Fatalf("Decide = %v, want the deny rule's drop", got)
+	if got.Verdict != sensor.Drop || got.By != byRule || got.RuleNumber != 1 {
+		t.Fatalf("Decide = %+v, want the deny rule's drop", got)
 	}
 }

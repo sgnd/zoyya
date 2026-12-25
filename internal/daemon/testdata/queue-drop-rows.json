@@ -72,6 +72,27 @@
     "direction": "out",
     "host": "",
     "host_source": "unknown",
+    "ip": "192.0.2.66",
+    "port": 444,
+    "protocol": "tcp",
+    "verdict": "deny",
+    "decided_by": "rule",
+    "rule_origin": "local",
+    "rule_number": 2,
+    "mode": "silent-allow"
+  },
+  {
+    "id": 5,
+    "seen_at": "2026-12-25T10:00:00Z",
+    "account": "1000",
+    "program": "/usr/bin/curl",
+    "sha256": "",
+    "parents": [
+      "unknown"
+    ],
+    "direction": "out",
+    "host": "",
+    "host_source": "unknown",
     "ip": "192.0.2.1",
     "port": 8443,
     "protocol": "tcp",

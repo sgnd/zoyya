@@ -519,12 +519,12 @@ func TestObserverWritesTheDecisionThatWouldApply(t *testing.T) {
 	}
 }
 
-// A flow the queue dropped is logged as dropped, with what dropped it,
-// even when the row of its connect showed allow: here the queue could not
-// prove the program, so a deny rule by program stops it (rule 1), while
-// the connect's row, which proved curl, was allowed by the mode. A drop
-// the connect's row already showed adds no row; a drop by the fail action
-// is shown as decided by fail.
+// A flow the queue dropped is logged as dropped, with what dropped it at
+// the moment it decided, even when the row of its connect showed allow:
+// here the queue could not prove the program, so a deny rule by program
+// stops it (rule 1), while the connect's row, which proved curl, was
+// allowed by the mode. A proven program's drop gets its own row too, and a
+// drop by the fail action is shown as decided by fail.
 func TestObserverLogsTheQueuesDrop(t *testing.T) {
 	st, dir := openLog(t)
 	o := &Observer{Log: st, Rules: rulesFrom(t, "[[rule]]\nprogram = \"/usr/bin/wget\"\naction = \"deny\"\n"+
@@ -536,15 +536,15 @@ func TestObserverLogsTheQueuesDrop(t *testing.T) {
 	unknown := sensor.Event{Seen: seen, UID: 1000, NamesWhole: true,
 		IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}
 	o.Observe(curl)
-	o.Dropped(unknown, sensor.DropDecided)
+	o.Dropped(unknown, o.Decide(unknown), sensor.DropDecided)
 	denied := curl
 	denied.IP = netip.MustParseAddr("192.0.2.66")
 	o.Observe(denied)
-	o.Dropped(denied, sensor.DropDecided)
+	denied.Port = 444 // the queue's own row, not folded into the connect's
+	o.Dropped(denied, o.Decide(denied), sensor.DropDecided)
 	late := curl
 	late.Port = 8443
-	o.Dropped(late, sensor.DropFail)
-
+	o.Dropped(late, sensor.Decision{}, sensor.DropFail)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -553,6 +553,7 @@ func TestObserverLogsTheQueuesDrop(t *testing.T) {
 		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "allow", "mode", "silent-allow", 443},
 		{"unknown ()", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "rule", "silent-allow", 443},
 		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.66", "tcp", "deny", "rule", "silent-allow", 443},
+		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.66", "tcp", "deny", "rule", "silent-allow", 444},
 		{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "fail", "silent-allow", 8443},
 	}
 	if len(got) != len(want) {
@@ -592,21 +593,84 @@ func golden(t *testing.T, dir, path string) {
 	}
 }
 
-// A drop that nothing would hold back now (the rule that denied it was
-// removed before the row was written) is still logged as the deny it was,
-// decided by the mode, never as allow.
-func TestObserverLogsADropNothingHoldsBackNowAsDeny(t *testing.T) {
+// A drop names the rule as it stood when the queue decided, whatever the
+// rules say when the row is written: here the rule set has none now.
+func TestObserverLogsTheRuleAsItStoodAtTheDecision(t *testing.T) {
 	st, dir := openLog(t)
 	o := &Observer{Log: st}
 	o.Dropped(sensor.Event{Seen: time.Now(), UID: 1000, Comm: "curl",
 		Program: sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven},
-		IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}, sensor.DropDecided)
+		IP:      netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6},
+		sensor.Decision{Verdict: sensor.Drop, By: "rule", RuleVerdict: "deny", RuleOrigin: "local", RuleNumber: 3},
+		sensor.DropDecided)
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	got := connRows(t, dir)
-	want := connRow{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "mode", "silent-allow", 443}
+	want := connRow{"/usr/bin/curl", "1000", "out", "", "unknown", "192.0.2.1", "tcp", "deny", "rule", "silent-allow", 443}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("rows %+v, want %+v", got, want)
 	}
+	var number int
+	if err := readOnly(t, dir).QueryRow("SELECT rule_number FROM connections").Scan(&number); err != nil || number != 3 {
+		t.Fatalf("rule number %d (%v), want 3", number, err)
+	}
+}
+
+// A flood of flows dropped as they came is logged as one summary row per
+// account and cause: a deny by fail that counts them from the first to the
+// last, not one row per packet.
+func TestObserverLogsAFloodAsOneSummaryRow(t *testing.T) {
+	st, dir := openLog(t)
+	o := &Observer{Log: st}
+	first := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	o.DroppedMany(sensor.DropSummary{UID: 1000, UIDKnown: true, Cause: sensor.DropOverShare, Count: 100_000,
+		First: first, Last: first.Add(9 * time.Second)})
+	o.DroppedMany(sensor.DropSummary{Cause: sensor.DropQueueFull, Count: 2, First: first, Last: first})
+	o.DroppedMany(sensor.DropSummary{UID: 1000, UIDKnown: true, Cause: sensor.DropQueueFull})
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	type sum struct {
+		path, account, verdict, by, seen, last string
+		count                                  int
+	}
+	rows, err := readOnly(t, dir).Query(`SELECT p.path, c.account, c.verdict, c.decided_by, c.seen_at,
+		c.last_seen_at, c.repeat_count FROM connections c JOIN programs p ON p.id = c.program_id ORDER BY c.id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []sum
+	for rows.Next() {
+		var r sum
+		if err := rows.Scan(&r.path, &r.account, &r.verdict, &r.by, &r.seen, &r.last, &r.count); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	want := []sum{
+		{droppedOverShare, "1000", "deny", "fail", "2026-12-25T10:00:00Z", "2026-12-25T10:00:09Z", 100_000},
+		{droppedQueueFull, "", "deny", "fail", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z", 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d rows: %+v", len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// readOnly opens the closed log of dir to read it.
+func readOnly(t *testing.T, dir string) *sql.DB {
+	t.Helper()
+	u := url.URL{Scheme: "file", Path: filepath.Join(dir, store.FileName), RawQuery: "mode=ro&_busy_timeout=5000"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }

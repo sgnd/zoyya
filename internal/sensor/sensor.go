@@ -137,7 +137,18 @@ func (v Verdict) String() string {
 // it, and only the flow's addresses when it did not (an unknown program).
 // Decide is called from several goroutines at once and must not block.
 type Decider interface {
-	Decide(ev Event) Verdict
+	Decide(ev Event) Decision
+}
+
+// Decision is a Decider's verdict and what decided it, as the log names
+// it: By is "rule", "mode" or "list"; a rule's verdict ("deny", "ask",
+// "allow"), origin and number are set only when By is "rule".
+type Decision struct {
+	Verdict     Verdict
+	By          string
+	RuleVerdict string
+	RuleOrigin  string
+	RuleNumber  int
 }
 
 // DropCause is why a sensor dropped a flow it held.
@@ -150,15 +161,34 @@ const (
 	// DropFail: nothing decided it in time, and the fail action of the
 	// mode in force drops it (late, or its headers could not be read).
 	DropFail
+	// DropOverShare: its account held its whole share of the queue.
+	DropOverShare
+	// DropQueueFull: the queue was full, and the fail action of the mode
+	// in force drops it.
+	DropQueueFull
 )
+
+// DropSummary counts the flows of one account dropped for one cause, at
+// once as they came, between First and Last: they are never joined, so
+// neither their program nor their destination is known.
+type DropSummary struct {
+	UID         uint32
+	UIDKnown    bool // false: a kernel socket, or past the summary's bound
+	Cause       DropCause
+	Count       uint64
+	First, Last time.Time
+}
 
 // DropLogger logs the flows a sensor drops. A sink that is also a
 // DropLogger gets each held flow the sensor dropped, with the event the
-// verdict was made on: the program only when the sensor proved it, so the
-// log can show the verdict the flow really got. Dropped is called from
-// several goroutines at once and must not block.
+// verdict was made on (the program only when the sensor proved it) and,
+// for DropDecided, the Decider's decision at that moment; and, for the
+// flows dropped as they came, one summary per account and cause per
+// interval. Both are called from several goroutines at once and must not
+// block.
 type DropLogger interface {
-	Dropped(ev Event, cause DropCause)
+	Dropped(ev Event, d Decision, cause DropCause)
+	DroppedMany(s DropSummary)
 }
 
 // Status is how one finding of a sensor stands.

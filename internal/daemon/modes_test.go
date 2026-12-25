@@ -64,7 +64,7 @@ func TestEachModeDecidesWhatNoRuleDoes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := tt.p
 			o := &Observer{Rules: rulesFrom(t, src), Facts: modeFacts{}, Policy: func() Policy { return p }}
-			if got := o.Decide(tt.ev); got != tt.want {
+			if got := o.Decide(tt.ev).Verdict; got != tt.want {
 				t.Errorf("Decide = %v, want %v", got, tt.want)
 			}
 		})

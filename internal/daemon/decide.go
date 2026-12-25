@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
+	"github.com/sgnd/zoyya/internal/store"
 )
 
 // decideLockWait bounds how long Decide waits for the observer's lock,
@@ -24,11 +26,17 @@ const decideLockWait = 20 * time.Millisecond
 // connect's row started, and until then the flow is decided by its
 // address. The observer's lock is held only to read the lookups' states,
 // and waited for at most decideLockWait; the rules are matched outside it.
-func (o *Observer) Decide(ev sensor.Event) sensor.Verdict {
-	if allow, _ := judge(o.policy(), ev, o.outcome(ev), o.Facts); allow {
-		return sensor.Accept
+func (o *Observer) Decide(ev sensor.Event) sensor.Decision {
+	out := o.outcome(ev)
+	allow, by := judge(o.policy(), ev, out, o.Facts)
+	d := sensor.Decision{Verdict: sensor.Drop, By: by}
+	if allow {
+		d.Verdict = sensor.Accept
 	}
-	return sensor.Drop
+	if by == byRule {
+		d.RuleVerdict, d.RuleOrigin, d.RuleNumber = out.Verdict.String(), out.Origin.String(), out.Number
+	}
+	return d
 }
 
 // outcome is the rule outcome of ev with its names as the lookups stand
@@ -59,35 +67,61 @@ func (o *Observer) outcome(ev sensor.Event) names.Outcome {
 // Dropped logs a flow the queue dropped (sensor.DropLogger), so the log
 // shows the verdict the flow got and not only the one its connect's row
 // showed. ev is the event the verdict was made on: the program only when
-// the queue proved it. A drop by the fail action is a deny decided by
-// fail. A drop by the decider is shown as the rule that holds ev back
-// shows it (deny or ask), or as a deny by the mode when nothing holds it
-// back now (a rule or a switch changed since). A drop of a proven program
-// that a rule or the mode holds back adds no row: its connect's row,
-// decided on the same program, shows it. Like Decide it never waits on
-// the observer's lock past decideLockWait, and the log's queue drops and
-// counts rather than block.
-func (o *Observer) Dropped(ev sensor.Event, cause sensor.DropCause) {
+// the queue proved it. Each drop gets its own row: by the decider, a deny
+// (or the ask of an ask rule) named as d decided it, the rule as it stood
+// then; by the fail action, a deny decided by fail. It never waits: the
+// log's queue drops and counts rather than block.
+func (o *Observer) Dropped(ev sensor.Event, d sensor.Decision, cause sensor.DropCause) {
 	if o.Log == nil {
 		return
 	}
 	if ev.Seen.IsZero() {
 		ev.Seen = time.Now()
 	}
-	if cause == sensor.DropFail {
-		row := o.rowOf(ev, names.Outcome{})
-		row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byFail, "", 0
-		o.Log.Observe(row)
-		return
-	}
-	out := o.outcome(ev)
-	row := o.rowOf(ev, out)
-	if allow, _ := judge(o.policy(), ev, out, o.Facts); allow {
-		row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byMode, "", 0
-	} else if ev.Program.Why == sensor.WhyProven {
-		return
+	row := o.rowOf(ev, names.Outcome{})
+	row.Verdict, row.DecidedBy, row.RuleOrigin, row.RuleNumber = "deny", byFail, "", 0
+	if cause == sensor.DropDecided && d.By != "" && d.By != byList {
+		row.DecidedBy = d.By
+		if d.By == byRule {
+			row.RuleOrigin, row.RuleNumber = d.RuleOrigin, d.RuleNumber
+			if d.RuleVerdict == "ask" {
+				row.Verdict = "ask"
+			}
+		}
 	}
 	o.Log.Observe(row)
+}
+
+// The program texts of a summary of flows dropped as they came: never
+// joined, so their program is not known; the cause stands where a known
+// cause of an unknown program does.
+const (
+	droppedOverShare = "unknown, dropped over its queue share"
+	droppedQueueFull = "unknown, dropped with the queue full"
+)
+
+// DroppedMany logs one summary of the flows of one account the queue
+// dropped as they came (sensor.DropLogger): one deny row decided by fail,
+// counting them from the first to the last, with no destination. A drop
+// with no account has an empty account, which only the log's admin reads.
+func (o *Observer) DroppedMany(s sensor.DropSummary) {
+	if o.Log == nil || s.Count == 0 {
+		return
+	}
+	path := droppedQueueFull
+	if s.Cause == sensor.DropOverShare {
+		path = droppedOverShare
+	}
+	account := ""
+	if s.UIDKnown {
+		account = strconv.FormatUint(uint64(s.UID), 10)
+	}
+	o.Log.Observe(store.Connection{
+		SeenAt: s.First, LastSeenAt: s.Last, Count: s.Count,
+		Account: account, Program: store.Program{Path: path}, Parents: []string{unknownParents},
+		Direction: "out", HostSource: "unknown", Verdict: "deny", DecidedBy: byFail,
+		Mode: string(o.policy().Mode),
+	})
 }
 
 // What decided a connection, as its row names it.

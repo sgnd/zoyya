@@ -7,7 +7,7 @@ import (
 )
 
 // verdictOf is the verdict on the queued flow f whose join gave res, took
-// after it was taken: the decider's, and the event it decided on. The
+// after it was taken: the decider's decision, and the event it decided on. The
 // decider gets the flow's own destination, and the program and names of
 // the joined socket only when the join proved them (or found a kernel
 // thread's connect, which the connection builder may name the kernel); any
@@ -15,10 +15,10 @@ import (
 // with no decider, past the decision deadline, or with headers that could
 // not be read gets undec, the verdict of the mode in force on a flow
 // nothing decided, and decided false.
-func verdictOf(d sensor.Decider, f flow, res joinResult, took time.Duration, undec sensor.Verdict) (v sensor.Verdict, ev sensor.Event, decided bool) {
+func verdictOf(d sensor.Decider, f flow, res joinResult, took time.Duration, undec sensor.Verdict) (dec sensor.Decision, ev sensor.Event, decided bool) {
 	ev = eventOf(f, res)
 	if d == nil || took > decisionDeadline || res.Why == joinNoPacket {
-		return undec, ev, false
+		return sensor.Decision{Verdict: undec}, ev, false
 	}
 	return d.Decide(ev), ev, true
 }

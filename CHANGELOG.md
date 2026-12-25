@@ -6,7 +6,7 @@ All notable changes to zoyya are listed here.
 
 ### 🐛 Fixed
 
-- **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow.
+- **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow. Flows dropped in a flood or with the queue full are counted in one row per account and cause every 10 seconds.
 
 ## v0.3.0
 

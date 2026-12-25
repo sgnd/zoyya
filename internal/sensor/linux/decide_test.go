@@ -14,9 +14,9 @@ type recordingDecider struct {
 	asked []sensor.Event
 }
 
-func (d *recordingDecider) Decide(ev sensor.Event) sensor.Verdict {
+func (d *recordingDecider) Decide(ev sensor.Event) sensor.Decision {
 	d.asked = append(d.asked, ev)
-	return d.v
+	return sensor.Decision{Verdict: d.v}
 }
 
 // The decider gets the flow's destination, whatever the socket's record
@@ -39,8 +39,8 @@ func TestVerdictAsksTheDeciderWithTheFlow(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &recordingDecider{v: sensor.Drop}
-			if v, _, _ := verdictOf(d, f, tt.res, 0, sensor.Accept); v != sensor.Drop {
-				t.Fatalf("verdict %v, want the decider's drop", v)
+			if dec, _, _ := verdictOf(d, f, tt.res, 0, sensor.Accept); dec.Verdict != sensor.Drop {
+				t.Fatalf("verdict %v, want the decider's drop", dec.Verdict)
 			}
 			got := d.asked[0]
 			if got.Program.Path != tt.program || got.NamesWhole != tt.whole {
@@ -63,14 +63,14 @@ func TestVerdictGivesWhatItCannotDecideTheFailAction(t *testing.T) {
 	f := flow{Src: local4, Dst: dest4, Proto: protoTCP}
 	for _, undecided := range []sensor.Verdict{sensor.Accept, sensor.Drop} {
 		d := &recordingDecider{v: sensor.Accept}
-		if v, _, _ := verdictOf(nil, f, joinResult{Why: joinNoSocket}, 0, undecided); v != undecided {
-			t.Fatalf("no decider: %v, want %v", v, undecided)
+		if dec, _, _ := verdictOf(nil, f, joinResult{Why: joinNoSocket}, 0, undecided); dec.Verdict != undecided {
+			t.Fatalf("no decider: %v, want %v", dec.Verdict, undecided)
 		}
-		if v, _, _ := verdictOf(d, f, joinResult{Why: joinNoSocket}, decisionDeadline+time.Millisecond, undecided); v != undecided || len(d.asked) != 0 {
-			t.Fatalf("past the deadline: %v, asked %d, want %v", v, len(d.asked), undecided)
+		if dec, _, _ := verdictOf(d, f, joinResult{Why: joinNoSocket}, decisionDeadline+time.Millisecond, undecided); dec.Verdict != undecided || len(d.asked) != 0 {
+			t.Fatalf("past the deadline: %v, asked %d, want %v", dec.Verdict, len(d.asked), undecided)
 		}
-		if v, _, _ := verdictOf(d, flow{}, joinResult{Why: joinNoPacket}, 0, undecided); v != undecided || len(d.asked) != 0 {
-			t.Fatalf("unreadable packet: %v, asked %d, want %v", v, len(d.asked), undecided)
+		if dec, _, _ := verdictOf(d, flow{}, joinResult{Why: joinNoPacket}, 0, undecided); dec.Verdict != undecided || len(d.asked) != 0 {
+			t.Fatalf("unreadable packet: %v, asked %d, want %v", dec.Verdict, len(d.asked), undecided)
 		}
 	}
 }
