@@ -107,7 +107,7 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 		return approved(k, t, req, need.Command) // need.Yes, checked above, is t here
 	}
 	return out.Errf(out.TierMissing,
-		"this is a bug in zoyya: no check of the safety tier runs yet in zoyyad; report it, no flag lifts this stop",
+		"this is a bug in Zoyya: no check of the safety tier runs yet in zoyyad; report it, no flag lifts this stop",
 		"%s is above read tier and zoyyad does not check that tier yet, so it does not run", req.Command)
 }
 
@@ -127,7 +127,7 @@ func confirmOf(k tier.Key, t tier.Tier) (tier.Confirm, bool) {
 func approved(k tier.Key, t tier.Tier, req api.Request, run string) *out.Error {
 	cf, ok := confirmOf(k, t)
 	if !ok {
-		return out.Errf(out.TierMissing, "this is a bug in zoyya: report it, no flag lifts this stop",
+		return out.Errf(out.TierMissing, "this is a bug in Zoyya: report it, no flag lifts this stop",
 			"%s was judged %s tier, which its row does not name", req.Command, t)
 	}
 	code := out.ConfirmRequired

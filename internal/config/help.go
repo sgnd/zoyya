@@ -42,7 +42,7 @@ func later(about string) string { return about + " (Coming soon: not in force ye
 // help is the text of every key, in the order of the spec's table: mode
 // first, then the keys of config.toml.
 var help = []KeyHelp{
-	{Key: "mode", About: "What zoyya does with a connection that no rule decides", Default: "silent-allow", Enumerated: true,
+	{Key: "mode", About: "What Zoyya does with a connection that no rule decides", Default: "silent-allow", Enumerated: true,
 		Choices: []Choice{
 			{"silent-allow", "let it pass and log it"},
 			{"silent-deny", "block it and log it; while zoyyad is gone only DNS and localhost pass (allow-dns, allow-localhost)"},
@@ -71,7 +71,7 @@ var help = []KeyHelp{
 		Choices: onOff("they connect without a rule", "they need a rule like any other program")},
 	{Key: "make-rules", About: later("Let a silent mode also write the rules it applies"), Default: "off", Enumerated: true,
 		Choices: onOff("each silent decision becomes a rule", "a silent decision writes no rule")},
-	{Key: "unknown-network", About: later("What to do on a network zoyya has not seen"), Default: "nothing", Enumerated: true,
+	{Key: "unknown-network", About: later("What to do on a network Zoyya has not seen"), Default: "nothing", Enumerated: true,
 		Choices: []Choice{
 			{"ask", "ask which profile to use"},
 			{"default", "use the default profile"},
@@ -81,7 +81,7 @@ var help = []KeyHelp{
 		Choices: onOff("a person or script of any account sees every account's connections; an AI agent sees its own", "an account sees its own connections")},
 	{Key: "agent-read", About: "Let an AI agent read the connection list", Default: "on", Enumerated: true,
 		Choices: onOff("an agent may read it, its own account's unless it runs as root", "an agent may not read it")},
-	{Key: "retention", About: "How long zoyya keeps the connection log", Default: "30d",
+	{Key: "retention", About: "How long Zoyya keeps the connection log", Default: "30d",
 		Choices: []Choice{{"SPAN", "a span such as 30d, up to 366d"}}},
 	{Key: "dns.resolver", About: later("The encrypted DNS resolver"), Default: "off",
 		Choices: []Choice{{"RESOLVER", "the address of a resolver, or off"}}},

@@ -608,7 +608,7 @@ func TestInstallRefusesATargetFolderOthersCanWrite(t *testing.T) {
 	for _, self := range []string{unpacked(t, "daemon v1"), filepath.Join(bin, "zoyya")} {
 		_, oe := Manager{Root: root, Sys: sys, Self: self}.Install(context.Background(), false)
 		wantCode(t, oe, out.ServiceDenied)
-		if !strings.Contains(oe.Message, bin+", where the install puts zoyya, can be written by every account") ||
+		if !strings.Contains(oe.Message, bin+", where the install puts Zoyya, can be written by every account") ||
 			!strings.Contains(oe.Hint, "sudo chmod go-w "+shellQuote(bin)) || strings.Contains(oe.Hint, "unpack") {
 			t.Fatalf("from %s: %q, hint %q", self, oe.Message, oe.Hint)
 		}

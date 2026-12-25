@@ -63,7 +63,7 @@ type pickChoice struct {
 // admin mark agrees with the tier table and with a run without admin rights
 // (tests pin both), and the first is read tier: Enter at once only looks.
 var pickChoices = []pickChoice{
-	{"See the state of zoyya", []string{"status"}, false},
+	{"See the state of Zoyya", []string{"status"}, false},
 	{"Install the service", []string{"service", "install"}, true},
 	{"Watch connections as they happen", []string{"connection", "list", "--follow"}, false},
 	{"See which programs connected", []string{"connection", "list", "--group", "program"}, false},

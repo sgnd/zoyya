@@ -81,7 +81,7 @@ func resolverCheck(off error) sensor.Check {
 	const untraced = "lookups over D-Bus (org.freedesktop.resolve1) and through nscd are not traced"
 	if off != nil {
 		return sensor.Check{Name: name, Message: "a name systemd-resolved gives a program over varlink is a name of others: " + off.Error() + "; " + untraced,
-			Fix: "run zoyyad on a kernel whose fentry programs load (BTF, as the kernels zoyya is tested on, 5.15 to 6.18, have)"}
+			Fix: "run zoyyad on a kernel whose fentry programs load (BTF, as the kernels Zoyya is tested on, 5.15 to 6.18, have)"}
 	}
 	return sensor.Check{Name: name, Status: sensor.OK, Message: "a name systemd-resolved gives a program over varlink is the program's own, " +
 		"and a reply that is lost or cut marks only that program's account; " + untraced}

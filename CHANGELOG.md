@@ -1,10 +1,10 @@
 # Changelog
 
-All notable changes to zoyya are listed here.
+All notable changes to Zoyya are listed here.
 
 ## v0.3.0
 
-**zoyya blocks: rules decide each connection, and two strict modes hold what no rule allows**
+**Zoyya blocks: rules decide each connection, and two strict modes hold what no rule allows**
 
 v0.3.0 is a minor release of the Linux program. Each new outgoing connection now waits for a decision by your rules and the mode, and the rule commands, `export` and `import` are built.
 

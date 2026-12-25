@@ -391,7 +391,7 @@ func rowsText(d listData, args api.ConnectionListArgs, limit int) string {
 				b.WriteString("A program started through a link is listed under the file it runs: --find with its name finds it too.\n")
 			}
 		} else {
-			b.WriteString("No connections yet: zoyya lists each connection once zoyyad has seen it.\n")
+			b.WriteString("No connections yet: Zoyya lists each connection once zoyyad has seen it.\n")
 		}
 	} else {
 		width := serverWidth(d.Connections)

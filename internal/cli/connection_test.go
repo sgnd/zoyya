@@ -114,7 +114,7 @@ func TestConnectionListText(t *testing.T) {
 
 func TestConnectionListTextWithNoRows(t *testing.T) {
 	r := runWith(t, pages(api.ConnectionListData{Accounts: "all"}), true, caller.Person, "connection", "list")
-	if r.code != 0 || r.stdout != "No connections yet: zoyya lists each connection once zoyyad has seen it.\n" {
+	if r.code != 0 || r.stdout != "No connections yet: Zoyya lists each connection once zoyyad has seen it.\n" {
 		t.Fatalf("exit %d %q", r.code, r.stdout)
 	}
 	r = runWith(t, pages(api.ConnectionListData{Accounts: "all"}), true, caller.Person, "connection", "list", "--find", "x")

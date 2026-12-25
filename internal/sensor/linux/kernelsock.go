@@ -129,7 +129,7 @@ func kernelSocketsCheck(marks, iter error) sensor.Check {
 	const (
 		name = "kernel sockets"
 		fix  = "use a kernel whose cgroup_sock_addr programs have bpf_sk_storage_get and whose UDP iterator " +
-			"programs load, as the kernels zoyya is tested on (5.15 to 6.18) do"
+			"programs load, as the kernels Zoyya is tested on (5.15 to 6.18) do"
 		without = ": no UDP socket counts as the kernel's own, so the flows of a tunnel such as WireGuard will show as an unknown program"
 	)
 	switch {

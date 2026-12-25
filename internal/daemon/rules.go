@@ -453,7 +453,7 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 	p, ok := c.Plan.(rulePlan)
 	w, isWriter := s.cfg.Store.(ConfigWriter)
 	if !ok || !isWriter {
-		return nil, out.Errf(out.TierMissing, "this is a bug in zoyya: report it", "the rule command has no plan")
+		return nil, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it", "the rule command has no plan")
 	}
 	if p.ch.Same {
 		return p.result(), nil

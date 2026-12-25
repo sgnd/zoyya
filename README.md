@@ -1,4 +1,4 @@
-# zoyya
+# Zoyya
 
 A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
 
@@ -27,10 +27,10 @@ A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya V
 | Group | Names |
 |---|---|
 | Built-in | `status` `config` `run` `export` `import` `update` `version` `schema` |
-| zoyya's own | `service` `connection` `request` `rule` `profile` `hostlist` `dns` |
-| About zoyya | `agent` `audit` `doctor` |
+| Zoyya's own | `service` `connection` `request` `rule` `profile` `hostlist` `dns` |
+| About Zoyya | `agent` `audit` `doctor` |
 
-- `zoyya` alone, typed by a person at a terminal, opens a short menu in plain words: the state of zoyya, the install, the connections, the checks and every command. Each choice shows the command under it, prints it again in full and then runs it, so the next time you can type it yourself. Pick with the arrow keys or a number, then Enter; q, Esc or Ctrl-C leave without running anything. The first choice only looks (`zoyya status`), and the install is marked as needing admin rights. Keys typed or pasted before the menu shows are dropped, so a pasted line cannot pick a choice. An AI agent, a pipe or `-o` gets `zoyya status` instead; a terminal where zoyya cannot tell a person from a script gets `zoyya --help`. A terminal that refuses single keys gets the menu with a number and Enter instead.
+- `zoyya` alone, typed by a person at a terminal, opens a short menu in plain words: the state of Zoyya, the install, the connections, the checks and every command. Each choice shows the command under it, prints it again in full and then runs it, so the next time you can type it yourself. Pick with the arrow keys or a number, then Enter; q, Esc or Ctrl-C leave without running anything. The first choice only looks (`zoyya status`), and the install is marked as needing admin rights. Keys typed or pasted before the menu shows are dropped, so a pasted line cannot pick a choice. An AI agent, a pipe or `-o` gets `zoyya status` instead; a terminal where Zoyya cannot tell a person from a script gets `zoyya --help`. A terminal that refuses single keys gets the menu with a number and Enter instead.
 - Ask any level for its next words with `--help`, for example `zoyya rule --help`. `zoyya --help` starts with five commands in order of first use, each of them built, with `sudo` in front of the one that needs admin rights.
 - The output is plain text at a terminal and one JSON envelope when piped. `-o json` or `-o text` decides either way.
 - Plain synonyms: `ls` for `list`, `rm` for `remove`, and the plurals of five nouns: `rules`, `profiles`, `connections`, `requests`, `hostlists`.
@@ -62,7 +62,7 @@ A change of a rule marked `--protected` needs `--yes`, and so does a removal of 
 | `zoyya export rules-backup.toml` | Writes the rules of this computer to a new file, as `rules.toml`, in the order of the file, with their ids and whether each is on. It never writes over a file. `--only rules` and `--kind user` say the same as leaving them out | anyone |
 | `sudo zoyya import rules-backup.toml` | Reads a file of rules and adds each at the end of `rules.toml` with a new id. A rule like a rule already there is left out and counted. It prints the one command that removes the added rules again | a person, whatever the rules are: a file may allow, or deny every connection |
 
-`--format` names the format of the file: `zoyya` (the default, what `export` writes), `lsrules` (a Little Snitch rule group file) or `lulu` (a LuLu export). The command line reads the file, at most 4 MiB and 20,000 rules, and `zoyyad` checks each rule again as it checks `rule create`. A rule of another format that zoyya cannot hold as it was meant (an unknown key or value, an incoming rule, a LuLu rule that ends at a time or has a scope) is skipped and named in a warning, never widened into a rule that matches more. A file that gives no rule zoyya can take is refused. `--dry-run` shows the rules that would be added and what the import would need. `--only settings` and the other kinds of `--kind` answer `NOT_BUILT`: Coming soon. Import adds rules only: the mode of a file is skipped, and the parts of a hand edit held for a person (below) are not applied by it yet.
+`--format` names the format of the file: `zoyya` (the default, what `export` writes), `lsrules` (a Little Snitch rule group file) or `lulu` (a LuLu export). The command line reads the file, at most 4 MiB and 20,000 rules, and `zoyyad` checks each rule again as it checks `rule create`. A rule of another format that Zoyya cannot hold as it was meant (an unknown key or value, an incoming rule, a LuLu rule that ends at a time or has a scope) is skipped and named in a warning, never widened into a rule that matches more. A file that gives no rule Zoyya can take is refused. `--dry-run` shows the rules that would be added and what the import would need. `--only settings` and the other kinds of `--kind` answer `NOT_BUILT`: Coming soon. Import adds rules only: the mode of a file is skipped, and the parts of a hand edit held for a person (below) are not applied by it yet.
 
 `zoyya connection list` marks a row a rule denied with `[denied by rule N]`, and `zoyya connection show` names that rule with the commands to check and remove it. The number is the rule's place when the row was written: check it with `zoyya rule show N` first.
 
@@ -89,7 +89,7 @@ Every mode change, and turning either switch on or off, needs a person: a strict
 What happens when `zoyyad` is gone:
 
 - It crashes, hangs or is stopped: 3 seconds after its last heartbeat the kernel applies the fail action of the mode: `silent-deny` and `block-all` let only the switches above through; `silent-allow` lets everything through. While `block-all` waits for its confirmation, the fail action is the one of the mode that comes back. systemd starts `zoyyad` again; a `block-all` that was not confirmed starts its 60 seconds again and then rolls back.
-- It cannot start again (a crash loop): a strict mode stays closed. The way out at the console, as root: `sudo rm -r /sys/fs/bpf/zoyya` detaches every program of `zoyyad` and opens the network; or reboot, which opens it until `zoyyad` runs again. Then fix `/etc/zoyya/rules.toml` or remove zoyya.
+- It cannot start again (a crash loop): a strict mode stays closed. The way out at the console, as root: `sudo rm -r /sys/fs/bpf/zoyya` detaches every program of `zoyyad` and opens the network; or reboot, which opens it until `zoyyad` runs again. Then fix `/etc/zoyya/rules.toml` or remove Zoyya.
 - At boot the network is open until `zoyyad` runs; a `zoyyad` that fails to start at boot leaves it open.
 
 `zoyya doctor` names each limit of the fail state on Linux in a line `sensor: fail state: …`. They are known limits, not faults:
@@ -137,7 +137,7 @@ Every command takes `--dry-run` where it changes something, and says what it wou
 A person-tier command (`service stop`, `service uninstall`, a `config set` that loosens) runs only after a person's yes, which `zoyyad` asks the system for: nothing in a request can carry it. On Linux, run the command with `sudo` at a terminal.
 
 - With polkit 125 or newer, `zoyyad` asks polkit about the calling process, with an admin's password each time (the action `io.github.sgnd.zoyya.confirm`, `auth_admin` in every session; no answer is kept for a later change). A desktop's polkit agent shows the prompt; at a plain terminal `zoyya` starts polkit's `pkttyagent` for itself, which asks on that terminal. A wrong password, a cancel, 60 seconds without an answer, or no polkit agent for the caller gives `NEEDS_PERSON`, and nothing changes: where polkit can ask, it is the only check. An older polkit is not used: it says yes to root without asking.
-- With no polkit, an older one, or a polkit that does not know zoyya's action, `zoyyad` asks for a typed code instead: `zoyya` prints the change and a six-letter code, and `zoyyad` reads the code from the caller's terminal device itself (a pseudo-terminal or a virtual console), never from standard input, and only after dropping what was typed before. This is weaker than a password: a program that can type into that terminal can answer it. `zoyya status` and `zoyya doctor` name the kind of check the machine has, what it stops and what it cannot.
+- With no polkit, an older one, or a polkit that does not know Zoyya's action, `zoyyad` asks for a typed code instead: `zoyya` prints the change and a six-letter code, and `zoyyad` reads the code from the caller's terminal device itself (a pseudo-terminal or a virtual console), never from standard input, and only after dropping what was typed before. This is weaker than a password: a program that can type into that terminal can answer it. `zoyya status` and `zoyya doctor` name the kind of check the machine has, what it stops and what it cannot.
 - An AI agent among the processes above the caller, and a caller whose processes could not all be looked at, get `NEEDS_PERSON` before any check runs. `sudo` does not clear that: the agent stays above it. A caller with no terminal gets `NEEDS_PERSON` when polkit cannot ask.
 - A yes holds for one request only: its id and the digest of its command and arguments, for 60 seconds, once. A request id never reaches the check twice. Every yes is an audit row with the kind of check; so is every refusal of a caller with admin rights, with the kind of check asked and why, and repeats of one kind within a minute share one row with a count. A refusal of an account without admin rights writes no row.
 
@@ -194,19 +194,19 @@ Needs Go, the release named on the `toolchain` line of `go.mod`. `make gate` bui
 
 ## License
 
-zoyya is free and open source under the
+Zoyya is free and open source under the
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You can use it
-for any purpose, at home or at work. If you change zoyya and give it to
+for any purpose, at home or at work. If you change Zoyya and give it to
 others, or let them use it over a network, you must share the source code
 of your version under the same license.
 
-Want to build zoyya into a closed-source product, or does your company
+Want to build Zoyya into a closed-source product, or does your company
 not allow AGPL software? A [commercial license](COMMERCIAL_LICENSE.md) is
 available. Contributors sign a short
 [Contributor License Agreement](CLA.md) once.
 
 The kernel (eBPF) programs in `bpf/` are under the GPL-2.0-only, with the
 licence file beside them and a [permission](bpf/LINKING.md) to ship them
-inside zoyya.
+inside Zoyya.
 
 © Sugeng Agung Suganda

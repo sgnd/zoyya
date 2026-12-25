@@ -34,7 +34,7 @@ func TestTopLevelHelpHasStartHereAndTheGroups(t *testing.T) {
 			}
 			last += i
 		}
-		for _, h := range []string{"Built-in", "zoyya's own", "About zoyya"} {
+		for _, h := range []string{"Built-in", "Zoyya's own", "About Zoyya"} {
 			if !strings.Contains(r.stdout, h) {
 				t.Errorf("help lacks the group %q", h)
 			}

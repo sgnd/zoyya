@@ -620,7 +620,7 @@ func namesCheck(off error, resolvers []netip.Addr, gave uint64, ign names.Ignore
 	const name = "host names"
 	if off != nil {
 		return sensor.Check{Name: name, Message: "no connection gets a host name: " + off.Error(),
-			Fix: "run zoyyad in the host's network namespace, on a kernel whose cgroup_skb programs load, as the kernels zoyya is tested on (5.15 to 6.18) do; " +
+			Fix: "run zoyyad in the host's network namespace, on a kernel whose cgroup_skb programs load, as the kernels Zoyya is tested on (5.15 to 6.18) do; " +
 				"until then a rule by host name matches nothing, and a deny rule by address still holds"}
 	}
 	if len(resolvers) == 0 {

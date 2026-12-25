@@ -471,7 +471,7 @@ func (s *Server) judge(ctx context.Context, k tier.Key, ev Evaluator, c Call) (N
 		return n, nil
 	}
 	s.cfg.Log.Error("zoyyad refused a change its evaluator judged wrong", "command", c.Request.Command, "why", why)
-	return Need{}, out.Errf(out.TierMissing, "this is a bug in zoyya: report it, no flag lifts this stop",
+	return Need{}, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it, no flag lifts this stop",
 		"%s does not run: %s", c.Request.Command, why)
 }
 
