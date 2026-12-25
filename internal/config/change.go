@@ -34,13 +34,11 @@ func ModeLoosens(old, next rules.Mode) bool {
 	return next == rules.ModeBlockAll || modeStrictness(next) < modeStrictness(old)
 }
 
-// modeReleases are the releases that first carry the modes that hold back
-// or ask. The sensor of this release holds and blocks nothing, so until
-// then silent-allow decides every connection, whatever mode the files name.
+// modeReleases are the releases that first carry the modes this release
+// does not: ask. Until then silent-allow decides every connection when the
+// files name it.
 var modeReleases = map[rules.Mode]string{
-	rules.ModeSilentDeny: "v0.3.0",
-	rules.ModeBlockAll:   "v0.3.0",
-	rules.ModeAsk:        "v0.3.0",
+	rules.ModeAsk: "v0.4.0",
 }
 
 // ModeRelease returns the release that first carries mode m, or "" for a
@@ -48,16 +46,13 @@ var modeReleases = map[rules.Mode]string{
 func ModeRelease(m rules.Mode) string { return modeReleases[m] }
 
 // keysNotBuilt are the keys of config.toml whose behaviour this release does
-// not carry: the sensor holds and asks nothing, and no encrypted resolver
-// runs. The store keeps their values, so a hand edit is not lost, but nothing
+// not carry: the sensor asks nothing, and no encrypted resolver runs. The store keeps their values, so a hand edit is not lost, but nothing
 // reads them: `config set` refuses them and every answer says they are not
 // in force.
 var keysNotBuilt = map[string]bool{
 	"ask-scope":        true,
 	"allow-platform":   true,
 	"allow-installed":  true,
-	"allow-dns":        true,
-	"allow-localhost":  true,
 	"allow-simulators": true,
 	"make-rules":       true,
 	"unknown-network":  true,
@@ -104,6 +99,9 @@ type SettingChange struct {
 	Same bool
 	// Loosens: the change is not known to tighten, so it needs the person.
 	Loosens bool
+	// Confirm: the change is `config set mode block-all` while block-all
+	// waits for its confirmation; it ends the wait and writes nothing.
+	Confirm bool
 	// File is the file the change writes: rules.toml for the mode, else
 	// config.toml.
 	File string
@@ -167,6 +165,14 @@ func planMode(snap *Snapshot, text string) (SettingChange, error) {
 	if old == "" {
 		old = rules.ModeSilentAllow
 	}
+	if _, _, pending := snap.Rollback(); pending && old == rules.ModeBlockAll && m == rules.ModeBlockAll {
+		// The second set of block-all within its wait is its confirmation:
+		// person tier, as the first one was.
+		return SettingChange{
+			Key: "mode", Old: Value{Text: string(old)}, New: Value{Text: string(m)}, Loosens: true, Confirm: true,
+			File: RulesFile, Base: base, rules: cloneSet(snap.local),
+		}, nil
+	}
 	set := cloneSet(snap.local)
 	set.Mode = m
 	return SettingChange{
@@ -216,6 +222,12 @@ func splitList(text string) []string {
 // moved since the change was planned.
 func (s *Store) ApplyChange(ctx context.Context, ch SettingChange) (*Snapshot, error) {
 	if ch.Same {
+		return s.Current(), nil
+	}
+	if ch.Confirm {
+		if err := s.ConfirmMode(ctx); err != nil {
+			return nil, err
+		}
 		return s.Current(), nil
 	}
 	switch ch.File {

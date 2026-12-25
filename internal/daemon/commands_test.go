@@ -212,19 +212,53 @@ func TestStatusSaysModeProfileRulesGenerationFilesAndTheLastAuditRow(t *testing.
 	checkSnakeKeys(t, generic)
 }
 
-// The sensor of this release holds and blocks nothing: whatever mode the
-// files name, status shows silent-allow in force, fail open, and names the
-// mode the files set when it is not built yet.
+// status shows the mode in force and its fail action; ask, which is not
+// built, is shown apart as the mode set, with silent-allow in force.
 func TestStatusShowsOnlyTheModeInForce(t *testing.T) {
-	for mode, set := range map[string]string{
-		"silent-allow": "", "ask": "ask", "silent-deny": "silent-deny", "block-all": "block-all",
+	for mode, want := range map[string][3]string{
+		"silent-allow": {"silent-allow", "open", ""}, "ask": {"silent-allow", "open", "ask"},
+		"silent-deny": {"silent-deny", "closed", ""}, "block-all": {"block-all", "closed", ""},
 	} {
 		f := newFx(t, fxOpts{rules: "mode = \"" + mode + "\"\n"})
 		h := start(t, f.config(nil), nil)
 		sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
-		if sd.Mode != "silent-allow" || sd.FailAction != "open" || sd.ModeSet != set {
-			t.Errorf("%s: mode %q, fail action %q, set %q; want silent-allow, open, %q", mode, sd.Mode, sd.FailAction, sd.ModeSet, set)
+		if sd.Mode != want[0] || sd.FailAction != want[1] || sd.ModeSet != want[2] {
+			t.Errorf("%s: mode %q, fail action %q, set %q; want %q", mode, sd.Mode, sd.FailAction, sd.ModeSet, want)
 		}
+	}
+}
+
+// A person sets block-all: it is in force at once and waits for its
+// confirmation. status says so, with the mode that comes back and when,
+// and gives the fail action of that mode meanwhile. The same set again
+// confirms it; the confirmation is a person's too, and is in the audit.
+func TestConfigSetBlockAllWaitsAndASecondSetConfirmsIt(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n"})
+	yes := &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
+	if !d.Changed || d.Value != "block-all" || d.Waits == nil || d.Waits.To != "silent-allow" || d.Waits.At.IsZero() {
+		t.Fatalf("answer %+v", d)
+	}
+	sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
+	if sd.Mode != "block-all" || sd.FailAction != "open" || sd.Waits == nil || sd.Waits.To != "silent-allow" {
+		t.Fatalf("status while it waits: mode %q, fail %q, waits %+v", sd.Mode, sd.FailAction, sd.Waits)
+	}
+	// An agent cannot confirm it.
+	wantCode(t, h.mustCall(setReq("mode", "block-all", true)), out.NeedsPerson)
+	d = decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
+	if !d.Changed || d.Waits != nil {
+		t.Fatalf("the confirmation answered %+v", d)
+	}
+	sd = decodeData[api.StatusData](t, h.mustCall(request("status", false)))
+	if sd.Mode != "block-all" || sd.FailAction != "closed" || sd.Waits != nil {
+		t.Fatalf("status once confirmed: mode %q, fail %q, waits %+v", sd.Mode, sd.FailAction, sd.Waits)
+	}
+	if len(yes.calls) != 2 {
+		t.Fatalf("%d person checks; want one for the set and one for its confirmation", len(yes.calls))
+	}
+	if ch := changeRows(f.rows()); len(ch) != 4 || ch[2].Who != store.WhoPerson {
+		t.Fatalf("audit %+v; want the set and its confirmation, each with its outcome", ch)
 	}
 }
 
@@ -236,8 +270,8 @@ func TestStatusNamesTheImportCommandWhenPartsAreHeld(t *testing.T) {
 	f.cfg.Reload(context.Background())
 	h := start(t, f.config(nil), nil)
 	sd := decodeData[api.StatusData](t, h.mustCall(request("status", false)))
-	if sd.ModeSet != "silent-deny" {
-		t.Fatalf("mode set %q; the loosening edit must not be in force", sd.ModeSet)
+	if sd.Mode != "silent-deny" {
+		t.Fatalf("mode %q; the loosening edit must not be in force", sd.Mode)
 	}
 	var rf config.FileState
 	for _, fs := range sd.Files {
@@ -593,12 +627,11 @@ func TestConfigSetLooseningWaitsForThePersonCheck(t *testing.T) {
 	}
 }
 
-// The sensor of this release holds and blocks nothing, so every mode but
-// silent-allow answers NOT_BUILT and Coming soon, also the
-// mode the file already names: no person check lets one be written, and
-// none is asked.
+// ask is not built, so it answers NOT_BUILT and Coming soon, also when the
+// file already names it: no person check lets it be written, and none is
+// asked.
 func TestConfigSetOfAModeThatIsNotBuiltIsRefusedEvenForAPerson(t *testing.T) {
-	for _, mode := range []string{"silent-deny", "block-all", "ask"} {
+	for _, mode := range []string{"ask"} {
 		for _, file := range []string{"", "mode = \"" + mode + "\"\n"} {
 			f := newFx(t, fxOpts{rules: file})
 			yes := &fakePerson{yes: true}
@@ -1169,7 +1202,7 @@ func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
 func TestNotBuiltAnswersNameNoRelease(t *testing.T) {
 	release := regexp.MustCompile(`v[0-9]+\.[0-9]|later release|comes in v`)
 	var answers []*out.Error
-	for _, mode := range []string{"silent-deny", "block-all", "ask"} {
+	for _, mode := range []string{"ask"} {
 		h := start(t, newFx(t, fxOpts{}).config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 		answers = append(answers, h.mustCall(setReq("mode", mode, false)).Error)
 	}

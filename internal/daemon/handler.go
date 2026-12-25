@@ -197,7 +197,8 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 		// that is not built yet is shown apart, never as in force.
 		set := snap.Mode()
 		mode := config.ModeInForce(set)
-		sd.Mode, sd.FailAction = string(mode), config.FailAction(mode)
+		sd.Mode, sd.FailAction = string(mode), config.FailAction(config.ModeInForce(snap.FailMode()))
+		sd.Waits = modeWait(snap)
 		if set != mode {
 			sd.ModeSet = string(set)
 		}
@@ -210,6 +211,16 @@ func (s *Server) status(ctx context.Context, c Call) (any, *out.Error) {
 		sd.Files = snap.Files()
 	}
 	return sd, nil
+}
+
+// modeWait is the block-all of snap that waits for its confirmation, or
+// nil.
+func modeWait(snap *config.Snapshot) *api.ModeWait {
+	to, at, pending := snap.Rollback()
+	if !pending {
+		return nil
+	}
+	return &api.ModeWait{To: string(to), At: at}
 }
 
 // namesData is the sensor's check of complete host names, for status.

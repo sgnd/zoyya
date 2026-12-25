@@ -102,6 +102,16 @@ func (s *Snapshot) Rollback() (to rules.Mode, deadline time.Time, pending bool) 
 	return to, s.rollback.deadline, true
 }
 
+// FailMode is the mode whose fail action holds while zoyyad is gone: the
+// mode in force, or, while block-all waits for its confirmation, the mode
+// that comes back.
+func (s *Snapshot) FailMode() rules.Mode {
+	if to, _, pending := s.Rollback(); pending {
+		return to
+	}
+	return s.Mode()
+}
+
 // ConfirmMode confirms a block-all that waits for it: it stays, and becomes
 // the last good copy. The caller checks the person tier first, and calls it
 // inside store.Change, so the audit row is written before the change.
@@ -784,9 +794,15 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	// Only a write that sets another mode ends a block-all that waits for its
 	// confirmation. A rule write that keeps block-all does not confirm it:
 	// otherwise any change-tier write in the window would lock the network.
+	// A write that turns block-all on waits for its confirmation, as a hand
+	// edit does: the mode before comes back after RollbackAfter. The wait
+	// starts before the write, so the copy kept is the mode to go back to.
 	rb := s.rollback
-	if set.Mode != rules.ModeBlockAll {
+	switch {
+	case set.Mode != rules.ModeBlockAll:
 		s.rollback = nil
+	case s.rollback == nil && s.rules.applied.Mode != rules.ModeBlockAll:
+		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter)}
 	}
 	snap, err := commit(s, &s.rules, rulesFormat, data, base)
 	if err != nil {

@@ -15,8 +15,6 @@ var inertCases = map[string]string{
 	"ask-scope":        "host",
 	"allow-platform":   "on",
 	"allow-installed":  "on",
-	"allow-dns":        "off",
-	"allow-localhost":  "off",
 	"allow-simulators": "on",
 	"make-rules":       "on",
 	"unknown-network":  "ask",

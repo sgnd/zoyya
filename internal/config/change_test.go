@@ -278,20 +278,19 @@ func TestHelpCoversModeAndEveryKey(t *testing.T) {
 	}
 }
 
-// The sensor of this release holds and blocks nothing: silent-allow is in
-// force whatever mode the files name, every other mode names the release
-// that brings it, and its help says so instead of offering it.
-func TestOnlySilentAllowIsInForceUntilBlockingShips(t *testing.T) {
+// A mode that is not built (ask) names the release that brings it, and
+// silent-allow is in force meanwhile; its help says Coming soon instead of
+// offering it. A built mode's help never does.
+func TestOnlyAskWaitsForItsRelease(t *testing.T) {
 	for m, release := range map[rules.Mode]string{
-		rules.ModeSilentAllow: "", "": "",
-		rules.ModeSilentDeny: "v0.3.0", rules.ModeBlockAll: "v0.3.0", rules.ModeAsk: "v0.3.0",
+		rules.ModeSilentAllow: "", "": "", rules.ModeSilentDeny: "", rules.ModeBlockAll: "", rules.ModeAsk: "v0.4.0",
 	} {
 		if got := ModeRelease(m); got != release {
 			t.Errorf("release of %q: %q; want %q", m, got, release)
 		}
-		want := rules.ModeSilentAllow
-		if m == "" {
-			want = ""
+		want := m
+		if release != "" {
+			want = rules.ModeSilentAllow
 		}
 		if got := ModeInForce(m); got != want {
 			t.Errorf("in force when the files name %q: %q; want %q", m, got, want)
