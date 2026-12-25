@@ -161,6 +161,9 @@ func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 			}
 		}
 		return flowReply{Dst: "127.0.0.1:20000", Took: []int64{refused}}, nil, nil
+	case "floodas": // "UID MS": a process of that uid sends UDP to new ports for MS ms
+		uid, ms, _ := strings.Cut(arg, " ")
+		return floodAs(uid, ms)
 	case "many": // n TCP connects at 1,000 a second
 		n, err := strconv.Atoi(arg)
 		if err != nil {
@@ -728,5 +731,98 @@ func TestAFloodFromOneAccountIsDroppedBeforeTheQueue(t *testing.T) {
 	t.Logf("%d sends: %d refused, %d queued", n, refused, queued)
 	if refused == 0 || queued >= n || int64(queued)+refused > n {
 		t.Fatalf("%d sends: %d refused, %d queued; want the flood held back before the queue", n, refused, queued)
+	}
+}
+
+// floodAs starts a copy of the test binary as uid, in the helper's
+// network namespace and cgroup, that floods UDP sends for ms
+// milliseconds. The copy lies in a folder any account can read, since the
+// test binary's own folder may not be. Closing the closer waits for it.
+func floodAs(uid, ms string) (flowReply, []io.Closer, error) {
+	id, err := strconv.ParseUint(uid, 10, 32)
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	dir, err := os.MkdirTemp("", "zoyya-floodas-")
+	if err != nil {
+		return flowReply{}, nil, err
+	}
+	bin := filepath.Join(dir, "flood")
+	b, err := os.ReadFile(self)
+	if err == nil {
+		err = os.WriteFile(bin, b, 0o755)
+	}
+	if err == nil {
+		err = os.Chmod(dir, 0o755)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return flowReply{}, nil, err
+	}
+	cmd := exec.Command(bin, "-test.run=^$")
+	cmd.Env = append(withMode("udpflood"), "ZOYYA_FLOOD_MS="+ms)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(id), Gid: uint32(id)}}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(dir)
+		return flowReply{}, nil, err
+	}
+	return flowReply{PID: cmd.Process.Pid}, []io.Closer{closerFunc(func() error {
+		err := cmd.Wait()
+		return errors.Join(err, os.RemoveAll(dir))
+	})}, nil
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// udpFlood sends UDP to a new loopback port each time, as fast as it
+// goes, for ZOYYA_FLOOD_MS milliseconds.
+func udpFlood() error {
+	ms, err := strconv.Atoi(os.Getenv("ZOYYA_FLOOD_MS"))
+	if err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+	for i := 0; time.Now().Before(end); i++ {
+		_ = unix.Sendto(fd, []byte("x"), 0, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 10000 + i%50000})
+	}
+	return nil
+}
+
+// While one account floods the queue past its share, another account's
+// flows are still decided by the rules: a connect the decider drops does
+// not get through as an undecided flow. Only the flooding account's
+// packets past its share are dropped unasked.
+func TestAFloodOfOneAccountLeavesOthersDecided(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dropProgram{path: self}
+	s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+	c.do("floodas 65534 20000")
+	time.Sleep(3 * time.Second) // the flood fills its lane
+	for i := range 3 {
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("connect %d of root went through undecided during the flood", i)
+		}
+	}
+	msg := checkOf(s, queueCheckName).Message
+	t.Logf("doctor: %s", msg)
+	if !strings.Contains(msg, "held its share of the queue") {
+		t.Fatalf("the flood never passed its share: %q", msg)
 	}
 }
