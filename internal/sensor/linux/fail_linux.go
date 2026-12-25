@@ -31,19 +31,39 @@ func (s *Sensor) Beat() error {
 		s.live.failDNSAt = now
 		dnsErr = syncFailDNS(s.live.failDNS, s.failResolvers())
 	}
-	return errors.Join(writeBeat(s.live.fail, f), dnsErr)
+	return errors.Join(writeBeat(s.live.fail, f, s.queueDown.Load()), dnsErr)
 }
 
 // writeBeat writes the fail map's entry for this instant, with the fail
 // state f.
-func writeBeat(m *ebpf.Map, f sensor.FailState) error {
+//
+// queueDown writes the drop state (beatFor) and returns errQueueDown once
+// it is written.
+func writeBeat(m *ebpf.Map, f sensor.FailState, queueDown bool) error {
 	var ts unix.Timespec
 	// The programs read bpf_ktime_get_ns, which is CLOCK_MONOTONIC.
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		return fmt.Errorf("reading the monotonic clock: %w", err)
 	}
-	if err := m.Put(uint32(0), beatState(uint64(ts.Nano()), f)); err != nil {
+	st, down := beatFor(uint64(ts.Nano()), f, queueDown)
+	if err := m.Put(uint32(0), st); err != nil {
 		return fmt.Errorf("writing the heartbeat: %w", err)
+	}
+	return down
+}
+
+// writeDrop writes the drop state at once when the queue went down in a
+// strict mode, before its table goes: the programs then hold the mode
+// until the queue runs again or zoyyad restarts.
+func (s *Sensor) writeDrop() error {
+	f := s.failState() // before mu: failState takes it too
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil || !f.Closed {
+		return nil
+	}
+	if err := writeBeat(s.live.fail, f, true); !errors.Is(err, errQueueDown) {
+		return err
 	}
 	return nil
 }
