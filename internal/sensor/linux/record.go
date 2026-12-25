@@ -179,6 +179,8 @@ type records struct {
 	lost     uint64 // that count when the lineage last forgot
 	// dns reads the DNS ring into the names; nil: no names.
 	dns *dnsReader
+	// sends keeps each send with an address for the queue's join; nil: none.
+	sends *sends
 }
 
 // handle takes one record of the ring, seen at now. A process record goes
@@ -233,6 +235,9 @@ func (r *records) handle(raw []byte, now time.Time) error {
 		}
 		ev.Names = r.dns.tracker.Names(ev.Process, ev.IP, now)
 		ev.NamesWhole = r.dns.Whole(ev.UID, now)
+	}
+	if ev.Send && r.sends != nil {
+		r.sends.add(ev, c.time)
 	}
 	r.sink.Observe(ev)
 	return nil

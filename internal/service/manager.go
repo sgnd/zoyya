@@ -33,6 +33,9 @@ type Manager struct {
 	// Self is the path of the running zoyya: an install from an archive
 	// takes zoyyad from the same folder.
 	Self string
+	// RemoveTable removes zoyyad's nft table (QueueTable) on uninstall,
+	// once zoyyad has stopped; nil leaves nft alone, as in tests.
+	RemoveTable func() (bool, error)
 }
 
 // Layout says how zoyya was put on this computer.
@@ -373,6 +376,16 @@ func (m Manager) Uninstall(ctx context.Context, keepData bool) (UninstallResult,
 	}
 	if err := m.systemctl(ctx, "daemon-reload"); err != nil {
 		errs = append(errs, err)
+	}
+	if m.RemoveTable != nil {
+		// A clean stop removed it; this removes one a crash left.
+		removed, err := m.RemoveTable()
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if removed {
+			res.Removed = append(res.Removed, "nft table inet "+QueueTable)
+		}
 	}
 	remove := []string{PinFolder}
 	if !keepData {

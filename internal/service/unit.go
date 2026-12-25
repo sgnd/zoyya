@@ -42,6 +42,13 @@ var DataFolders = []string{"/etc/zoyya", "/var/lib/zoyya", "/run/zoyya"}
 // programs.
 const PinFolder = "/sys/fs/bpf/zoyya"
 
+// QueueTable is the name of zoyyad's nft table, `inet zoyya`, which sends
+// each new outgoing flow to zoyyad's queue. zoyyad adds it once it listens
+// on the queue and removes it on a clean stop; `service uninstall` removes
+// one a crash left behind. Its queue rule has the bypass flag, so a table
+// left with no zoyyad delays nothing.
+const QueueTable = "zoyya"
+
 // archiveMark is the first line of a unit `service install` wrote from an
 // archive: `service uninstall` removes the local files only under it.
 const archiveMark = "# Written by zoyya service install from an archive; zoyya service uninstall removes it."
