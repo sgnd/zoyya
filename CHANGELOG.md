@@ -4,6 +4,10 @@ All notable changes to Zoyya are listed here.
 
 ## Unreleased
 
+### 🔧 Changed
+
+- **Breaking: `zoyya schema` is the full catalogue:** its JSON now holds `name`, `version`, `contract`, `global_flags`, `envelope`, `exit_codes` and `error_codes`, and each command has `path`, `usage`, `short`, `example` and `runnable`. Each flag is an object with `name`, `shorthand`, `type` and `usage`. The `command` field of a command is now `path` and starts with `zoyya`, and `global_flags` holds objects in place of names: a program that reads the old fields must change. This is the shape Komando's `schema` has, so one docs generator reads both. A test fails when a command, flag or error code is in the code and not in the catalogue, or the other way round.
+
 ### 🐛 Fixed
 
 - **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow. Flows dropped in a flood or with the queue full are counted in one row per account and cause every 10 seconds.

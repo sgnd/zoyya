@@ -70,7 +70,7 @@ var rows = []row{
 		[]string{"zoyya update", "zoyya update --dry-run"}},
 	{"version", v010, "", "Show the zoyya version", nil,
 		[]string{"zoyya version", "zoyya version -o json"}},
-	{"schema", v010, "", "Print every command with its flags and safety tier", nil,
+	{"schema", v010, "", "Print every command, flag and error code", nil,
 		[]string{"zoyya schema", "zoyya schema -o json"}},
 	{"doctor", v010, "", "Check the installation and say how to fix it", nil,
 		[]string{"zoyya doctor", "zoyya doctor -o json"}},
