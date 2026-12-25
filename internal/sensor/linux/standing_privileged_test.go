@@ -4,6 +4,7 @@ package linux
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -52,16 +53,21 @@ func pingProbe(af int, dest netip.Addr) (send, connect string) {
 	// echoOn sends the echo on fd, to sa or, with sa nil, to the
 	// connected peer, and waits for the reply.
 	echoOn := func(fd int, sa unix.Sockaddr) string {
-		var err error
-		if sa == nil {
-			_, err = unix.Write(fd, echo)
-		} else {
-			err = unix.Sendto(fd, echo, 0, sa)
-		}
+		err := againOnEINTR(func() error {
+			if sa == nil {
+				_, err := unix.Write(fd, echo)
+				return err
+			}
+			return unix.Sendto(fd, echo, 0, sa)
+		})
 		if err != nil {
 			return why(err)
 		}
-		if _, _, err = unix.Recvfrom(fd, make([]byte, 64), 0); err != nil {
+		err = againOnEINTR(func() error {
+			_, _, err := unix.Recvfrom(fd, make([]byte, 64), 0)
+			return err
+		})
+		if err != nil {
 			if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 				return "no reply"
 			}
@@ -85,7 +91,7 @@ func pingProbe(af int, dest netip.Addr) (send, connect string) {
 	case err != nil:
 		connect = "socket: " + err.Error()
 	default:
-		if err = unix.Connect(fd, sa); err != nil {
+		if err = againOnEINTR(func() error { return unix.Connect(fd, sa) }); err != nil {
 			connect = why(err)
 		} else {
 			connect = echoOn(fd, nil)
@@ -95,6 +101,21 @@ func pingProbe(af int, dest netip.Addr) (send, connect string) {
 		_ = unix.Close(fd)
 	}
 	return send, connect
+}
+
+// againOnEINTR runs call again, a few times at most, while a signal cut it
+// short. The Go runtime signals its own threads (to preempt a goroutine,
+// for one), and a socket call with a timeout (SO_RCVTIMEO) is never
+// restarted after a signal: it fails with EINTR.
+func againOnEINTR(call func() error) error {
+	err := call()
+	for range 10 {
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+		err = call()
+	}
+	return err
 }
 
 // standingProbe tries every flow of failProbe, and a ping over IPv4 and

@@ -101,22 +101,21 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	defer nf.Close()
 
 	var workers sync.WaitGroup
-	conns := make([]*netlink.Conn, 0, queueWorkers)
-	defer func() {
-		for _, c := range conns {
-			_ = c.Close()
-		}
-	}()
+	srcs := make([]*liveSource, 0, queueWorkers)
 	for range queueWorkers {
 		c, err := dialDiag(o.netns)
 		if err != nil {
+			for _, src := range srcs {
+				src.close()
+			}
 			return err
 		}
-		conns = append(conns, c)
+		srcs = append(srcs, &liveSource{diag: c, s: s, q: q})
 	}
-	for _, c := range conns {
-		src := &liveSource{diag: c, s: s, q: q}
+	warmDiag(srcs[0].diag)
+	for _, src := range srcs {
 		workers.Go(func() {
+			defer src.close() // the worker owns its source: it may dial again
 			for {
 				j, ok := q.jobs.pop()
 				if !ok {
@@ -192,6 +191,26 @@ func dialDiag(netns int) (*netlink.Conn, error) {
 		return nil, fmt.Errorf("opening sock_diag: %w", err)
 	}
 	return c, nil
+}
+
+// warmTimeout bounds the first sock_diag requests of a queue.
+const warmTimeout = 5 * time.Second
+
+// warmDiag asks c once for TCP and once for UDP sockets, with no socket to
+// find, so the kernel loads the sock_diag modules of both before the first
+// join: loading one can take longer than diagTimeout, and a join past it is
+// unknown. A failure here is a failure of the joins later, so it is not
+// kept.
+func warmDiag(c *netlink.Conn) {
+	for _, p := range []uint8{protoTCP, protoUDP} {
+		if err := c.SetDeadline(time.Now().Add(warmTimeout)); err != nil {
+			return
+		}
+		_, _ = c.Execute(netlink.Message{
+			Header: netlink.Header{Type: sockDiagByFamily, Flags: netlink.Request | netlink.Dump},
+			Data:   append(diagRequest(afInetDiag, p, nil), portFilter(0)...),
+		})
+	}
 }
 
 // ownCgroup is the level and id of the cgroup whose sockets skip the queue.
@@ -370,11 +389,47 @@ func inNetns(netns int, f func() error) error {
 }
 
 // liveSource is the join's view of the kernel for one worker: its own
-// sock_diag socket, and the sensor's maps.
+// sock_diag socket, and the sensor's maps. Only its worker uses it.
 type liveSource struct {
-	diag *netlink.Conn
+	diag *netlink.Conn // nil after a failed request, until the next one dials
 	s    *Sensor
 	q    *queue
+}
+
+// execute sends m on the source's sock_diag socket and reads its answer
+// within diagTimeout. A request that failed, other than with ENOENT (no
+// such socket), may leave its answer on the socket, which the next request
+// would read as its own: the netlink library then fails it with a
+// mismatched sequence, and every request after it, so the socket is closed
+// and the next request dials a new one.
+func (l *liveSource) execute(m netlink.Message) ([]netlink.Message, error) {
+	if l.diag == nil {
+		c, err := dialDiag(l.q.o.netns)
+		if err != nil {
+			return nil, err
+		}
+		l.diag = c
+	}
+	msgs, err := l.exchange(m)
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		l.close()
+	}
+	return msgs, err
+}
+
+func (l *liveSource) exchange(m netlink.Message) ([]netlink.Message, error) {
+	if err := l.diag.SetDeadline(time.Now().Add(diagTimeout)); err != nil {
+		return nil, err
+	}
+	return l.diag.Execute(m)
+}
+
+// close closes the source's sock_diag socket.
+func (l *liveSource) close() {
+	if l.diag != nil {
+		_ = l.diag.Close()
+		l.diag = nil
+	}
 }
 
 // lookupTCP asks for the TCP socket with both ends of f. An IPv4 flow may
@@ -400,10 +455,7 @@ func mapped(f flow) flow {
 }
 
 func (l *liveSource) lookupTCPIn(family uint8, f flow) (diagSock, bool, error) {
-	if err := l.diag.SetDeadline(time.Now().Add(diagTimeout)); err != nil {
-		return diagSock{}, false, err
-	}
-	msgs, err := l.diag.Execute(netlink.Message{
+	msgs, err := l.execute(netlink.Message{
 		Header: netlink.Header{Type: sockDiagByFamily, Flags: netlink.Request},
 		Data:   diagRequest(family, protoTCP, &f),
 	})
@@ -429,10 +481,7 @@ func (l *liveSource) dumpUDP(f flow) ([]diagSock, error) {
 	}
 	var out []diagSock
 	for _, fam := range families {
-		if err := l.diag.SetDeadline(time.Now().Add(diagTimeout)); err != nil {
-			return nil, err
-		}
-		msgs, err := l.diag.Execute(netlink.Message{
+		msgs, err := l.execute(netlink.Message{
 			Header: netlink.Header{Type: sockDiagByFamily, Flags: netlink.Request | netlink.Dump},
 			Data:   append(diagRequest(fam, protoUDP, nil), portFilter(f.Src.Port())...),
 		})
