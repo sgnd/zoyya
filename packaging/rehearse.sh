@@ -390,7 +390,7 @@ if [ "$kind" = archive ]; then
 	chmod 0777 /usr/local/bin
 	expect 5 "$z" service install
 	has SERVICE_DENIED
-	has "/usr/local/bin, where the install puts zoyya, can be written by every account"
+	has "/usr/local/bin, where the install puts Zoyya, can be written by every account"
 	for p in /usr/local/bin/zoyya /usr/local/libexec/zoyya /etc/systemd/system/zoyyad.service; do
 		if [ -e "$p" ]; then fail "the refused install wrote $p"; else ok "the refused install wrote no $p"; fi
 	done

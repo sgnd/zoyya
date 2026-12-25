@@ -45,7 +45,7 @@ func unreachableChecks(cause error) []api.Check {
 	if errors.As(cause, &de) && de.Untrusted {
 		return []api.Check{
 			{Name: "socket folder", Status: api.CheckFail, Message: plain(cause.Error()),
-				Fix: "make the socket folder and the socket belong to root, with no write for other accounts; zoyya does not talk to a socket it cannot trust"},
+				Fix: "make the socket folder and the socket belong to root, with no write for other accounts; Zoyya does not talk to a socket it cannot trust"},
 			{Name: "daemon", Status: api.CheckFail, Message: "not tried: the socket is not trusted",
 				Fix: "fix the socket folder first, then run `zoyya doctor` again"},
 		}

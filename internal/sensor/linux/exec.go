@@ -167,7 +167,7 @@ func execCheck(full, share uint64, uid uint32, err error) sensor.Check {
 		return sensor.Check{Name: name, Message: "the count of processes without an exec record cannot be read: " + err.Error(),
 			Fix: "restart zoyyad; if the count still cannot be read, report it"}
 	case full == 0 && share == 0:
-		return sensor.Check{Name: name, Status: sensor.OK, Message: "every process zoyya saw start has an exec record"}
+		return sensor.Check{Name: name, Status: sensor.OK, Message: "every process Zoyya saw start has an exec record"}
 	}
 	var msg, fix string
 	if full > 0 {

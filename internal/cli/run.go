@@ -173,7 +173,7 @@ func commandOf(s scanned) string { return strings.Join(s.words, " ") }
 // not enforced yet, so the handler must not run.
 func notEnforced(l Leaf) *out.Error {
 	return out.Errf(out.TierMissing,
-		"this is a bug in zoyya: no check of the safety tier runs yet; report it, no flag lifts this stop",
+		"this is a bug in Zoyya: no check of the safety tier runs yet; report it, no flag lifts this stop",
 		"%s is above read tier and has no tier check, so it does not run", l.Command())
 }
 
@@ -181,7 +181,7 @@ func notEnforced(l Leaf) *out.Error {
 // what an agent may do with it, so it does not run.
 func noTier(l Leaf) *out.Error {
 	return out.Errf(out.TierMissing,
-		"this is a bug in zoyya: the command has no safety tier; report it, no flag lifts this stop",
+		"this is a bug in Zoyya: the command has no safety tier; report it, no flag lifts this stop",
 		"%s has no safety tier, so it does not run", l.Command())
 }
 

@@ -43,7 +43,7 @@ type Answer struct {
 
 // ErrActionUnknown says polkit does not know ActionID: its file is not
 // installed where this polkit reads actions.
-var ErrActionUnknown = errors.New("polkit does not know zoyya's action")
+var ErrActionUnknown = errors.New("polkit does not know Zoyya's action")
 
 // Bus is polkit on the system bus.
 type Bus interface {

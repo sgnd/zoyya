@@ -75,13 +75,13 @@ func (l *Linux) Confirm(ctx context.Context, c Challenge) (Kind, error) {
 	case ctx.Err() != nil:
 		return Polkit, ErrNoAnswer
 	case errors.Is(err, ErrActionUnknown):
-		return l.typed(ctx, c, p, "polkit does not know zoyya's action "+ActionID)
+		return l.typed(ctx, c, p, "polkit does not know Zoyya's action "+ActionID)
 	case err != nil:
 		return Polkit, fmt.Errorf("%w: polkit did not answer", ErrNoCheck)
 	case a.Authorized:
 		return Polkit, l.still(c, p)
 	case a.Challenge:
-		return Polkit, fmt.Errorf("%w: no agent of polkit answered for the caller; run the command with sudo at a terminal, where zoyya starts polkit's agent", ErrNoCheck)
+		return Polkit, fmt.Errorf("%w: no agent of polkit answered for the caller; run the command with sudo at a terminal, where Zoyya starts polkit's agent", ErrNoCheck)
 	}
 	return Polkit, fmt.Errorf("%w: polkit refused it", ErrRefused)
 }
@@ -130,7 +130,7 @@ func (l *Linux) polkitUsable(ctx context.Context) (bool, string) {
 	case polkitVersion(v) < MinPolkit:
 		return false, fmt.Sprintf("polkit %s is older than %d, which asks no password of root", plainText(v), MinPolkit)
 	case l.HasAction != nil && !l.HasAction():
-		return false, "polkit does not know zoyya's action: " + PolicyFile + " is not installed where polkit reads actions"
+		return false, "polkit does not know Zoyya's action: " + PolicyFile + " is not installed where polkit reads actions"
 	}
 	return true, ""
 }

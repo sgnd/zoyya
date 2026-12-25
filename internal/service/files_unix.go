@@ -21,7 +21,7 @@ import (
 type targetError struct{ folder, why string }
 
 func (e *targetError) Error() string {
-	return e.folder + ", where the install puts zoyya, " + e.why
+	return e.folder + ", where the install puts Zoyya, " + e.why
 }
 
 // maxProgram bounds the bytes read of one program of an archive.

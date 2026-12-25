@@ -51,7 +51,7 @@ func formatOf(data []byte) (int, error) {
 		case err != nil || n < 1:
 			return 0, fmt.Errorf("format must be a whole number from 2 up, not %.40q", value)
 		case n > Format:
-			return 0, fmt.Errorf("%w: the file is format %d and this zoyya reads up to format %d: update zoyya", ErrNewerFormat, n, Format)
+			return 0, fmt.Errorf("%w: the file is format %d and this Zoyya reads up to format %d: update Zoyya", ErrNewerFormat, n, Format)
 		case n == 1:
 			return 0, errors.New("format 1 has no format key: remove the line")
 		}

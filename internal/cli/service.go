@@ -21,8 +21,8 @@ const (
 // manager is the service manager of this system, or PLATFORM_UNSUPPORTED.
 func (c call) manager() (*service.Manager, *out.Error) {
 	if c.env.Service == nil {
-		return nil, out.Errf(out.PlatformUnsupported, "run zoyya's service on Linux; macOS and Windows come later",
-			"zoyya's service runs on Linux only for now")
+		return nil, out.Errf(out.PlatformUnsupported, "run Zoyya's service on Linux; macOS and Windows come later",
+			"Zoyya's service runs on Linux only for now")
 	}
 	return c.env.Service, nil
 }

@@ -183,7 +183,7 @@ func (s *Server) configSet(ctx context.Context, c Call) (any, *out.Error) {
 	ch, ok := c.Plan.(config.SettingChange)
 	w, isWriter := s.cfg.Store.(ConfigWriter)
 	if !ok || !isWriter {
-		return nil, out.Errf(out.TierMissing, "this is a bug in zoyya: report it", "config set has no plan")
+		return nil, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it", "config set has no plan")
 	}
 	data := api.ConfigSetData{
 		Key: ch.Key, OldValue: settingValue(ch.Key, ch.Old), Value: settingValue(ch.Key, ch.New), Changed: !ch.Same,

@@ -320,7 +320,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	namesErr := probeNames(k)
 	full, err := collectionSpec()
 	if errors.Is(err, fs.ErrNotExist) {
-		return s.failed(out.Errf(out.PlatformUnsupported, "install a release build of zoyya",
+		return s.failed(out.Errf(out.PlatformUnsupported, "install a release build of Zoyya",
 			"this build of zoyyad has no eBPF objects"))
 	}
 	if err != nil {
