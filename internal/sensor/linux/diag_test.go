@@ -35,11 +35,13 @@ func TestADiagSourceRecoversFromALateAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := &liveSource{diag: c, q: &queue{}}
-	defer func() {
-		if src.diag != nil {
-			_ = src.diag.Close()
-		}
-	}()
+	defer src.close()
+	switch _, ok, err := src.lookupTCP(f); {
+	case err != nil:
+		t.Fatal(err)
+	case !ok: // ENOENT: the kernel has no TCP sock_diag (CONFIG_INET_DIAG), as some test kernels
+		t.Skip("this kernel serves no TCP sock_diag")
+	}
 	if _, err := c.Send(netlink.Message{
 		Header: netlink.Header{Type: sockDiagByFamily, Flags: netlink.Request | netlink.Dump},
 		Data:   append(diagRequest(afInetDiag, protoTCP, nil), portFilter(f.Src.Port())...),
