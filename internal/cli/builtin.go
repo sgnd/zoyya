@@ -136,26 +136,34 @@ type schemaErrorCode struct {
 	Exit int    `json:"exit"`
 }
 
-// schemaExitCodes says what each exit status means.
+// schemaExitCodes says what each exit status means. A test holds its keys
+// to the Exit constants of internal/out.
 var schemaExitCodes = map[string]string{
 	"0": "success",
 	"1": "a local failure, or a part that is not built yet",
 	"2": "usage error, something invalid or unsupported",
 	"3": "not found or missing",
-	"4": "zoyyad or a list cannot be reached",
+	"4": "zoyyad does not answer, or a host list cannot be downloaded",
 	"5": "denied or failed",
 	"6": "needs a person's yes, a flag or admin rights",
 	"7": "timeout",
 	"8": "conflict with what is there",
 }
 
-// schemaEnvelope describes the one JSON object every command prints.
+// schemaEnvelope describes each field of the one JSON object every command
+// prints. A test holds its keys to the fields of out.Envelope and out.Meta.
 var schemaEnvelope = map[string]string{
-	"ok":      "bool: true on success",
-	"command": "the command that ran",
-	"data":    "the result of the command",
-	"error":   "{code, message, hint} when ok is false",
-	"meta":    "{contract, version, duration_ms}, and warnings and would_need when they apply",
+	"ok":               "true on success",
+	"command":          "the command that ran",
+	"data":             "the result of the command",
+	"error":            "{code, message, hint} when ok is false",
+	"meta":             "information about the run, not about its result",
+	"meta.contract":    "the version of the output contract",
+	"meta.version":     "the zoyya version that ran",
+	"meta.duration_ms": "how long the command took, in milliseconds",
+	"meta.warnings":    "what went wrong beside the result",
+	"meta.truncated":   "a list stopped at --limit and more rows exist",
+	"meta.would_need":  "on a dry run, every approval the real run needs",
 }
 
 func schemaFlags(names []string) []schemaFlag {

@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,13 +327,8 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 	if d.GlobalFlags[0] != (schemaFlagRow{"output", "o", "word", "text or json; JSON by default when piped"}) {
 		t.Errorf("first global flag = %+v", d.GlobalFlags[0])
 	}
-	if d.ExitCodes["6"] == "" || d.ExitCodes["0"] == "" || len(d.ExitCodes) != 9 {
-		t.Errorf("exit codes = %v", d.ExitCodes)
-	}
-	for _, k := range []string{"ok", "command", "data", "error", "meta"} {
-		if d.Envelope[k] == "" {
-			t.Errorf("envelope lacks %q", k)
-		}
+	if d.ExitCodes["4"] != "zoyyad does not answer, or a host list cannot be downloaded" {
+		t.Errorf("exit 4 = %q", d.ExitCodes["4"])
 	}
 }
 
@@ -371,6 +367,69 @@ func TestSchemaMatchesTheCode(t *testing.T) {
 		}
 	}
 	sameSet(t, "error codes", declaredCodes(t), gotCodes)
+
+	var gotExits []string
+	for n, meaning := range d.ExitCodes {
+		gotExits = append(gotExits, n)
+		if meaning == "" {
+			t.Errorf("exit %s has no meaning", n)
+		}
+	}
+	sameSet(t, "exit codes", declaredExits(t), gotExits)
+
+	var wantFields, gotFields []string
+	for _, typ := range []reflect.Type{reflect.TypeFor[out.Envelope](), reflect.TypeFor[out.Meta]()} {
+		for i := range typ.NumField() {
+			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			if typ.Name() == "Meta" {
+				name = "meta." + name
+			}
+			wantFields = append(wantFields, name)
+		}
+	}
+	for k, v := range d.Envelope {
+		gotFields = append(gotFields, k)
+		if v == "" {
+			t.Errorf("envelope field %s has no meaning", k)
+		}
+	}
+	sameSet(t, "envelope fields", wantFields, gotFields)
+}
+
+// declaredExits reads the value of every Exit constant in internal/out from
+// the source, so an exit status added there fails here until the catalogue
+// says what it means.
+func declaredExits(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "../out/out.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exits []string
+	for _, decl := range f.Decls {
+		g, ok := decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range g.Specs {
+			v := spec.(*ast.ValueSpec)
+			for i, id := range v.Names {
+				if !strings.HasPrefix(id.Name, "Exit") || i >= len(v.Values) {
+					continue
+				}
+				lit, ok := v.Values[i].(*ast.BasicLit)
+				if !ok {
+					t.Fatalf("exit constant %s is not a number literal", id.Name)
+				}
+				exits = append(exits, lit.Value)
+			}
+		}
+	}
+	if len(exits) < 9 {
+		t.Fatalf("read %d exit constants from internal/out; the reader is broken", len(exits))
+	}
+	return exits
 }
 
 // declaredCodes reads every constant of type Code in internal/out from the
