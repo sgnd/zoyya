@@ -1888,8 +1888,7 @@ static __always_inline void *send_buffer(struct msghdr *msg, __u64 *n)
 // the sender does and the other end does not. The record counts against
 // the program's account, so a flood of one account loses only its own
 // records. Every path runs on to the one end, with no return before it.
-SEC("fentry/unix_stream_sendmsg")
-int zoyya_resolver(__u64 *ctx)
+static __always_inline void resolver_send(__u64 *ctx)
 {
 	struct socket *sock = (struct socket *)ctx[0];
 	struct msghdr *msg = (struct msghdr *)ctx[1];
@@ -1972,6 +1971,14 @@ int zoyya_resolver(__u64 *ctx)
 				__sync_fetch_and_add(&a->full, 1);
 		}
 	}
+}
+
+// The body lies in resolver_send, as the DNS programs' lies in capture:
+// clang then lays the program's one exit last.
+SEC("fentry/unix_stream_sendmsg")
+int zoyya_resolver(__u64 *ctx)
+{
+	resolver_send(ctx);
 	return 0;
 }
 
