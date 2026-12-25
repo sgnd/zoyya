@@ -1944,7 +1944,7 @@ static __always_inline void resolver_send(__u64 *ctx)
 	}
 	if (likely(buf != 0)) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
-		if (likely(e != 0)) {
+		if (even(e != 0)) {
 			e->stream = stream;
 			e->uid = uid;
 			e->dir = dir;
