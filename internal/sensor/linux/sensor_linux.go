@@ -493,7 +493,11 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// sensor running; its doctor line says why.
 	qctx, stopQueue := context.WithCancel(ctx)
 	var qwg sync.WaitGroup
-	qwg.Go(func() { _ = runQueue(qctx, s, *s.queue, &s.queueStats) })
+	qo := *s.queue
+	if d, ok := sink.(sensor.Decider); ok && qo.decider == nil {
+		qo.decider = d
+	}
+	qwg.Go(func() { _ = runQueue(qctx, s, qo, &s.queueStats) })
 	defer qwg.Wait()
 	defer stopQueue()
 	return s.read(rd, recs)

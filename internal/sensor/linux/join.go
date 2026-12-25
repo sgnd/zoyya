@@ -87,6 +87,9 @@ type joinSource interface {
 	sentSince(cookie uint64, dst netip.AddrPort, proto uint8, t uint64, wait time.Duration) (sensor.Event, bool)
 	// kernelAfter is a run of the iterator that started at or after t.
 	kernelAfter(t uint64) snapshot
+	// connectSince is the record of the newest connect of cookie to dst
+	// by proc made at or after t, with its names; it waits up to wait.
+	connectSince(cookie uint64, dst netip.AddrPort, proto uint8, proc sensor.ProcessKey, t uint64, wait time.Duration) (sensor.Event, bool)
 }
 
 // joinFlow finds the socket that sent the packet of f, taken from the queue at
@@ -103,7 +106,7 @@ func joinFlow(src joinSource, f flow, taken uint64) joinResult {
 		if !ok {
 			return joinResult{Why: joinNoSocket}
 		}
-		return connected(src, f, s.Cookie)
+		return connected(src, f, s.Cookie, taken)
 	case protoUDP:
 		return joinUDP(src, f, taken)
 	}
@@ -145,7 +148,7 @@ func joinUDP(src joinSource, f flow, taken uint64) joinResult {
 				}
 			}
 		}
-		return connected(src, f, toDst[0].Cookie)
+		return connected(src, f, toDst[0].Cookie, taken)
 	case len(cands) > 1:
 		return joinResult{Why: joinMany}
 	}
@@ -163,8 +166,9 @@ func joinUDP(src joinSource, f flow, taken uint64) joinResult {
 // it must be to f's destination, on a socket the sensor saw made (or an
 // MPTCP subflow, which takes the owner of its MPTCP socket), and not a
 // kernel thread's connect on a kernel socket. The exec check is the
-// socket map's (socketOf).
-func connected(src joinSource, f flow, cookie uint64) joinResult {
+// socket map's (socketOf). The names come from the record of that connect
+// (withNames).
+func connected(src joinSource, f flow, cookie uint64, taken uint64) joinResult {
 	s, ok, err := src.socket(cookie)
 	if err != nil {
 		return joinResult{Why: joinFailed, Cookie: cookie}
@@ -196,9 +200,31 @@ func connected(src joinSource, f flow, cookie uint64) joinResult {
 		return joinResult{Why: joinNotCreated, Cookie: cookie}
 	}
 	if last.KernelThread && last.KernelSocket {
-		return joinResult{Why: joinKernelThread, Cookie: cookie}
+		// No program of an account; the event goes on, so the connection
+		// builder can name a mounted file server's reconnect "kernel".
+		return joinResult{Why: joinKernelThread, Cookie: cookie, Event: last}
 	}
-	return joinResult{Why: joinProven, Cookie: cookie, Event: last}
+	return joinResult{Why: joinProven, Cookie: cookie, Event: withNames(src, f, cookie, s, taken)}
+}
+
+// withNames is the last connect of s with the host names its record had,
+// when the reader read that record: the same process, to f's destination,
+// at the time of the socket's last connect, and no older than the
+// deadline. Else its names are not known (NamesWhole false): a connect the
+// reader kept no record of, or one so old that its names may have changed.
+// It waits for a record the reader may not have reached only for a recent
+// connect.
+func withNames(src joinSource, f flow, cookie uint64, s sensor.Socket, taken uint64) sensor.Event {
+	ev := s.Last
+	ev.Names, ev.NamesWhole = nil, false
+	since := sub(taken, uint64(decisionDeadline))
+	if s.LastTime < since {
+		return ev
+	}
+	if rec, ok := src.connectSince(cookie, f.Dst, f.Proto, ev.Process, s.LastTime, sendWait); ok {
+		ev.Names, ev.NamesWhole = rec.Names, rec.NamesWhole
+	}
+	return ev
 }
 
 // kernelOr names the socket the kernel's own when a run of the iterator

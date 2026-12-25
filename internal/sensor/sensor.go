@@ -105,12 +105,39 @@ type Socket struct {
 	// its connect.
 	Connected bool
 	Last      Event
+	// LastTime is the kernel's time of the last connect, in ns since boot.
+	// Last carries no host names: the kernel keeps none.
+	LastTime uint64
 }
 
 // Sink takes what a sensor sees.
 type Sink interface {
 	// Observe records one connection. It never blocks.
 	Observe(ev Event)
+}
+
+// Verdict is what happens to a flow the sensor holds.
+type Verdict uint8
+
+// The verdicts. The zero value lets the flow pass.
+const (
+	Accept Verdict = iota
+	Drop
+)
+
+func (v Verdict) String() string {
+	if v == Drop {
+		return "drop"
+	}
+	return "accept"
+}
+
+// Decider decides the flows a sensor holds. A sink that is also a Decider
+// gets each held flow: its event names the program when the sensor proved
+// it, and only the flow's addresses when it did not (an unknown program).
+// Decide is called from several goroutines at once and must not block.
+type Decider interface {
+	Decide(ev Event) Verdict
 }
 
 // Status is how one finding of a sensor stands.

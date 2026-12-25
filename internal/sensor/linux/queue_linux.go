@@ -21,9 +21,9 @@ import (
 	"github.com/sgnd/zoyya/internal/service"
 )
 
-// The queue (design, step 7). This build sends accept for every packet: it
-// joins each to its socket and program, and counts how, so the join and its
-// time are known before any verdict depends on them.
+// The queue (design, step 7). Each packet is joined to its socket and
+// program, then decided by the rules (verdictOf): a flow a rule holds back
+// is dropped, every other one accepted.
 const (
 	queueNum     = 2817 // the nfqueue number of the table's queue rule
 	queueLen     = 4096 // packets the kernel holds for zoyyad; more pass (fail-open)
@@ -55,6 +55,8 @@ type queueOptions struct {
 	num uint16
 	// joined, when set, gets each join and its time from queue to verdict.
 	joined func(flow, joinResult, time.Duration)
+	// decider decides each flow; nil: every flow passes.
+	decider sensor.Decider
 }
 
 // job is one packet taken from the queue.
@@ -79,8 +81,8 @@ type queue struct {
 	lastPkt  atomic.Int64 // unix ns of the last packet taken
 }
 
-// runQueue listens on the queue, then adds the nft table, and sends accept
-// for every packet until ctx ends. Then it removes the table first, answers
+// runQueue listens on the queue, then adds the nft table, and sends the
+// verdict of each packet until ctx ends. Then it removes the table first, answers
 // what is still queued, and closes. Any error before the table is added
 // leaves no table; the stats say why the queue does not run.
 func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats) (err error) {
@@ -269,19 +271,21 @@ func (q *queue) drain() {
 	}
 }
 
-// decide joins one packet and sends its verdict, accept. The verdict is
-// sent in a defer, so a join that fails, or panics, still answers.
+// decide joins one packet, decides it, and sends its verdict. The verdict
+// is sent in a defer, so a join or a decision that fails, or panics, still
+// answers: accept, as the mode in force does for an undecided flow.
 func (q *queue) decide(src joinSource, j job) {
 	res := joinResult{Why: joinNoPacket}
 	var f flow
+	v := sensor.Accept
 	defer func() {
 		if recover() != nil {
-			res = joinResult{Why: joinFailed}
+			res, v = joinResult{Why: joinFailed}, sensor.Accept
 		}
-		q.accept(j.id)
+		q.verdict(j.id, v)
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
-		q.stats.joined(res.Why, took)
+		q.stats.decided(res, v, took, took > decisionDeadline)
 		if q.o.joined != nil {
 			q.o.joined(f, res, took)
 		}
@@ -289,17 +293,26 @@ func (q *queue) decide(src joinSource, j job) {
 	var err error
 	if f, err = parseFlow(j.payload); err == nil {
 		res = joinFlow(src, f, j.taken)
+		v = verdictOf(q.o.decider, f, res, time.Since(j.at))
 	}
 }
 
-// accept sends the verdict accept for id, and once more if the first write
-// fails.
-func (q *queue) accept(id uint32) {
+// accept sends the verdict accept for id.
+func (q *queue) accept(id uint32) { q.verdict(id, sensor.Accept) }
+
+// verdict sends v for id, and once more if the first write fails. A drop
+// that the kernel never takes leaves the packet held until the queue
+// closes or the kernel's queue is full, which then passes it (fail-open).
+func (q *queue) verdict(id uint32, v sensor.Verdict) {
+	nv := nfqueue.NfAccept
+	if v == sensor.Drop {
+		nv = nfqueue.NfDrop
+	}
 	q.stats.count(&q.stats.verdicts)
-	if q.nf.SetVerdict(id, nfqueue.NfAccept) == nil {
+	if q.nf.SetVerdict(id, nv) == nil {
 		return
 	}
-	if q.nf.SetVerdict(id, nfqueue.NfAccept) != nil {
+	if q.nf.SetVerdict(id, nv) != nil {
 		q.stats.count(&q.stats.refused)
 	}
 }
@@ -438,3 +451,7 @@ func (l *liveSource) sentSince(cookie uint64, dst netip.AddrPort, proto uint8, t
 }
 
 func (l *liveSource) kernelAfter(t uint64) snapshot { return l.q.snaps.after(t, bootNS) }
+
+func (l *liveSource) connectSince(cookie uint64, dst netip.AddrPort, proto uint8, proc sensor.ProcessKey, t uint64, wait time.Duration) (sensor.Event, bool) {
+	return l.s.sends.connectSince(cookie, dst, proto, proc, t, wait)
+}

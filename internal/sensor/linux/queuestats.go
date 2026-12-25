@@ -29,21 +29,35 @@ const latencyKept = 4096
 type queueStats struct {
 	mu        sync.Mutex
 	why       [joinWhys]uint64
-	busy      uint64 // passed at once: every worker busy and the backlog full
-	verdicts  uint64 // verdicts sent
-	refused   uint64 // verdicts the kernel did not take
-	lost      uint64 // messages the kernel could not send to zoyyad (ENOBUFS): it passed those packets
+	program   [sensor.WhyProven]uint64 // joined sockets whose program is unknown, by the proof's cause
+	dropped   uint64                   // flows the rules held back
+	late      uint64                   // flows past the decision deadline, passed undecided
+	busy      uint64                   // passed at once: every worker busy and the backlog full
+	verdicts  uint64                   // verdicts sent
+	refused   uint64                   // verdicts the kernel did not take
+	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): it passed those packets
 	latencies [latencyKept]time.Duration
 	n         int // latencies written, up to latencyKept
 	next      int
 	off       error // why the queue does not run; nil while it does
 }
 
-func (s *queueStats) joined(w joinWhy, took time.Duration) {
+// decided counts one flow: how its join ended, why its program is
+// unknown when the join named a socket, its verdict, and its time.
+func (s *queueStats) decided(res joinResult, v sensor.Verdict, took time.Duration, late bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if w < joinWhys {
-		s.why[w]++
+	if res.Why < joinWhys {
+		s.why[res.Why]++
+	}
+	if w := res.Event.Program.Why; res.Why == joinProven && w < sensor.WhyProven {
+		s.program[w]++
+	}
+	if v == sensor.Drop {
+		s.dropped++
+	}
+	if late {
+		s.late++
 	}
 	s.latencies[s.next] = took
 	s.next = (s.next + 1) % latencyKept
@@ -97,8 +111,13 @@ func (s *queueStats) check() sensor.Check {
 			unknown = append(unknown, fmt.Sprintf("%s %d", joinWhy(w), n))
 		}
 	}
-	msg := fmt.Sprintf("%d new flow(s) queued and passed (this build decides nothing), p99 %s from queue to verdict; %d proven, %d the kernel's",
-		total, p99, s.why[joinProven], s.why[joinKernel])
+	for w, n := range s.program {
+		if n > 0 {
+			unknown = append(unknown, fmt.Sprintf("%s %d", programWhyNames[w], n))
+		}
+	}
+	msg := fmt.Sprintf("%d new flow(s) decided by the rules, %d dropped, %d past the deadline and passed, p99 %s from queue to verdict; %d proven, %d the kernel's",
+		total, s.dropped, s.late, p99, s.why[joinProven], s.why[joinKernel])
 	if len(unknown) > 0 {
 		msg += "; program unknown: " + strings.Join(unknown, ", ")
 	}

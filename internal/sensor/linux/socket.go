@@ -49,7 +49,7 @@ func socketOf(host sensor.Host, cookie uint64, e sockEntry, exec *execEntry) (se
 	if err != nil {
 		return sensor.Socket{}, err
 	}
-	sock.Connected, sock.Last = true, r.event
+	sock.Connected, sock.Last, sock.LastTime = true, r.event, r.time
 	switch {
 	case exec == nil:
 		r.kernel.NoExecRecord = true
