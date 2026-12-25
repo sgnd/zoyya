@@ -111,3 +111,17 @@ func TestAFailedRestartKeepsTheQueueDown(t *testing.T) {
 type failPolicy struct{ f sensor.FailState }
 
 func (p *failPolicy) FailState() sensor.FailState { return p.f }
+
+// A late flow counts as passed only when it passed: in a strict mode a
+// late flow is dropped, and doctor's "past the deadline and passed" stays 0.
+func TestALateFlowCountsAsPassedOnlyWhenItPassed(t *testing.T) {
+	st := &queueStats{}
+	st.decided(joinResult{}, sensor.Drop, time.Second, true)
+	if st.late != 0 || st.dropped != 1 {
+		t.Fatalf("late drop: late %d, dropped %d; want 0, 1", st.late, st.dropped)
+	}
+	st.decided(joinResult{}, sensor.Accept, time.Second, true)
+	if st.late != 1 {
+		t.Fatalf("late pass: late %d, want 1", st.late)
+	}
+}

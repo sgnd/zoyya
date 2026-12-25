@@ -86,6 +86,9 @@ func queueFlows() error {
 	return in.Err()
 }
 
+// bg carries the result of the helper's background connect (tcp4bg).
+var bg chan flowReply
+
 func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 	switch cmd {
 	case "tcp4", "tcp6", "own":
@@ -135,6 +138,32 @@ func queueFlow(cmd, arg string) (flowReply, []io.Closer, error) {
 		return r, []io.Closer{from, to}, err
 	case "reuse", "wildcard":
 		return twoOnOnePort(cmd)
+	case "tcp4bg": // a connect that goes on in the background; "tcp4wait" answers how it went
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return flowReply{}, nil, err
+		}
+		dst := ln.Addr().String()
+		bg = make(chan flowReply, 1)
+		go func() {
+			c, err := net.DialTimeout("tcp4", dst, 6*time.Second)
+			r := flowReply{Dst: dst}
+			if err != nil {
+				r.Err = err.Error()
+			} else {
+				r.Src = c.LocalAddr().String()
+				_ = c.Close()
+			}
+			bg <- r
+		}()
+		return flowReply{Dst: dst}, []io.Closer{ln}, nil
+	case "tcp4wait":
+		if bg == nil {
+			return flowReply{}, nil, errors.New("no background connect")
+		}
+		r := <-bg
+		bg = nil
+		return r, nil, nil
 	case "ping":
 		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.IPPROTO_ICMP)
 		if err != nil {
@@ -874,6 +903,81 @@ func TestAQueueThatEndsKeepsAStrictModeClosed(t *testing.T) {
 			}
 			if q.Status != sensor.OK || s.Beat() != nil {
 				t.Fatalf("restarted: queue line %+v; want it running again", q)
+			}
+		})
+	}
+}
+
+// holdDecider holds the first flow it is asked about until release is
+// closed, then drops it; it drops every other flow at once.
+type holdDecider struct {
+	asked   chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *holdDecider) Decide(sensor.Event) sensor.Verdict {
+	first := false
+	h.once.Do(func() { first = true; close(h.asked) })
+	if first {
+		<-h.release
+	}
+	return sensor.Drop
+}
+
+// A connect whose SYN the queue held when it ended does not get through
+// afterwards: its next SYN skips the connect hook (that ran once, while
+// zoyyad beat), so only the table can stop it. In a strict mode the table
+// then holds new flows closed until the queue runs again.
+func TestAConnectInFlightWhenTheQueueEndsDoesNotPass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		f    sensor.FailState
+	}{
+		{"silent-deny", sensor.FailState{Closed: true, AllowDNS: true}},
+		{"block-all", sensor.FailState{Closed: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(tc.f)
+			inject := make(chan error, 1)
+			h := &holdDecider{asked: make(chan struct{}), release: make(chan struct{})}
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), h, p, func(o *queueOptions) {
+				o.inject, o.restarts = inject, -1
+			})
+			done := make(chan struct{})
+			beats := make(chan struct{})
+			go func() {
+				defer close(beats)
+				tk := time.NewTicker(200 * time.Millisecond)
+				defer tk.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-tk.C:
+						_ = s.Beat()
+					}
+				}
+			}()
+			t.Cleanup(func() { close(done); <-beats })
+			c.do("tcp4bg")
+			select {
+			case <-h.asked: // its SYN waits in the queue
+			case <-time.After(5 * time.Second):
+				t.Fatal("the background connect never reached the decider")
+			}
+			inject <- errors.New("an injected reader error")
+			for end := time.Now().Add(5 * time.Second); !s.queueDown.Load(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatal("the queue did not end")
+				}
+			}
+			close(h.release)
+			if r := c.try("tcp4wait"); r.Err == "" {
+				t.Fatalf("a connect in flight when the queue ended got through to %s in %s", r.Dst, tc.name)
 			}
 		})
 	}
