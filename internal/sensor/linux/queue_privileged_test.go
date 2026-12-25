@@ -1351,3 +1351,75 @@ func TestAnUndecidedFlowIsDroppedInAStrictMode(t *testing.T) {
 		t.Fatalf("an undecided connect in an open mode: %s", r.Err)
 	}
 }
+
+// strictQueueHelper runs a sensor with the queue, in a strict mode, in the
+// network namespace ZOYYA_TEST_NETNS names, says "queued" once the queue
+// runs, and runs until it is killed.
+func strictQueueHelper() error {
+	ns, err := os.Open(os.Getenv("ZOYYA_TEST_NETNS"))
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true})
+	s := New(Options{Cgroup: os.Getenv("ZOYYA_SENSOR_TEST_CGROUP"), Queue: true,
+		queue: queueOptions{netns: int(ns.Fd()), own: os.Getenv("ZOYYA_TEST_OWN")}})
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(context.Background(), p) }()
+	go func() {
+		for range time.Tick(200 * time.Millisecond) {
+			_ = s.Beat()
+		}
+	}()
+	for end := time.Now().Add(10 * time.Second); !queueRuns(s); time.Sleep(20 * time.Millisecond) {
+		select {
+		case err := <-errc:
+			return err
+		default:
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("the queue did not start: %+v", s.Checks())
+		}
+	}
+	fmt.Println("queued")
+	return <-errc
+}
+
+// A zoyyad killed with SIGKILL in a strict mode leaves no one to read the
+// queue: no new flow passes after it, though nothing cleaned up.
+func TestAKilledSensorLeavesAStrictModeHeld(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	own := otherCgroup(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "-test.run=^$")
+	cmd.Env = append(os.Environ(), helperEnv+"=strictqueue", "ZOYYA_SENSOR_TEST_CGROUP="+path,
+		fmt.Sprintf("ZOYYA_TEST_NETNS=/proc/%d/ns/net", c.pid), "ZOYYA_TEST_OWN="+strings.TrimPrefix(own, rootCgroup))
+	cmd.Stderr = os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = service.RemoveQueueTable(int(c.netns.Fd())) }()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "queued\n" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("the sensor process said %q: %v", line, err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	for range 2 {
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("a connect to %s passed after a strict-mode zoyyad was killed", r.Dst)
+		}
+	}
+}

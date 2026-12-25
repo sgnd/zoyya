@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +151,48 @@ func TestAStrictModeWithNoQueueIsAFault(t *testing.T) {
 	} {
 		if got := downCheck(tc.c, tc.down, tc.f); got.Status != tc.want {
 			t.Errorf("%s: status %d, want %d (%s)", tc.name, got.Status, tc.want, got.Message)
+		}
+	}
+}
+
+// A queue that never started in a strict mode holds the mode in the kernel
+// too: the heartbeat is the drop state, so the hooks drop new connects but
+// the allow list even when the table of the start could not be written.
+// The beat still succeeds, so zoyyad stays up and a person can open the
+// mode again; and the queue's line fails.
+func TestAQueueThatNeverStartedHoldsAStrictMode(t *testing.T) {
+	s := New(Options{Queue: true, Log: io.Discard})
+	p := &failPolicy{f: sensor.FailState{Closed: true}}
+	s.policy = p
+	s.superviseQueue(context.Background(), queueOptions{}, func(context.Context, queueOptions) error {
+		return errors.New("no nfqueue")
+	})
+	if !s.queueAbsent.Load() {
+		t.Fatal("a strict mode with a queue that never started does not hold")
+	}
+	st, err := beatFor(uint64(100*time.Second), p.f, s.queueDown.Load() || s.queueAbsent.Load())
+	if !errors.Is(err, errQueueDown) || uint64(100*time.Second)-st.Heartbeat <= uint64(failAfter) {
+		t.Fatalf("beat %+v, %v; want the drop state", st, err)
+	}
+	if s.queueDown.Load() {
+		t.Fatal("a queue that never started fails the beat: zoyyad would restart in a loop")
+	}
+}
+
+// "Enabled" comes from systemd: is-enabled's answer, and an error running
+// it keeps the table (closed), since a stop that removes it opens a strict
+// mode for up to 3 seconds.
+func TestTheUnitIsEnabledAsSystemdSays(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, true},
+		{&exec.ExitError{}, false},
+		{errors.New("no systemctl"), true},
+	} {
+		if got := enabledFrom(func() error { return tc.err }); got != tc.want {
+			t.Errorf("is-enabled %v: enabled %v, want %v", tc.err, got, tc.want)
 		}
 	}
 }

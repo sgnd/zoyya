@@ -1,10 +1,12 @@
 package linux
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
+	"os/exec"
 	"slices"
 	"time"
 
@@ -206,13 +208,24 @@ func keepTable(f sensor.FailState, byError, enabled bool) bool {
 	return f.Closed && (byError || enabled)
 }
 
-// unitWants is the link that enabling the unit makes.
-const unitWants = "/etc/systemd/system/multi-user.target.wants/" + service.UnitName
-
-// unitEnabled tells whether zoyyad's unit is enabled.
+// unitEnabled tells whether zoyyad's unit is enabled, as systemd says
+// (`systemctl is-enabled`): a removal or an uninstall disables it before
+// the stop, a restart or an upgrade does not.
 func unitEnabled() bool {
-	_, err := os.Lstat(unitWants)
-	return err == nil
+	return enabledFrom(func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "systemctl", "is-enabled", "--quiet", service.UnitName).Run()
+	})
+}
+
+// enabledFrom reads the answer of is-enabled: exit 0 is enabled, another
+// exit is not; when it cannot run, the unit counts as enabled, so the
+// table stays and holds rather than open a strict mode.
+func enabledFrom(isEnabled func() error) bool {
+	err := isEnabled()
+	var exit *exec.ExitError
+	return err == nil || !errors.As(err, &exit)
 }
 
 // The limit of new flows of one unit (or of one uid with no unit) before

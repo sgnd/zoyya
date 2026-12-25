@@ -116,6 +116,10 @@ type Sensor struct {
 	// queueDown is set from the end of a queue that ran until a queue runs
 	// again; in a strict mode Beat then writes the drop state.
 	queueDown atomic.Bool
+	// queueAbsent is set when the queue never started in this Run: in a
+	// strict mode Beat then writes the drop state too, but does not fail,
+	// since a restart cannot bring a part the kernel lacks.
+	queueAbsent atomic.Bool
 	// log gets the queue's end, restart and refusals, for the journal.
 	log io.Writer
 	// sends are the recent sends with an address, for the queue's join.

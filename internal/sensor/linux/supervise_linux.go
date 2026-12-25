@@ -53,8 +53,13 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(co
 			// a queue, as before.
 			f := s.failState()
 			s.logf("zoyyad: queue: it did not start: %v; fail state %s", err, failName(f))
+			s.queueAbsent.Store(true)
 			if !f.Closed {
 				_, _ = service.RemoveQueueTable(o.netns)
+				return
+			}
+			if err := s.writeDrop(); err != nil {
+				s.logf("zoyyad: queue: writing the drop state: %v", err)
 			}
 			return
 		}
@@ -127,7 +132,7 @@ func downCheck(c sensor.Check, down bool, f sensor.FailState) sensor.Check {
 	}
 	if !down {
 		return sensor.Check{Name: c.Name, Status: sensor.Fail,
-			Message: "the queue does not run, so the rules do not decide flows in this strict mode; where the table of the start is in place it drops new flows but the allow list: " + c.Message,
+			Message: "the queue does not run, so the rules do not decide flows in this strict mode; the table of the start, where the kernel took it, and the fail map drop new flows but the allow list: " + c.Message,
 			Fix:     "zoyya doctor names what the kernel lacks; zoyya service read shows why the queue did not start"}
 	}
 	return sensor.Check{Name: c.Name, Status: sensor.Fail,
