@@ -33,9 +33,9 @@ Semver level: MINOR under 0.y.z, because the JSON of `zoyya schema` changed shap
 
 ### Known issues
 
-- A mode change reaches the queue within half a second. For that long after a change into a strict mode, a connection the full queue cannot hold still passes.
-- When `zoyyad` fails to start at boot, the network comes up open in every mode. This is on purpose, so that a failed start cannot lock the machine out.
-- Removing the package on a machine without the `nft` command leaves the queue's table in place until the next reboot. It holds a strict mode, but for DNS and localhost.
+- A mode change reaches the queue within half a second. For that long after a change into a strict mode, a connection the full queue cannot hold still passes. Nothing to do by hand: the mode holds after that half second.
+- When `zoyyad` fails to start at boot, the network comes up open in every mode until `zoyyad` runs. This is on purpose, so that a failed start cannot lock the machine out. `zoyya status` and `systemctl status zoyyad` show it; fix the cause and run `sudo systemctl restart zoyyad` to close it again.
+- Removing the package on a machine without the `nft` command leaves the queue's table in place until the next reboot. It keeps a strict mode closed, but for DNS and localhost. To open the network before the reboot, run `sudo nft delete table inet zoyya`, or reboot.
 
 ## v0.3.1
 
