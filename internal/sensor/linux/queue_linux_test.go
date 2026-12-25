@@ -179,20 +179,54 @@ func TestAQueueThatNeverStartedHoldsAStrictMode(t *testing.T) {
 	}
 }
 
-// "Enabled" comes from systemd: is-enabled's answer, and an error running
-// it keeps the table (closed), since a stop that removes it opens a strict
-// mode for up to 3 seconds.
-func TestTheUnitIsEnabledAsSystemdSays(t *testing.T) {
+// "Enabled" comes from systemd's text answer. Only a sure "disabled" (or
+// "masked") lets a stop remove the table; every other answer, a bus error,
+// a timeout or an exit with no answer keeps it, since a stop that removes
+// it opens a strict mode for up to 3 seconds.
+func TestTheUnitIsEnabledUnlessSystemdSaysDisabled(t *testing.T) {
+	exit1 := exec.Command("false").Run() // a real *exec.ExitError, exit 1
 	for _, tc := range []struct {
+		name string
+		out  string
 		err  error
 		want bool
 	}{
-		{nil, true},
-		{&exec.ExitError{}, false},
-		{errors.New("no systemctl"), true},
+		{"enabled", "enabled\n", nil, true},
+		{"static", "static\n", nil, true},
+		{"disabled", "disabled\n", exit1, false},
+		{"masked", "masked\n", exit1, false},
+		{"bus error", "", exit1, true},
+		{"timeout", "", context.DeadlineExceeded, true},
+		{"no systemctl", "", exec.ErrNotFound, true},
+		{"not found", "", exit1, true},
 	} {
-		if got := enabledFrom(func() error { return tc.err }); got != tc.want {
-			t.Errorf("is-enabled %v: enabled %v, want %v", tc.err, got, tc.want)
+		if got := enabledFrom(func() (string, error) { return tc.out, tc.err }); got != tc.want {
+			t.Errorf("%s: enabled %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// After a failed load the queue's line fails in a strict mode, so status
+// says degraded, and stays a known limit in an open mode.
+func TestAFailedLoadMakesTheQueueLineFailInAStrictMode(t *testing.T) {
+	for _, tc := range []struct {
+		f    sensor.FailState
+		want sensor.Status
+	}{
+		{sensor.FailState{Closed: true}, sensor.Fail},
+		{sensor.FailState{}, sensor.NotInstalled},
+	} {
+		s := New(Options{Queue: true, Log: io.Discard})
+		s.policy = &failPolicy{f: tc.f}
+		s.loadFailed(errors.New("no BTF"))
+		var got *sensor.Check
+		for _, c := range s.Checks() {
+			if c.Name == queueCheckName {
+				got = &c
+			}
+		}
+		if got == nil || got.Status != tc.want {
+			t.Errorf("closed %v: queue line %+v, want status %d", tc.f.Closed, got, tc.want)
 		}
 	}
 }

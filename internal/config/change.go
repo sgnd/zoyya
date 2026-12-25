@@ -39,7 +39,7 @@ func ModeLoosens(old, next rules.Mode) bool {
 // does not: ask. Until then silent-allow decides every connection when the
 // files name it.
 var modeReleases = map[rules.Mode]string{
-	rules.ModeAsk: "v0.4.0",
+	rules.ModeAsk: "v0.5.0",
 }
 
 // ModeRelease returns the release that first carries mode m, or "" for a

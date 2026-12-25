@@ -310,6 +310,26 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		s.policy = p
 		s.mu.Unlock()
 	}
+	// A strict mode holds from the start, before anything that can fail:
+	// the queue's table goes in before the kernel is probed, the programs
+	// load or the first heartbeat, so no failure of the sensor leaves the
+	// network open while zoyyad runs.
+	s.holdAtStart()
+	err := s.run(ctx, sink)
+	if err != nil && s.queue != nil && ctx.Err() == nil {
+		// The sensor did not load, or stopped early. zoyyad serves on, so
+		// the table follows the mode until it stops: every way back opens,
+		// and the queue's doctor line fails, so status says degraded.
+		s.loadFailed(err)
+		s.arm()
+		s.logf("zoyyad: the sensor does not run: %v; the queue's table follows the mode until zoyyad stops", err)
+		s.followAfterFailure(ctx)
+	}
+	return err
+}
+
+// run is Run's work once the policy is set and the start holds.
+func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	k := runningKernel{}
 	checks, missing := probe(k, s.cgroup)
 	s.addChecks(checks...)
@@ -376,9 +396,6 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if err := syncFailDNS(m.failDNS, s.failResolvers()); err != nil {
 		return s.failed(err)
 	}
-	// A strict mode holds from the start: the queue's table goes in before
-	// the first heartbeat, so the hooks never allow while no table holds.
-	s.holdAtStart()
 	if err := writeBeat(m.fail, s.failState(), false); err != nil {
 		return s.failed(err)
 	}

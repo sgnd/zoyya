@@ -214,8 +214,57 @@ func TestTheTableStaysOnlyWhereItHoldsAStrictMode(t *testing.T) {
 		{open, true, true, false},
 		{open, false, true, false},
 	} {
-		if got := keepTable(tc.f, tc.byError, tc.enabled); got != tc.keep {
+		asked := false
+		enabled := tc.enabled
+		if got := keepTable(tc.f, tc.byError, func() bool { asked = true; return enabled }); got != tc.keep {
 			t.Errorf("closed %v, by error %v, enabled %v: keep %v, want %v", tc.f.Closed, tc.byError, tc.enabled, got, tc.keep)
+		}
+		if asked && (!tc.f.Closed || tc.byError) {
+			t.Errorf("closed %v, by error %v: systemctl asked though its answer does not decide", tc.f.Closed, tc.byError)
+		}
+	}
+}
+
+// What a queue's end does with the table and the fail map. A strict mode
+// keeps the table while it must hold; when the unit is surely disabled (the
+// intended way out) it first sets the fail map open, then removes the
+// table, so no moment has the table gone and the fail map about to close
+// on a stale heartbeat. An open mode just removes the table.
+func TestAnEndOpensCleanlyOnlyWhenTheUnitIsDisabled(t *testing.T) {
+	strict, open := sensor.FailState{Closed: true}, sensor.FailState{}
+	for _, tc := range []struct {
+		name             string
+		f                sensor.FailState
+		byError, enabled bool
+		want             endAction
+	}{
+		{"strict, error", strict, true, false, endKeep},
+		{"strict, stop, enabled", strict, false, true, endKeep},
+		{"strict, stop, disabled", strict, false, false, endOpenThenRemove},
+		{"open, stop", open, false, true, endRemove},
+		{"open, error", open, true, true, endRemove},
+	} {
+		if got := endActionFor(tc.f, tc.byError, func() bool { return tc.enabled }); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// After a failed load, the table follows the mode: it goes for an open mode
+// and comes back for a strict one; nothing is done while it matches.
+func TestAfterAFailedLoadTheTableFollowsTheMode(t *testing.T) {
+	for _, tc := range []struct {
+		held   bool
+		closed bool
+		want   holdStep
+	}{
+		{true, true, holdNothing},
+		{true, false, holdRemove},
+		{false, true, holdWrite},
+		{false, false, holdNothing},
+	} {
+		if got := holdStepFor(tc.held, sensor.FailState{Closed: tc.closed}); got != tc.want {
+			t.Errorf("held %v, closed %v: %d, want %d", tc.held, tc.closed, got, tc.want)
 		}
 	}
 }
