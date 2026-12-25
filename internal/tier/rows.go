@@ -175,7 +175,7 @@ var confirmRows = map[Key][]Confirm{
 	{Scope: "rule", Verb: "remove"}: {
 		ruleProtected,
 		{TierDangerous, yes, "more than 3 rules are removed in one command"},
-		{TierPerson, "", "the rule is a deny or ask rule"},
+		{TierPerson, "", "the rule is a deny rule or an ask rule"},
 	},
 	{Scope: "rule", Area: "group", Verb: "edit"}: {
 		{TierPerson, "", "a group that holds deny rules is switched off (--off)"},

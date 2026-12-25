@@ -206,9 +206,9 @@ func ruleInvalid(err error) *out.Error {
 		for _, f := range ve.Faults {
 			msgs = append(msgs, "--"+f.Field+": "+f.Msg)
 		}
-		return out.Errf(out.RuleInvalid, "run `zoyya rule create --help` to see the fields", "%s", strings.Join(msgs, "; "))
+		return out.Errf(out.RuleInvalid, "see the fields with `zoyya schema`", "%s", strings.Join(msgs, "; "))
 	}
-	return out.Errf(out.RuleInvalid, "run `zoyya rule create --help` to see the fields", "the fields do not make a rule")
+	return out.Errf(out.RuleInvalid, "see the fields with `zoyya schema`", "the fields do not make a rule")
 }
 
 // planRules plans the write of next and names the state a person confirms.
@@ -235,7 +235,7 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		return Need{}, oe
 	}
 	if _, ok := a.Fields["off"]; ok {
-		return Need{}, out.Usage("--off is a flag of rule edit").WithHint("run `zoyya rule create --help` to see the fields")
+		return Need{}, out.Usage("--off is a flag of rule edit").WithHint("see the fields with `zoyya schema`")
 	}
 	snap := s.configSnapshot(ctx)
 	if snap == nil {
@@ -276,7 +276,7 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, oe
 	}
 	if len(a.Fields) == 0 {
-		return Need{}, out.Usage("rule edit needs a field to change, or --off").WithHint("run `zoyya rule edit --help` to see the fields")
+		return Need{}, out.Usage("rule edit needs a field to change, or --off").WithHint("see the fields with `zoyya schema`")
 	}
 	if oe := comingSoon(a.Fields); oe != nil {
 		return Need{}, oe
