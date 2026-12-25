@@ -21,6 +21,7 @@ import (
 	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -97,6 +98,13 @@ type Sensor struct {
 	// resolver's account exists (dnsReader.resolverOff).
 	resolverOff error
 
+	// moder tells the mode in force, whose fail action the fail map holds;
+	// nil: silent-allow. Run sets it from its sink.
+	moder sensor.Moder
+	// armed is closed once the fail state is in force (Armed).
+	armed   chan struct{}
+	armOnce sync.Once
+
 	queue      *queueOptions // nil: no queue
 	queueStats queueStats
 	// sends are the recent sends with an address, for the queue's join.
@@ -143,6 +151,7 @@ func New(o Options) *Sensor {
 		s.pins = &p
 	}
 	s.sends = newSends(decisionDeadline)
+	s.armed = make(chan struct{})
 	if o.Queue {
 		q := o.queue
 		s.queue = &q
@@ -184,6 +193,7 @@ func (s *Sensor) Checks() []sensor.Check {
 	if s.queue != nil {
 		checks = append(checks, s.queueStats.check())
 	}
+	checks = append(checks, failGapChecks()...)
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
 			replacedCheck(s.host.proofs.Counts()))
@@ -270,6 +280,13 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 // as the kernel wrote it, even when the process swapped its executable
 // since.
 func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
+	// A Run that ends, however, cannot hold zoyyad's start.
+	defer s.arm()
+	if m, ok := sink.(sensor.Moder); ok {
+		s.mu.Lock()
+		s.moder = m
+		s.mu.Unlock()
+	}
 	k := runningKernel{}
 	checks, missing := probe(k, s.cgroup)
 	s.addChecks(checks...)
@@ -332,7 +349,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// Before any link of this start attaches: the fail action of this
 	// build's mode and a fresh heartbeat, in place of whatever entry a
 	// pinned map kept. From here the decision loop keeps it fresh (Beat).
-	if err := writeBeat(m.fail); err != nil {
+	if err := writeBeat(m.fail, failActionOf(s.mode())); err != nil {
 		return s.failed(err)
 	}
 	// Also before any link attaches: the standing deny maps of
@@ -486,6 +503,7 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) },
 		dns: dns, sends: s.sends}
 	if s.queue == nil {
+		s.arm() // the fail map, the standing deny maps and every link are in place
 		return s.read(rd, recs)
 	}
 	// The queue runs while the reader does: it reads the sock map and the
@@ -498,10 +516,37 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	if d, ok := sink.(sensor.Decider); ok && qo.decider == nil {
 		qo.decider = d
 	}
-	qwg.Go(func() { _ = runQueue(qctx, s, qo, &s.queueStats) })
+	// Armed once the queue's table is in place too, or the queue ended
+	// without it; its doctor line then says why.
+	qo.ready = s.arm
+	qwg.Go(func() {
+		_ = runQueue(qctx, s, qo, &s.queueStats)
+		s.arm()
+	})
 	defer qwg.Wait()
 	defer stopQueue()
 	return s.read(rd, recs)
+}
+
+// Armed is closed once the fail state is in force in the kernel: the fail
+// map holds the fail action of the mode in force and a fresh heartbeat, the
+// standing deny maps are written, every program is attached, and the
+// queue's table is in place when the sensor runs the queue. It is also
+// closed once Run has ended without that (sensor.Armer).
+func (s *Sensor) Armed() <-chan struct{} { return s.armed }
+
+func (s *Sensor) arm() { s.armOnce.Do(func() { close(s.armed) }) }
+
+// mode is the mode in force, as the sink of Run tells it; silent-allow
+// before Run, or with a sink that does not tell.
+func (s *Sensor) mode() rules.Mode {
+	s.mu.Lock()
+	m := s.moder
+	s.mu.Unlock()
+	if m == nil {
+		return rules.ModeSilentAllow
+	}
+	return m.Mode()
 }
 
 // openNames makes the tracker of host names, reading DNS records from rd:

@@ -13,6 +13,8 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // bpfDir is the folder of the eBPF sources, from this package.
@@ -400,11 +402,12 @@ func TestOnlyFailClosedDenies(t *testing.T) {
 	if failOpen != 0 {
 		t.Errorf("failOpen is %d, want 0, the value of an entry nobody wrote", failOpen)
 	}
-	if got := beatState(42); got.Action != failOpen || got.Heartbeat != 42 {
-		t.Errorf("a beat writes %+v, want fail-open with the heartbeat", got)
+	if got := beatState(42, failActionOf(rules.ModeBlockAll)); got.Action != failOpen || got.Heartbeat != 42 {
+		t.Errorf("a beat in block-all writes %+v, want fail-open with the heartbeat", got)
 	}
 	// No code of the package makes another action: no conversion to
-	// failAction, and no Action field set but by beatState.
+	// failAction, failActionOf gives only failOpen, and no Action field is
+	// set but by beatState, with the action failActionOf gave.
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -418,7 +421,14 @@ func TestOnlyFailClosedDenies(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := string(b)
-		if strings.Contains(code, "failAction(") || strings.Count(code, "Action:") > strings.Count(code, "Action: failOpen") {
+		allowed := strings.Count(code, "Action: failOpen")
+		if f == "fail.go" {
+			if !strings.Contains(code, "func failActionOf(rules.Mode) failAction { return failOpen }") {
+				t.Errorf("fail.go: failActionOf gives an action other than failOpen")
+			}
+			allowed += strings.Count(code, "failState{Heartbeat: now, Action: a}")
+		}
+		if strings.Contains(code, "failAction(") || strings.Count(code, "Action:") > allowed {
 			t.Errorf("%s makes a fail action other than failOpen", f)
 		}
 	}

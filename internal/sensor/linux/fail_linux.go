@@ -8,7 +8,7 @@ import (
 )
 
 // Beat writes the heartbeat of zoyyad's decision loop into the fail map,
-// with the fail action of the mode. Only the decision loop calls it, after
+// with the fail action of the mode in force. Only the decision loop calls it, after
 // each pass, so a loop that is stuck stops the heartbeat even while every
 // other goroutine of zoyyad runs, and the programs then apply the fail
 // action after failAfter. Before the programs are loaded, and after Run
@@ -20,17 +20,18 @@ func (s *Sensor) Beat() error {
 	if s.live == nil {
 		return nil
 	}
-	return writeBeat(s.live.fail)
+	return writeBeat(s.live.fail, failActionOf(s.mode()))
 }
 
-// writeBeat writes the fail map's entry for this instant.
-func writeBeat(m *ebpf.Map) error {
+// writeBeat writes the fail map's entry for this instant, with the fail
+// action a.
+func writeBeat(m *ebpf.Map, a failAction) error {
 	var ts unix.Timespec
 	// The programs read bpf_ktime_get_ns, which is CLOCK_MONOTONIC.
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		return fmt.Errorf("reading the monotonic clock: %w", err)
 	}
-	if err := m.Put(uint32(0), beatState(uint64(ts.Nano()))); err != nil {
+	if err := m.Put(uint32(0), beatState(uint64(ts.Nano()), a)); err != nil {
 		return fmt.Errorf("writing the heartbeat: %w", err)
 	}
 	return nil

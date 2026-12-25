@@ -628,3 +628,91 @@ func TestZoyyadBeatsIntoTheSensor(t *testing.T) {
 		t.Fatal("a sensor without a kernel part got a write")
 	}
 }
+
+// armingSensor is a sensor whose kernel part holds a fail state: it is
+// armed once the test closes armed.
+type armingSensor struct {
+	sensor.Fake
+	armed chan struct{}
+}
+
+func (s *armingSensor) Armed() <-chan struct{} { return s.armed }
+
+// End-to-end check 9, zoyyad's part: under systemd zoyyad says it is ready
+// only once its sensor holds the fail state, so network-pre.target, which
+// the unit comes before, waits for it.
+func TestZoyyadIsReadyOnlyOnceTheFailStateIsArmed(t *testing.T) {
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	notifyPath := filepath.Join(dir, "n")
+	nc, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	env := map[string]string{"NOTIFY_SOCKET": notifyPath}
+	notify := service.NotifierFromEnv(func(k string) (string, bool) { v, ok := env[k]; return v, ok }, os.Getpid())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &armingSensor{armed: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir), s, notify, callers{})
+	}()
+
+	b := make([]byte, 64)
+	_ = nc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if n, err := nc.Read(b); err == nil {
+		t.Fatalf("%q before the fail state was armed", b[:n])
+	}
+	close(s.armed)
+	_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	n, err := nc.Read(b)
+	if err != nil || string(b[:n]) != "READY=1" {
+		t.Fatalf("after the arming: %q, %v; want READY=1", b[:n], err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A sensor that never arms cannot hold the start: zoyyad says it is ready
+// after armWait, serves, and doctor names the sensor's state.
+func TestZoyyadIsReadyAfterTheArmingWaitEnds(t *testing.T) {
+	old := armWait
+	armWait = 200 * time.Millisecond
+	t.Cleanup(func() { armWait = old })
+	dir, err := os.MkdirTemp("", "zd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	notifyPath := filepath.Join(dir, "n")
+	nc, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	env := map[string]string{"NOTIFY_SOCKET": notifyPath}
+	notify := service.NotifierFromEnv(func(k string) (string, bool) { v, ok := env[k]; return v, ok }, os.Getpid())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, filepath.Join(dir, "run", "zoyyad.sock"), storeOptions(dir), &armingSensor{armed: make(chan struct{})}, notify, callers{})
+	}()
+	b := make([]byte, 64)
+	_ = nc.SetReadDeadline(time.Now().Add(10 * time.Second))
+	n, err := nc.Read(b)
+	if err != nil || string(b[:n]) != "READY=1" {
+		t.Fatalf("%q, %v; want READY=1 after the wait", b[:n], err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
