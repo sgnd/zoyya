@@ -277,7 +277,7 @@ func (q *queue) drain() {
 func (q *queue) decide(src joinSource, j job) {
 	res := joinResult{Why: joinNoPacket}
 	var f flow
-	v := sensor.Accept
+	v, late := sensor.Accept, false
 	defer func() {
 		if recover() != nil {
 			res, v = joinResult{Why: joinFailed}, sensor.Accept
@@ -285,7 +285,7 @@ func (q *queue) decide(src joinSource, j job) {
 		q.verdict(j.id, v)
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
-		q.stats.decided(res, v, took, took > decisionDeadline)
+		q.stats.decided(res, v, took, late)
 		if q.o.joined != nil {
 			q.o.joined(f, res, took)
 		}
@@ -293,7 +293,9 @@ func (q *queue) decide(src joinSource, j job) {
 	var err error
 	if f, err = parseFlow(j.payload); err == nil {
 		res = joinFlow(src, f, j.taken)
-		v = verdictOf(q.o.decider, f, res, time.Since(j.at))
+		joined := time.Since(j.at)
+		late = joined > decisionDeadline
+		v = verdictOf(q.o.decider, f, res, joined)
 	}
 }
 

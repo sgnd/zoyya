@@ -42,19 +42,24 @@ func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) e
 		Hooknum: nftables.ChainHookOutput, Priority: nftables.ChainPriorityFilter, Policy: &accept})
 	// zoyyad's own sockets never wait on zoyyad.
 	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: ownExprs(ownLevel, ownID)})
-	protos := &nftables.Set{Table: t, Anonymous: true, Constant: true, KeyType: nftables.TypeInetProto}
-	if err := c.AddSet(protos, []nftables.SetElement{
-		{Key: []byte{protoTCP}}, {Key: []byte{protoUDP}}, {Key: []byte{protoICMP}}, {Key: []byte{protoICMPv6}},
-	}); err != nil {
-		return err
-	}
 	flood := &nftables.Set{Table: t, Name: "flood", KeyType: nftables.TypeUID, Dynamic: true,
 		HasTimeout: true, Timeout: floodLife}
 	if err := c.AddSet(flood, nil); err != nil {
 		return err
 	}
-	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: floodExprs(protos, flood)})
-	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: queueExprs(num, protos)})
+	// An anonymous set binds to one rule only, so each rule has its own.
+	for _, exprs := range []func(*nftables.Set) []expr.Any{
+		func(p *nftables.Set) []expr.Any { return floodExprs(p, flood) },
+		func(p *nftables.Set) []expr.Any { return queueExprs(num, p) },
+	} {
+		protos := &nftables.Set{Table: t, Anonymous: true, Constant: true, KeyType: nftables.TypeInetProto}
+		if err := c.AddSet(protos, []nftables.SetElement{
+			{Key: []byte{protoTCP}}, {Key: []byte{protoUDP}}, {Key: []byte{protoICMP}}, {Key: []byte{protoICMPv6}},
+		}); err != nil {
+			return err
+		}
+		c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: exprs(protos)})
+	}
 	return nil
 }
 
