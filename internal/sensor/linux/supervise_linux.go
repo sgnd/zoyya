@@ -47,9 +47,15 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(co
 	for try := 0; ; try++ {
 		err := run(ctx, o)
 		if !ran {
-			// It never ran (the kernel lacks a part): the table of the
-			// start goes, and the sensor runs without a queue, as before.
-			_, _ = service.RemoveQueueTable(o.netns)
+			// It never ran (the kernel lacks a part). In a strict mode the
+			// table of the start stays and holds, and the queue's line
+			// fails; in an open mode it goes, and the sensor runs without
+			// a queue, as before.
+			f := s.failState()
+			s.logf("zoyyad: queue: it did not start: %v; fail state %s", err, failName(f))
+			if !f.Closed {
+				_, _ = service.RemoveQueueTable(o.netns)
+			}
 			return
 		}
 		if ctx.Err() != nil {
@@ -112,11 +118,17 @@ func downEffect(f sensor.FailState) string {
 	return "new flows pass undecided, as the open mode fails"
 }
 
-// downCheck is the queue's doctor line c while the queue may be down: it
-// fails while a queue that ended holds a strict mode in its drop state.
+// downCheck is the queue's doctor line c: in a strict mode it fails while
+// no queue runs, whether one ended (down) or none started (c is not OK),
+// since the mode is then held by the kernel alone, not enforced by rules.
 func downCheck(c sensor.Check, down bool, f sensor.FailState) sensor.Check {
-	if !down || !f.Closed {
+	if !f.Closed || (!down && c.Status == sensor.OK) {
 		return c
+	}
+	if !down {
+		return sensor.Check{Name: c.Name, Status: sensor.Fail,
+			Message: "the queue does not run, so the rules do not decide flows in this strict mode; where the table of the start is in place it drops new flows but the allow list: " + c.Message,
+			Fix:     "zoyya doctor names what the kernel lacks; zoyya service read shows why the queue did not start"}
 	}
 	return sensor.Check{Name: c.Name, Status: sensor.Fail,
 		Message: "the queue ended, so the strict mode drops every new flow but its allow list until the queue runs again: " + c.Message,

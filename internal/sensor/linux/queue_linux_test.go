@@ -125,3 +125,30 @@ func TestALateFlowCountsAsPassedOnlyWhenItPassed(t *testing.T) {
 		t.Fatalf("late pass: late %d, want 1", st.late)
 	}
 }
+
+// Enforcement is off in a strict mode whenever no queue runs: one that
+// ended, and one that never started (the kernel lacks a part). The queue's
+// line then fails, so status says degraded and doctor tells the person. An
+// open mode keeps the line as it is.
+func TestAStrictModeWithNoQueueIsAFault(t *testing.T) {
+	strict, open := sensor.FailState{Closed: true}, sensor.FailState{}
+	notRunning := (&queueStats{off: errQueueNotStarted}).check()
+	running := (&queueStats{}).check()
+	for _, tc := range []struct {
+		name string
+		c    sensor.Check
+		down bool
+		f    sensor.FailState
+		want sensor.Status
+	}{
+		{"strict, ended", running, true, strict, sensor.Fail},
+		{"strict, never started", notRunning, false, strict, sensor.Fail},
+		{"strict, running", running, false, strict, sensor.OK},
+		{"open, never started", notRunning, false, open, sensor.NotInstalled},
+		{"open, ended", running, true, open, sensor.OK},
+	} {
+		if got := downCheck(tc.c, tc.down, tc.f); got.Status != tc.want {
+			t.Errorf("%s: status %d, want %d (%s)", tc.name, got.Status, tc.want, got.Message)
+		}
+	}
+}
