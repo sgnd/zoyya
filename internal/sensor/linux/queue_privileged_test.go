@@ -714,6 +714,9 @@ func TestAFullQueueDropsInAStrictMode(t *testing.T) {
 			var errs []error
 			var mu sync.Mutex
 			if err := nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(err error) int {
+				if ctx.Err() != nil { // the test closed the queue: its socket's errors end the reader
+					return 1
+				}
 				var op *netlink.OpError
 				if errors.As(err, &op) && op.Timeout() {
 					return 0
@@ -764,6 +767,48 @@ func TestAFullQueueDropsInAStrictMode(t *testing.T) {
 				t.Errorf("the queue's socket: %v", err)
 			}
 		})
+	}
+}
+
+// A switch the kernel refuses reaches the reader's error function, which
+// ends the queue in runQueue: here the switch names a queue this socket is
+// not bound to.
+func TestARefusedSwitchReachesTheErrorFunction(t *testing.T) {
+	_, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: queueNum, NetNS: int(c.netns.Fd()),
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(sensor.FailState{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nf.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refused := make(chan error, 1)
+	if err := nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(err error) int {
+		if ctx.Err() != nil {
+			return 1
+		}
+		var op *netlink.OpError
+		if errors.As(err, &op) && op.Timeout() {
+			return 0
+		}
+		select {
+		case refused <- err:
+		default:
+		}
+		return 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setFullAction(nf, queueNum+1, sensor.FailState{Closed: true}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-refused:
+		t.Logf("refused: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a switch of a queue this socket is not bound to was not refused")
 	}
 }
 

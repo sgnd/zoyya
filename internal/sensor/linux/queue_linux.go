@@ -170,7 +170,11 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		watchCtx, endWatch := context.WithCancel(runCtx)
 		watched := make(chan struct{})
-		go func() { defer close(watched); q.followFullAction(watchCtx, full, fatal) }()
+		go func() {
+			defer close(watched)
+			followFullAction(watchCtx, fullActionEvery, full, s.failState,
+				func(f sensor.FailState) error { return setFullAction(nf, o.num, f) }, fatal)
+		}()
 		defer func() { endWatch(); <-watched }()
 	}
 	stats.stop(nil)
@@ -193,35 +197,6 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		return errors.Join(cause, rmErr)
 	}
 	return rmErr
-}
-
-// fullActionEvery is how often the queue reads the mode for the action of
-// a full queue; a change reaches the kernel within it.
-const fullActionEvery = 500 * time.Millisecond
-
-// followFullAction keeps the kernel's action on a full queue at the fail
-// action of the mode in force, from applied (what the queue was opened
-// with), until ctx ends. A change the kernel refuses ends the queue
-// (fatal): the table goes, and the fail map holds the mode.
-func (q *queue) followFullAction(ctx context.Context, applied sensor.FailState, fatal context.CancelCauseFunc) {
-	tk := time.NewTicker(fullActionEvery)
-	defer tk.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tk.C:
-		}
-		f := q.s.failState()
-		if passesWhenFull(f) == passesWhenFull(applied) {
-			continue
-		}
-		if err := setFullAction(q.nf, q.o.num, f); err != nil {
-			fatal(fmt.Errorf("setting the action of a full queue: %w", err))
-			return
-		}
-		applied = f
-	}
 }
 
 // queueFlags are the queue's flags in a mode whose fail state is f: the

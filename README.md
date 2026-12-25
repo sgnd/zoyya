@@ -98,7 +98,7 @@ What happens when `zoyyad` is gone:
 |---|---|
 | `strict modes` | `silent-deny` and `block-all` fail closed 3 seconds after the last heartbeat; only DNS and localhost pass, as `allow-dns` and `allow-localhost` say |
 | `way out` | the way to open a closed network at the console without `zoyyad`: `sudo rm -r /sys/fs/bpf/zoyya`, or a reboot |
-| `queue full` | a connection the kernel cannot queue, or `zoyyad` cannot hold, is dropped in the strict modes, also loopback and DNS; it passes in `silent-allow` |
+| `queue full` | a connection the kernel cannot queue, or `zoyyad` cannot hold, is dropped in the strict modes, also loopback and DNS; it passes in `silent-allow`; a mode change reaches the queue within half a second |
 | `boot` | the network is open until `zoyyad` runs |
 | `failed start` | a `zoyyad` that fails to start at boot leaves the network open in every mode; a crash loop after it ran keeps a strict mode closed |
 | `crash` | connections waiting for a decision when `zoyyad` ends are dropped, also in a mode that fails open; the program's own retry then passes |

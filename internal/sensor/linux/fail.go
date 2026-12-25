@@ -1,6 +1,8 @@
 package linux
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -80,6 +82,40 @@ func undecided(f sensor.FailState) sensor.Verdict {
 // the fail map, with its allow list.
 func passesWhenFull(f sensor.FailState) bool { return !f.Closed }
 
+// fullActionEvery is how often the queue reads the mode for the action of
+// a full queue. A mode change reaches the kernel within it: for that long
+// after a change into a strict mode a full queue still passes, and after a
+// change out of one it still drops.
+const fullActionEvery = 500 * time.Millisecond
+
+// followFullAction keeps the kernel's action on a full queue at the fail
+// action of the mode in force (current), from applied (what the queue was
+// opened with), reading it every interval until ctx ends. It sends a
+// switch only when passesWhenFull changes. A switch that set refuses ends
+// the loop and goes to fatal, which ends the queue: the table goes, and
+// the fail map holds the mode.
+func followFullAction(ctx context.Context, every time.Duration, applied sensor.FailState,
+	current func() sensor.FailState, set func(sensor.FailState) error, fatal func(error)) {
+	tk := time.NewTicker(every)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+		f := current()
+		if passesWhenFull(f) == passesWhenFull(applied) {
+			continue
+		}
+		if err := set(f); err != nil {
+			fatal(fmt.Errorf("setting the action of a full queue: %w", err))
+			return
+		}
+		applied = f
+	}
+}
+
 // failGapChecks are the doctor lines of the places where the fail state on
 // Linux is weaker than the table of modes: known limits, not faults.
 //
@@ -94,7 +130,7 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), or reboot; then fix or remove zoyyad"),
 		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
-			"also loopback and DNS; it passes in silent-allow"),
+			"also loopback and DNS; it passes in silent-allow; a mode change reaches the queue within half a second"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+

@@ -1,7 +1,10 @@
 package linux
 
 import (
+	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +62,83 @@ func TestAFullKernelQueuePassesOnlyInAnOpenMode(t *testing.T) {
 		if got := passesWhenFull(tc.f); got != tc.open {
 			t.Errorf("%s: passesWhenFull %v, want %v", tc.name, got, tc.open)
 		}
+	}
+}
+
+// A mode change reaches the kernel's queue: followFullAction sets the
+// action of a full queue once the fail state turns closed, and again once
+// it turns open, and sends nothing while it stays the same.
+func TestTheFullActionFollowsAModeChange(t *testing.T) {
+	var mu sync.Mutex
+	cur := sensor.FailState{}
+	var sent []bool // passesWhenFull of each switch sent
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followFullAction(ctx, time.Millisecond, sensor.FailState{},
+			func() sensor.FailState { mu.Lock(); defer mu.Unlock(); return cur },
+			func(f sensor.FailState) error {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, passesWhenFull(f))
+				return nil
+			},
+			func(err error) { t.Errorf("fatal: %v", err) })
+	}()
+	waitSent := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			mu.Lock()
+			got := len(sent)
+			mu.Unlock()
+			if got >= n {
+				return
+			}
+		}
+		t.Fatalf("fewer than %d switches sent", n)
+	}
+	time.Sleep(20 * time.Millisecond) // unchanged: nothing sent
+	mu.Lock()
+	if len(sent) != 0 {
+		t.Errorf("sent %v with no mode change", sent)
+	}
+	cur = sensor.FailState{Closed: true}
+	mu.Unlock()
+	waitSent(1)
+	mu.Lock()
+	cur = sensor.FailState{}
+	mu.Unlock()
+	waitSent(2)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 2 || sent[0] || !sent[1] {
+		t.Fatalf("switches sent %v, want [false true] (closed, then open)", sent)
+	}
+}
+
+// A switch the queue refuses ends the queue: fatal gets the error, and the
+// loop stops, so the table goes and the fail map holds the mode.
+func TestARefusedSwitchEndsTheQueue(t *testing.T) {
+	refused := errors.New("refused")
+	var got error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followFullAction(context.Background(), time.Millisecond, sensor.FailState{},
+			func() sensor.FailState { return sensor.FailState{Closed: true} },
+			func(sensor.FailState) error { return refused },
+			func(err error) { got = err })
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loop goes on after a refused switch")
+	}
+	if !errors.Is(got, refused) {
+		t.Fatalf("fatal got %v, want the refusal", got)
 	}
 }
 
