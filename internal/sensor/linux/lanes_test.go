@@ -1,8 +1,12 @@
 package linux
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -136,5 +140,52 @@ func TestAPacketTheLanesCannotHoldGetsTheFailAction(t *testing.T) {
 		if r := l.push(job{id: uint32(i), acct: 1000}); r == fullLanes {
 			t.Fatalf("one account filled the backlog at packet %d", i)
 		}
+	}
+}
+
+// testAccounts is a table where alice (uid 1000) owns the subordinate uids
+// 100000 to 165535.
+func testAccounts(t *testing.T) *account.Table {
+	t.Helper()
+	dir := t.TempDir()
+	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
+	if err := os.WriteFile(passwd, []byte("root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subuid, []byte("alice:100000:65536\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return account.NewTable(passwd, subuid)
+}
+
+// One person holding many uids has one lane: their 20 subordinate uids
+// together hold one share, so they cannot fill the backlog for the
+// others, and another account still gets in.
+func TestOnePersonsUIDsShareOneLane(t *testing.T) {
+	acc, now := testAccounts(t), time.Now()
+	l := newLanes()
+	for i := range laneShare {
+		uid := uint32(100000 + i%20)
+		if got := l.push(job{id: uint32(i), acct: laneOf(acc, uid, now)}); got != pushed {
+			t.Fatalf("push %d of uid %d: %v", i, uid, got)
+		}
+	}
+	for _, uid := range []uint32{1000, 100000, 100019, 165535} {
+		if got := l.push(job{acct: laneOf(acc, uid, now)}); got != overShare {
+			t.Fatalf("uid %d past the person's share: %v, want over share", uid, got)
+		}
+	}
+	for _, uid := range []uint32{0, 1001, 99999, 165536} {
+		if got := l.push(job{acct: laneOf(acc, uid, now)}); got != pushed {
+			t.Fatalf("uid %d of another account: %v", uid, got)
+		}
+	}
+}
+
+// A packet with no socket uid has a lane of its own, apart from every
+// account, also from a range whose owner has no login.
+func TestNoUIDIsNoAccountsLane(t *testing.T) {
+	if laneOf(nil, 0, time.Now()) == noUID || noUID <= uint64(account.ID(1)<<32|0xffffffff) {
+		t.Fatalf("noUID %#x meets an account", noUID)
 	}
 }
