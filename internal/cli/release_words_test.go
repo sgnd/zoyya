@@ -73,6 +73,7 @@ func TestHumanTextNamesNoRelease(t *testing.T) {
 // A text built at run time shows up here though no source string holds it.
 func humanTexts(t *testing.T) map[string]string {
 	t.Helper()
+	t.Chdir(t.TempDir()) // export somename writes a file in the working folder
 	got := map[string]string{}
 	keep := func(name string, r ran) { got[name] = r.stdout + r.stderr }
 	pages := [][]string{{"--help"}, {"schema"}}

@@ -68,6 +68,24 @@ func TestServiceStopConfirmedIsRecordedThenStops(t *testing.T) {
 	}
 }
 
+// The person who confirms a stop learns that a strict mode stays closed
+// while zoyyad is stopped, and the commands that open the network again.
+func TestServiceStopTextSaysAStrictModeStaysClosed(t *testing.T) {
+	f, s, yes := newFx(t, fxOpts{}), &stopper{}, &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) { c.Stop, c.Person = s.stop, yes }), nil)
+	h.mustCall(request("service stop", false))
+	if len(yes.calls) != 1 {
+		t.Fatalf("challenges %+v", yes.calls)
+	}
+	text := yes.calls[0].Text
+	for _, want := range []string{"silent-deny", "block-all", "stays closed", "DNS and localhost",
+		"sudo zoyya service start", "sudo zoyya service uninstall"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("stop text %q lacks %q", text, want)
+		}
+	}
+}
+
 // A stop that cannot be recorded does not happen.
 func TestServiceStopWithoutALogDoesNotStop(t *testing.T) {
 	f, s := newFx(t, fxOpts{noLog: true}), &stopper{}
