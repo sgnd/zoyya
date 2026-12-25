@@ -1845,8 +1845,10 @@ int zoyya_kernel_udp(struct bpf_iter__udp *ctx)
 	return 0;
 }
 
-// even tells clang that cond is as likely true as false, so it lays both
-// ways before the program's one exit, not one of them after it.
+// likely tells clang that cond is mostly true: it lays the way that skips
+// the work as cold, at the end, where the one exit then stays last; even,
+// that cond is as likely true as false, for a cold path inside the work.
+#define likely(cond) __builtin_expect(!!(cond), 1)
 #define even(cond) __builtin_expect_with_probability(!!(cond), 1, 0.5)
 
 // is_resolver tells whether uid is the account of a local resolver.
@@ -1927,9 +1929,9 @@ static __always_inline void resolver_send(__u64 *ctx)
 		stream = (__u64)client;
 		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
 	}
-	if (even(dir && client && wire > 0))
+	if (likely(dir && client && wire > 0))
 		buf = send_buffer(msg, &n);
-	if (even(buf != 0)) {
+	if (likely(buf != 0)) {
 		uid = owner_of(uid);
 		a = account_of(uid);
 		// even: clang lays a block it takes for cold after the exit.
@@ -1938,9 +1940,9 @@ static __always_inline void resolver_send(__u64 *ctx)
 			buf = 0;
 		}
 	}
-	if (even(buf != 0)) {
+	if (likely(buf != 0)) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
-		if (even(e != 0)) {
+		if (likely(e != 0)) {
 			e->stream = stream;
 			e->uid = uid;
 			e->dir = dir;
