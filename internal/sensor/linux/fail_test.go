@@ -3,6 +3,7 @@ package linux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -280,9 +281,9 @@ func TestTheHangLineNamesTheUnitsWatchdog(t *testing.T) {
 	}
 }
 
-// modeKey is the table key of f with no resolvers; withKey gives current
-// its key, for followMode.
-func modeKey(f sensor.FailState) string { return tableFor(f, nil).key() }
+// modeKey stands in for the table key of f (tableState.key, Linux only);
+// withKey gives current its key, for followMode.
+func modeKey(f sensor.FailState) string { return fmt.Sprint(f) }
 
 func withKey(current func() sensor.FailState) func() (sensor.FailState, string) {
 	return func() (sensor.FailState, string) { f := current(); return f, modeKey(f) }
