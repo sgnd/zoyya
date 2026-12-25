@@ -106,22 +106,73 @@ type schemaConfirm struct {
 	When string `json:"when"`
 }
 
-type schemaCommand struct {
-	Command string          `json:"command"`
-	Noun    string          `json:"noun,omitempty"`
-	Area    string          `json:"area,omitempty"`
-	Verb    string          `json:"verb"`
-	Flags   []string        `json:"flags"`
-	Tier    string          `json:"tier"`
-	Admin   bool            `json:"admin"`
-	Release string          `json:"release"`
-	Confirm []schemaConfirm `json:"confirm"`
+// schemaFlag is a flag as Komando's schema writes it, so one site generator
+// reads both.
+type schemaFlag struct {
+	Name      string `json:"name"`
+	Shorthand string `json:"shorthand,omitempty"`
+	Type      string `json:"type"`
+	Usage     string `json:"usage"`
 }
 
-// runSchema prints every path with its noun, area, verb, flags, tier,
-// whether it needs admin, and its release. The confirm rows come from the
-// same table as the Safety line of help.
-func runSchema(call) (Result, *out.Error) {
+type schemaCommand struct {
+	Path     string          `json:"path"`
+	Usage    string          `json:"usage"`
+	Short    string          `json:"short"`
+	Example  string          `json:"example,omitempty"`
+	Runnable bool            `json:"runnable"`
+	Noun     string          `json:"noun,omitempty"`
+	Area     string          `json:"area,omitempty"`
+	Verb     string          `json:"verb"`
+	Flags    []schemaFlag    `json:"flags"`
+	Tier     string          `json:"tier"`
+	Admin    bool            `json:"admin"`
+	Release  string          `json:"release"`
+	Confirm  []schemaConfirm `json:"confirm"`
+}
+
+type schemaErrorCode struct {
+	Code string `json:"code"`
+	Exit int    `json:"exit"`
+}
+
+// schemaExitCodes says what each exit status means.
+var schemaExitCodes = map[string]string{
+	"0": "success",
+	"1": "a local failure, or a part that is not built yet",
+	"2": "usage error, something invalid or unsupported",
+	"3": "not found or missing",
+	"4": "zoyyad or a list cannot be reached",
+	"5": "denied or failed",
+	"6": "needs a person's yes, a flag or admin rights",
+	"7": "timeout",
+	"8": "conflict with what is there",
+}
+
+// schemaEnvelope describes the one JSON object every command prints.
+var schemaEnvelope = map[string]string{
+	"ok":      "bool: true on success",
+	"command": "the command that ran",
+	"data":    "the result of the command",
+	"error":   "{code, message, hint} when ok is false",
+	"meta":    "{contract, version, duration_ms}, and warnings and would_need when they apply",
+}
+
+func schemaFlags(names []string) []schemaFlag {
+	fs := []schemaFlag{}
+	for _, name := range names {
+		f, _ := flagByName(name)
+		fs = append(fs, schemaFlag{f.Name, f.Short, f.Type, f.Meaning})
+	}
+	return fs
+}
+
+// runSchema prints the catalogue: every command with its usage, flags,
+// examples, tier, admin need and release, the global flags, the envelope,
+// and every exit and error code. It is made from the command table, the
+// flag dictionary and the error catalog, and the site docs are made from
+// it. The confirm rows come from the same table as the Safety line of help.
+func runSchema(c call) (Result, *out.Error) {
 	cmds := make([]schemaCommand, 0, len(leaves))
 	var text strings.Builder
 	for _, l := range leaves {
@@ -130,15 +181,26 @@ func runSchema(call) (Result, *out.Error) {
 		for _, c := range tier.ConfirmsOf(l.Key) {
 			confirm = append(confirm, schemaConfirm{c.Tier.String(), c.Flag, c.When})
 		}
-		flags := l.Flags
-		if flags == nil {
-			flags = []string{}
-		}
 		cmds = append(cmds, schemaCommand{
-			Command: l.Command(), Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
-			Flags: flags, Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,
+			Path: "zoyya " + l.Command(), Usage: usageLine(l), Short: l.Short,
+			Example: strings.Join(l.Examples, "\n"), Runnable: true,
+			Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
+			Flags: schemaFlags(l.Flags), Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,
 		})
 		fmt.Fprintf(&text, "%-9s %s\n", t, l.Command())
 	}
-	return Result{Data: map[string]any{"global_flags": globalFlags, "commands": cmds}, Text: text.String()}, nil
+	codes := []schemaErrorCode{}
+	for _, ci := range out.Catalog() {
+		codes = append(codes, schemaErrorCode{string(ci.Code), ci.Exit})
+	}
+	return Result{Data: map[string]any{
+		"name":         "zoyya",
+		"version":      c.version,
+		"contract":     out.Contract,
+		"commands":     cmds,
+		"global_flags": schemaFlags(globalFlags),
+		"envelope":     schemaEnvelope,
+		"exit_codes":   schemaExitCodes,
+		"error_codes":  codes,
+	}, Text: text.String()}, nil
 }

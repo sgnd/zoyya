@@ -3,7 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -199,45 +204,88 @@ func TestThereIsNoVersionFlag(t *testing.T) {
 	}
 }
 
-func TestSchemaListsEveryCommand(t *testing.T) {
+// schemaCatalogue is the part of `zoyya schema` the site docs read.
+type schemaCatalogue struct {
+	Name        string             `json:"name"`
+	Version     string             `json:"version"`
+	Contract    int                `json:"contract"`
+	GlobalFlags []schemaFlagRow    `json:"global_flags"`
+	Envelope    map[string]string  `json:"envelope"`
+	ExitCodes   map[string]string  `json:"exit_codes"`
+	ErrorCodes  []schemaErrorRow   `json:"error_codes"`
+	Commands    []schemaCommandRow `json:"commands"`
+}
+
+type schemaFlagRow struct {
+	Name      string `json:"name"`
+	Shorthand string `json:"shorthand"`
+	Type      string `json:"type"`
+	Usage     string `json:"usage"`
+}
+
+type schemaErrorRow struct {
+	Code string `json:"code"`
+	Exit int    `json:"exit"`
+}
+
+type schemaCommandRow struct {
+	Path     string          `json:"path"`
+	Usage    string          `json:"usage"`
+	Short    string          `json:"short"`
+	Example  string          `json:"example"`
+	Runnable bool            `json:"runnable"`
+	Noun     string          `json:"noun"`
+	Area     string          `json:"area"`
+	Verb     string          `json:"verb"`
+	Flags    []schemaFlagRow `json:"flags"`
+	Tier     string          `json:"tier"`
+	Admin    bool            `json:"admin"`
+	Release  string          `json:"release"`
+	Confirm  []struct {
+		Tier string `json:"tier"`
+		Flag string `json:"flag"`
+		When string `json:"when"`
+	} `json:"confirm"`
+}
+
+func readSchema(t *testing.T) schemaCatalogue {
+	t.Helper()
 	r := run(t, false, "schema")
 	if r.code != 0 {
 		t.Fatalf("exit = %d: %s", r.code, r.stdout)
 	}
-	e := decode(t, r.stdout)
-	var d struct {
-		GlobalFlags []string `json:"global_flags"`
-		Commands    []struct {
-			Command string   `json:"command"`
-			Noun    string   `json:"noun"`
-			Area    string   `json:"area"`
-			Verb    string   `json:"verb"`
-			Flags   []string `json:"flags"`
-			Tier    string   `json:"tier"`
-			Admin   bool     `json:"admin"`
-			Release string   `json:"release"`
-			Confirm []struct {
-				Tier string `json:"tier"`
-				Flag string `json:"flag"`
-				When string `json:"when"`
-			} `json:"confirm"`
-		} `json:"commands"`
-	}
-	if err := json.Unmarshal(e.Data, &d); err != nil {
+	var d schemaCatalogue
+	if err := json.Unmarshal(decode(t, r.stdout).Data, &d); err != nil {
 		t.Fatal(err)
+	}
+	return d
+}
+
+func flagNames(fs []schemaFlagRow) []string {
+	var names []string
+	for _, f := range fs {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+func TestSchemaListsEveryCommand(t *testing.T) {
+	d := readSchema(t)
+	if d.Name != "zoyya" || d.Version != "9.9.9" || d.Contract == 0 {
+		t.Errorf("head = %q %q %d", d.Name, d.Version, d.Contract)
 	}
 	if len(d.Commands) != len(Leaves()) || len(d.Commands) != 66 {
 		t.Fatalf("schema has %d commands, table has %d", len(d.Commands), len(Leaves()))
 	}
-	if !slices.Equal(d.GlobalFlags, globalFlags) {
-		t.Errorf("global flags = %v, want %v", d.GlobalFlags, globalFlags)
+	if got := flagNames(d.GlobalFlags); !slices.Equal(got, globalFlags) {
+		t.Errorf("global flags = %v, want %v", got, globalFlags)
 	}
-	byCommand := map[string]int{}
+	byPath := map[string]int{}
 	for i, c := range d.Commands {
-		byCommand[c.Command] = i
+		byPath[c.Path] = i
 	}
 	for _, l := range Leaves() {
-		i, ok := byCommand[l.Command()]
+		i, ok := byPath["zoyya "+l.Command()]
 		if !ok {
 			t.Errorf("schema lacks %q", l.Command())
 			continue
@@ -245,28 +293,143 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 		c := d.Commands[i]
 		want, _ := tier.TierOf(l.Key)
 		if c.Tier != want.String() || c.Admin != tier.AdminOf(l.Key) || c.Release != l.Release ||
-			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb {
+			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb ||
+			c.Short != l.Short || c.Usage != usageLine(l) || !c.Runnable ||
+			c.Example != strings.Join(l.Examples, "\n") {
 			t.Errorf("schema row of %q = %+v", l.Command(), c)
 		}
-		if !slices.Equal(c.Flags, l.Flags) {
-			t.Errorf("schema flags of %q = %v, table = %v", l.Command(), c.Flags, l.Flags)
+		if got := flagNames(c.Flags); !slices.Equal(got, l.Flags) {
+			t.Errorf("schema flags of %q = %v, table = %v", l.Command(), got, l.Flags)
 		}
 		if len(c.Confirm) != len(tier.ConfirmsOf(l.Key)) {
 			t.Errorf("schema confirm of %q has %d rows, table %d", l.Command(), len(c.Confirm), len(tier.ConfirmsOf(l.Key)))
 		}
 	}
 	// Spot checks by hand, one per field.
-	c := d.Commands[byCommand["rule group create"]]
+	c := d.Commands[byPath["zoyya rule group create"]]
 	if c.Noun != "rule" || c.Area != "group" || c.Verb != "create" || c.Release != "v0.5.0" || c.Tier != "change" || !c.Admin {
 		t.Errorf("rule group create = %+v", c)
 	}
-	c = d.Commands[byCommand["status"]]
-	if c.Noun != "" || c.Verb != "status" || c.Release != "v0.1.0" || c.Tier != "read" || c.Admin {
+	c = d.Commands[byPath["zoyya status"]]
+	if c.Noun != "" || c.Verb != "status" || c.Release != "v0.1.0" || c.Tier != "read" || c.Admin ||
+		c.Usage != "zoyya status [flags]" || c.Example != "zoyya status\nzoyya status -o json" {
 		t.Errorf("status = %+v", c)
 	}
-	c = d.Commands[byCommand["rule create"]]
+	c = d.Commands[byPath["zoyya rule create"]]
 	if len(c.Confirm) == 0 || c.Confirm[0].Tier != "person" || c.Confirm[0].When == "" {
 		t.Errorf("rule create confirm = %+v", c.Confirm)
+	}
+	c = d.Commands[byPath["zoyya export"]]
+	if len(c.Flags) == 0 || c.Flags[0] != (schemaFlagRow{"only", "", "list", "only these parts"}) {
+		t.Errorf("export flags = %+v", c.Flags)
+	}
+	if d.GlobalFlags[0] != (schemaFlagRow{"output", "o", "word", "text or json; JSON by default when piped"}) {
+		t.Errorf("first global flag = %+v", d.GlobalFlags[0])
+	}
+	if d.ExitCodes["6"] == "" || d.ExitCodes["0"] == "" || len(d.ExitCodes) != 9 {
+		t.Errorf("exit codes = %v", d.ExitCodes)
+	}
+	for _, k := range []string{"ok", "command", "data", "error", "meta"} {
+		if d.Envelope[k] == "" {
+			t.Errorf("envelope lacks %q", k)
+		}
+	}
+}
+
+// TestSchemaMatchesTheCode holds the catalogue to the code it comes from:
+// every command of the table, every flag of the dictionary and every error
+// code declared in internal/out is in `zoyya schema`, and nothing else is.
+// The site docs are made from this output, so a miss here is a page that
+// drifts from the code.
+func TestSchemaMatchesTheCode(t *testing.T) {
+	d := readSchema(t)
+
+	var wantCmds, gotCmds []string
+	for _, l := range Leaves() {
+		wantCmds = append(wantCmds, "zoyya "+l.Command())
+	}
+	for _, c := range d.Commands {
+		gotCmds = append(gotCmds, c.Path)
+	}
+	sameSet(t, "commands", wantCmds, gotCmds)
+
+	var wantFlags []string
+	for _, f := range flagDefs {
+		wantFlags = append(wantFlags, f.Name)
+	}
+	gotFlags := flagNames(d.GlobalFlags)
+	for _, c := range d.Commands {
+		gotFlags = append(gotFlags, flagNames(c.Flags)...)
+	}
+	sameSet(t, "flags", wantFlags, gotFlags)
+
+	var gotCodes []string
+	for _, e := range d.ErrorCodes {
+		gotCodes = append(gotCodes, e.Code)
+		if want := out.ExitFor(out.Code(e.Code)); e.Exit != want {
+			t.Errorf("exit of %s = %d, want %d", e.Code, e.Exit, want)
+		}
+	}
+	sameSet(t, "error codes", declaredCodes(t), gotCodes)
+}
+
+// declaredCodes reads every constant of type Code in internal/out from the
+// source, so a code added there and left out of the catalog fails here.
+func declaredCodes(t *testing.T) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, "../out", func(fi fs.FileInfo) bool {
+		return !strings.HasSuffix(fi.Name(), "_test.go")
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes []string
+	for _, p := range pkgs {
+		for _, f := range p.Files {
+			for _, decl := range f.Decls {
+				g, ok := decl.(*ast.GenDecl)
+				if !ok || g.Tok != token.CONST {
+					continue
+				}
+				for _, spec := range g.Specs {
+					v := spec.(*ast.ValueSpec)
+					if id, ok := v.Type.(*ast.Ident); !ok || id.Name != "Code" {
+						continue
+					}
+					for _, val := range v.Values {
+						lit, ok := val.(*ast.BasicLit)
+						if !ok {
+							t.Fatalf("a Code constant that is not a string literal at %v", fset.Position(val.Pos()))
+						}
+						s, err := strconv.Unquote(lit.Value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						codes = append(codes, s)
+					}
+				}
+			}
+		}
+	}
+	if len(codes) < 30 {
+		t.Fatalf("read %d codes from internal/out; the reader is broken", len(codes))
+	}
+	return codes
+}
+
+// sameSet fails for each name in one list and not the other.
+func sameSet(t *testing.T, what string, code, catalogue []string) {
+	t.Helper()
+	for _, n := range code {
+		if !slices.Contains(catalogue, n) {
+			t.Errorf("%s: %q is in the code but not in zoyya schema", what, n)
+		}
+	}
+	for _, n := range catalogue {
+		if !slices.Contains(code, n) {
+			t.Errorf("%s: %q is in zoyya schema but not in the code", what, n)
+		}
 	}
 }
 

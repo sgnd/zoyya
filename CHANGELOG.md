@@ -4,6 +4,10 @@ All notable changes to zoyya are listed here.
 
 ## Unreleased
 
+### 🔧 Changed
+
+- **`zoyya schema` is the full catalogue:** its JSON now holds `name`, `version`, `contract`, `global_flags`, `envelope`, `exit_codes` and `error_codes`, and each command has `path`, `usage`, `short`, `example` and `runnable`. Each flag is an object with `name`, `shorthand`, `type` and `usage`. The `command` field of a command is now `path` and starts with `zoyya`. This is the shape Komando's `schema` has, so one docs generator reads both. A test fails when a command, flag or error code is in the code and not in the catalogue, or the other way round.
+
 ### 🐛 Fixed
 
 - **Strict modes stay closed while `zoyyad` cannot keep up:** in `silent-deny` and `block-all` a connection the kernel cannot queue is now dropped; `silent-allow` still lets it pass. The way back is unchanged: a `zoyyad` that is gone falls to the fail state, and `sudo rm -r /sys/fs/bpf/zoyya` or a reboot at the console opens a closed network.
