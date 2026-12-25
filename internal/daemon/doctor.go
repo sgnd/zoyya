@@ -117,6 +117,13 @@ func pruneCheck(p store.PruneState, retention time.Duration) api.Check {
 	r := p.Result
 	msg := fmt.Sprintf("%s; the prune at %s removed %d connection(s), %d question(s), %d traffic row(s) and %d audit row(s); the log holds %d bytes",
 		keep, p.At.UTC().Format(time.RFC3339), r.Connections, r.Requests, r.Traffic, r.Audit, r.Bytes)
+	if !p.SizeAt.IsZero() {
+		msg += fmt.Sprintf("; the audit was last pruned for size at %s", p.SizeAt.UTC().Format(time.RFC3339))
+	}
+	if r.AuditFull {
+		return fail(name, msg+"; the audit is full: only changes inside the year are left, so reads by AI agents are counted, not written as rows",
+			"read the changes with `zoyya audit list`; the oldest go when they pass a year")
+	}
 	if r.OverCap {
 		return fail(name, msg+", over the size cap even with no connection left",
 			"the audit and the kept data fill the cap: free disk space and read the log with `zoyya service read`")

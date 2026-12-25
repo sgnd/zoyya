@@ -30,9 +30,9 @@ func pruneArgs(t *testing.T, s *Store) map[string]string {
 func TestPruneHoldsTheAuditAtItsRowLimit(t *testing.T) {
 	ctx := context.Background()
 	o := options(t)
-	o.maxAuditRows = 1000
+	o.MaxAuditRows = 1000
 	s := open(t, o)
-	write(t, s, 1500)
+	writeReads(t, s, 1500)
 	res, err := s.Prune(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +62,10 @@ func TestPruneHoldsTheAuditAtItsRowLimit(t *testing.T) {
 func TestPruneLeavesAnAuditAtItsLimit(t *testing.T) {
 	ctx := context.Background()
 	o := options(t)
-	o.maxAuditRows = 1000
+	o.MaxAuditRows = 1000
 	o.keepRows = 0 // the default: nothing goes by time
 	s := open(t, o)
-	write(t, s, 1000)
+	writeReads(t, s, 1000)
 	res, err := s.Prune(ctx)
 	if err != nil || res.Audit != 0 {
 		t.Fatalf("Prune = %+v, %v; want nothing removed", res, err)
@@ -83,9 +83,9 @@ func TestTheRowLimitHoldsWhenTheClockLooksWrong(t *testing.T) {
 	clk := &clock{t: t0}
 	o := options(t)
 	o.Now = clk.Now // a jump, not time passing
-	o.maxAuditRows = 1000
+	o.MaxAuditRows = 1000
 	s := open(t, o)
-	write(t, s, 1200)
+	writeReads(t, s, 1200)
 	clk.Set(t0.Add(2 * 365 * 24 * time.Hour))
 	res, err := s.Prune(ctx)
 	if !errors.Is(err, ErrClockWrong) {
@@ -104,11 +104,11 @@ func TestTheRowLimitHoldsWhenTheClockLooksWrong(t *testing.T) {
 func TestTheChainChecksAcrossManySizePrunes(t *testing.T) {
 	ctx := context.Background()
 	o := options(t)
-	o.maxAuditRows = 1000
+	o.MaxAuditRows = 1000
 	o.keepRows = 0
 	s := open(t, o)
 	for range 5 {
-		write(t, s, 400)
+		writeReads(t, s, 400)
 		if _, err := s.Prune(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -166,21 +166,21 @@ func TestPagedCheckWhileRowsAreWrittenAndPruned(t *testing.T) {
 	ctx := context.Background()
 	o := options(t)
 	o.checkPage = 100
-	o.maxAuditRows = 1000
+	o.MaxAuditRows = 1000
 	o.keepRows = 0
 	pages := 0
 	var s *Store
 	o.betweenPages = func() {
 		pages++
 		if pages == 3 {
-			write(t, s, 300)
+			writeReads(t, s, 300)
 			if _, err := s.Prune(ctx); err != nil {
 				t.Error(err)
 			}
 		}
 	}
 	s = open(t, o)
-	write(t, s, 1000)
+	writeReads(t, s, 1000)
 	c, err := s.Check(ctx)
 	if err != nil {
 		t.Fatalf("Check = %v", err)
@@ -229,6 +229,104 @@ func TestCheckAtTheRowLimitIsFast(t *testing.T) {
 	timed(s.auditAfterSize())
 }
 
+// readEntry is a read row of an AI agent, as zoyyad writes one.
+func readEntry() Entry {
+	return Entry{Who: WhoAgent, Account: "1000", PID: 7, AgentName: "claude", Command: "connection list",
+		Args: []Arg{{Name: "accounts", Value: "own"}}, Outcome: OutcomeOK}
+}
+
+func writeReads(t *testing.T, s *Store, n int) {
+	t.Helper()
+	for range n {
+		if _, err := s.Audit(context.Background(), readEntry()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A flood of read rows from an account without rights never pushes out a
+// change row inside the year: the size prune stops before it, the audit
+// says it is full, and the chain checks.
+func TestAReadFloodDoesNotPruneAChangeRow(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	o.MaxAuditRows = 1000
+	o.keepRows = 0
+	s := open(t, o)
+	writeReads(t, s, 300)
+	write(t, s, 1) // row 301: a change row
+	writeReads(t, s, 1500)
+	res, err := s.Prune(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Audit != 300 || !res.AuditFull || !s.AuditFull() {
+		t.Fatalf("Prune = %+v, full %v; want the 300 reads before the change row gone and the audit full", res, s.AuditFull())
+	}
+	var n int
+	if err := s.r.QueryRow("SELECT count(*) FROM audit WHERE seq = 301").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("change row 301: %d, %v; want it kept", n, err)
+	}
+	if _, err := s.Check(ctx); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+}
+
+// A change row older than the year goes for size like any row, and the
+// audit is then not full.
+func TestAChangeRowPastTheYearGoesForSize(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clk := &clock{t: t0}
+	o := options(t)
+	clk.use(&o)
+	o.MaxAuditRows = 1000
+	o.keepRows = 0
+	s := open(t, o)
+	write(t, s, 1)
+	clk.Set(t0.Add(AuditKeep + 48*time.Hour))
+	if _, err := s.Prune(ctx); err != nil { // the year: the change row goes by time
+		t.Fatal(err)
+	}
+	writeReads(t, s, 1500)
+	res, err := s.Prune(ctx)
+	if err != nil || res.AuditFull || s.AuditFull() {
+		t.Fatalf("Prune = %+v, %v; want a size prune and the audit not full", res, err)
+	}
+	if n := count(t, raw(t, o.Dir), "audit"); n != 900 {
+		t.Fatalf("audit has %d rows; want 900", n)
+	}
+}
+
+// The time of the last size prune stays for doctor.
+func TestTheLastSizePruneIsKept(t *testing.T) {
+	ctx := context.Background()
+	o := options(t)
+	o.MaxAuditRows = 1000
+	s := open(t, o)
+	if !s.LastSizePrune().IsZero() {
+		t.Fatal("a size prune before any")
+	}
+	writeReads(t, s, 1100)
+	if _, err := s.Prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.LastSizePrune().IsZero() {
+		t.Fatal("no time of the size prune")
+	}
+}
+
+// The row limit takes 0 for the default and refuses less than 1000.
+func TestMaxAuditRowsBounds(t *testing.T) {
+	for _, n := range []int64{-1, 999} {
+		o := options(t)
+		o.MaxAuditRows = n
+		if _, err := Open(context.Background(), o); err == nil {
+			t.Errorf("MaxAuditRows %d was taken", n)
+		}
+	}
+}
+
 // checkTimed: the race detector sets it false (race_test.go).
 var checkTimed = true
 
@@ -245,7 +343,7 @@ func fill(t *testing.T, s *Store, n int) {
 			t.Fatal(err)
 		}
 		for i := 0; i < 10000 && done < n; i++ {
-			r, err := entry(done).row()
+			r, err := readEntry().row()
 			if err != nil {
 				t.Fatal(err)
 			}

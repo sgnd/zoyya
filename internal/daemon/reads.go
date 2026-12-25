@@ -119,6 +119,9 @@ func (r *reads) roomLocked(account string) bool {
 
 // countLocked counts a read that gets no row for its account.
 func (r *reads) countLocked(account string) {
+	if r.counts == nil {
+		r.counts = map[string]int{}
+	}
 	if _, ok := r.counts[account]; ok || len(r.counts) < maxWaitingAccounts {
 		r.counts[account]++
 		return
@@ -170,6 +173,13 @@ func (s *Server) recordRead(ctx context.Context, c Call, accounts string) *out.E
 		return nil
 	}
 	account := strconv.FormatUint(uint64(c.Identity.UID), 10)
+	if s.cfg.Audit.AuditFull() {
+		// Only change rows inside the year are left to prune: a read row
+		// now would push the audit further over its limit, and reads must
+		// not crowd out changes. The read is counted for a later row.
+		s.reads.waited(account)
+		return nil
+	}
 	key := account + "\x00" + c.Request.Command + "\x00" + accounts
 	n := s.reads.note(account, key, s.now())
 	switch {

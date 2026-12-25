@@ -476,3 +476,37 @@ func TestCountsSurviveAWaitAndAFailedRow(t *testing.T) {
 		t.Fatalf("rows %+v; want the waited read counted into the second row", rows)
 	}
 }
+
+// While the audit is full, because only change rows inside the year are
+// left to prune, a read by an AI agent is answered and counted, and writes
+// no row: reads cannot push change rows out.
+func TestAgentReadsWriteNoRowWhileTheAuditIsFull(t *testing.T) {
+	f := newFx(t, fxOpts{maxAuditRows: 1000})
+	ctx := context.Background()
+	if _, err := f.log.Audit(ctx, store.Entry{Who: store.WhoPerson, Account: "0", Command: "config set",
+		Outcome: store.OutcomeOK}); err != nil {
+		t.Fatal(err)
+	}
+	for range 1100 {
+		if _, err := f.log.Audit(ctx, store.Entry{Who: store.WhoAgent, Account: "1000", Command: "connection list",
+			Args: []store.Arg{{Name: "accounts", Value: "own"}}, Outcome: store.OutcomeOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.log.Prune(ctx); err != nil || !f.log.AuditFull() {
+		t.Fatalf("Prune: %v, full %v; want the audit full", err, f.log.AuditFull())
+	}
+	var srv *Server
+	h := start(t, f.config(nil), func(s *Server) { srv = s })
+	before := len(readRows(f))
+	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
+	if n := len(readRows(f)); n != before {
+		t.Fatalf("%d read rows after the read; want %d", n, before)
+	}
+	srv.reads.mu.Lock()
+	counted := srv.reads.counts["0"]
+	srv.reads.mu.Unlock()
+	if counted != 1 {
+		t.Fatalf("counted %d reads; want 1", counted)
+	}
+}

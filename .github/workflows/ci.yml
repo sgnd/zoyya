@@ -20,6 +20,10 @@ jobs:
           go-version-file: go.mod
       - name: Gate (gofmt, vet, test, build, notices and licence check)
         run: make gate
+      # The race detector makes SQLite about fifty times slower, so the
+      # gate's -race run skips the timing of audit check; it runs here.
+      - name: Time audit check at the row limit (no race detector)
+        run: go test -count=1 -v -run TestCheckAtTheRowLimitIsFast ./internal/store/
 
   # Known vulnerabilities that the code reaches, in the standard library of
   # the Go that go.mod's toolchain line names and in the modules go.mod
