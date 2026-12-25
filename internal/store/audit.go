@@ -690,10 +690,6 @@ func (s *Store) checkPage(ctx context.Context, w *checkWalk, first bool) (Head, 
 			return Head{}, false, &ChainError{Seq: r.Seq, Why: "a field is not valid UTF-8"}
 		case chainHash(r.Prev, r.canonical()) != r.Hash:
 			return Head{}, false, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
-		case r.Seq > head.Seq:
-			// A row past the head of this same read: added without the head.
-			return Head{}, false, &ChainError{Seq: r.Seq,
-				Why: fmt.Sprintf("the head is row %d, the rows go on to %d", head.Seq, r.Seq)}
 		}
 		if r.Who == WhoDaemon && r.Command == CommandPrune {
 			w.pruned = &r
