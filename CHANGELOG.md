@@ -57,7 +57,7 @@ sudo zoyya service install
 
 ### Rollback
 
-Rollback: set `sudo zoyya config set mode silent-allow`, install the v0.2.0 package (`sudo apt install ./zoyya_0.2.0_amd64.deb` or `sudo dnf downgrade ./zoyya-0.2.0-1.x86_64.rpm`), then remove the programs v0.3.0 left attached with `sudo rm -r /sys/fs/bpf/zoyya` and run `sudo systemctl restart zoyyad`.
+Rollback: set `sudo zoyya config set mode silent-allow`, install the v0.2.0 package (`sudo apt install --allow-downgrades ./zoyya_0.2.0_amd64.deb` or `sudo dnf downgrade ./zoyya-0.2.0-1.x86_64.rpm`), then remove the programs v0.3.0 left attached with `sudo rm -r /sys/fs/bpf/zoyya` and run `sudo systemctl restart zoyyad`.
 
 ## v0.2.0
 

@@ -200,8 +200,8 @@ jobs:
 
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
-  # so the rehearsal has an upgrade to make. There is no earlier release
-  # yet; the upgrade proves the package scripts, not a move of old data.
+  # so the rehearsal has an upgrade to make, and this commit once more as
+  # 0.3.0~ci1, above the published v0.2.0, for rehearse-published.
   packages:
     runs-on: ubuntu-24.04
     steps:
@@ -219,6 +219,7 @@ jobs:
         run: |
           packaging/build.sh 0.0.0~ci1 dist
           packaging/build.sh 0.0.0~ci2 dist
+          packaging/build.sh 0.3.0~ci1 dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages
@@ -258,6 +259,36 @@ jobs:
         with:
           name: walk-${{ matrix.kind }}
           path: walk-${{ matrix.kind }}.log
+
+  # The upgrade from the published release and the rollback to it
+  # (packaging/rehearse-published.sh), on a fresh runner: the v0.2.0 deb from
+  # the GitHub release, checked against its SHA256SUMS, then this commit,
+  # then v0.2.0 again.
+  rehearse-published:
+    name: rehearse published deb
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Fetch the published v0.2.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.2.0 --repo sgnd/zoyya --dir dist --pattern SHA256SUMS --pattern 'zoyya_0.2.0_amd64.deb' --pattern 'zoyya-0.2.0-1.x86_64.rpm'
+      - name: Rehearse
+        shell: bash
+        run: sudo packaging/rehearse-published.sh deb dist 0.2.0 0.3.0~ci1 2>&1 | tee walk-published-deb.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-published-deb
+          path: walk-published-deb.log
 
   # The same rehearsal for the rpm, in a Fedora VM that QEMU boots on the
   # runner's KVM from Fedora's cloud image, checked against its SHA-256. The
@@ -311,6 +342,17 @@ jobs:
           opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
           scp "${opts[@]}" -P 2222 dist/*.rpm packaging/rehearse.sh rehearsal@127.0.0.1:
           ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo ZOYYA_REHEARSE_STRICT=1 bash rehearse.sh rpm . 0.0.0~ci1 0.0.0~ci2' 2>&1 | tee walk-rpm.log
+      - name: Fetch the published v0.2.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya-0.2.0-1.x86_64.rpm'
+      - name: Rehearse the published rpm in the VM
+        shell: bash
+        run: |
+          opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'mkdir pub'
+          scp "${opts[@]}" -P 2222 published/SHA256SUMS published/zoyya-0.2.0-1.x86_64.rpm dist/zoyya-0.3.0~ci1-1.x86_64.rpm packaging/rehearse-published.sh rehearsal@127.0.0.1:pub/
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo bash pub/rehearse-published.sh rpm pub 0.2.0 0.3.0~ci1' 2>&1 | tee walk-published-rpm.log
       - name: The VM's console
         if: failure()
         run: tail -n 200 vm-console.log
@@ -318,4 +360,6 @@ jobs:
         if: always()
         with:
           name: walk-rpm
-          path: walk-rpm.log
+          path: |
+            walk-rpm.log
+            walk-published-rpm.log
