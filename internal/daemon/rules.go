@@ -2,9 +2,10 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"maps"
-	"net/netip"
 	"runtime"
 	"slices"
 	"sort"
@@ -250,6 +251,9 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		return Need{}, out.Usage("--expires: the end time has passed").WithHint("give a span such as 5m, or a time to come")
 	}
 	next := snap.Local()
+	if r.ID, err = newRuleID(next); err != nil {
+		return Need{}, out.Errf(out.ServiceDenied, "run it again", "zoyyad could not name the rule")
+	}
 	next.Rules = append(next.Rules, r)
 	ch, oe := planRules(snap, next)
 	if oe != nil {
@@ -262,8 +266,8 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	}
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
-		Undo: []string{"sudo zoyya rule remove " + strconv.Itoa(ref.Number)}}
-	return s.ruleNeed(snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
+		Undo: []string{"sudo zoyya rule remove " + r.ID}}
+	return s.ruleNeed(0, snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
 		ch, fieldArgs(flags), data), nil
 }
 
@@ -313,9 +317,9 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	if oe != nil {
 		return Need{}, oe
 	}
-	t := tier.TierChange
+	t, yes := tier.TierChange, tier.Tier(0)
 	if ref.Rule.Protected {
-		t = tier.TierProtected
+		t, yes = tier.TierProtected, tier.TierProtected
 	}
 	for name := range a.Fields {
 		if name != "note" && name != "protected" {
@@ -326,8 +330,8 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	changed := editFlags(a.Fields, r)
 	undo := editFlags(a.Fields, ref.Rule)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
-		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + num + " " + flagText(undo)}}
-	return s.ruleNeed(snap, "rule edit", t, num+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
+		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + ruleName(ref) + " " + flagText(undo)}}
+	return s.ruleNeed(yes, snap, "rule edit", t, num+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
 		ch, append([]store.Arg{{Name: "name", Value: num}}, fieldArgs(changed)...), data), nil
 }
 
@@ -385,9 +389,9 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		nums = append(nums, n)
 	}
 	sort.Ints(nums)
-	t := tier.TierChange
+	t, yes := tier.TierChange, tier.Tier(0)
 	if len(nums) > 3 {
-		t = tier.TierDangerous
+		t, yes = tier.TierDangerous, tier.TierDangerous
 	}
 	next := snap.Local()
 	data := api.RuleWriteData{Rules: []api.RuleData{}, Changed: true, Undo: []string{}}
@@ -398,13 +402,17 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		switch {
 		case ref.Rule.Action == rules.ActionDeny || ref.Rule.Action == rules.ActionAsk:
 			t = tier.TierPerson
-		case ref.Rule.Protected:
+		}
+		if ref.Rule.Protected {
+			yes = max(yes, tier.TierProtected)
 			t = max(t, tier.TierProtected)
 		}
 	}
+	var text []string
 	for _, n := range nums {
 		ref := byNumber[n]
 		names = append(names, strconv.Itoa(n))
+		text = append(text, "rule "+strconv.Itoa(n)+" ("+flagText(rules.FieldValues(ref.Rule))+")")
 		data.Rules = append(data.Rules, ruleData(ref, s.now))
 		data.Undo = append(data.Undo, "sudo zoyya rule create "+flagText(rules.FieldValues(ref.Rule)))
 	}
@@ -414,17 +422,17 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	}
 	list := strings.Join(names, " ")
 	args := []store.Arg{{Name: "names", Value: list}}
-	return s.ruleNeed(snap, "rule remove", t, list, "remove rule(s) "+list, ch, args, data), nil
+	return s.ruleNeed(yes, snap, "rule remove", t, list, "remove "+strings.Join(text, ", "), ch, args, data), nil
 }
 
 // ruleNeed is the Need of a rule command.
-func (s *Server) ruleNeed(snap *config.Snapshot, command string, t tier.Tier, line, text string,
+func (s *Server) ruleNeed(yes tier.Tier, snap *config.Snapshot, command string, t tier.Tier, line, text string,
 	ch config.SettingChange, args []store.Arg, data api.RuleWriteData) Need {
 	data.Changed = !ch.Same
 	preview := data
 	preview.DryRun = true
 	return Need{
-		Tier: t, Command: "sudo zoyya " + command + " " + line, Text: text, Preview: preview,
+		Tier: t, Yes: yes, Command: "sudo zoyya " + command + " " + line, Text: text, Preview: preview,
 		Plan:  rulePlan{command: command, ch: ch, args: args, data: data},
 		State: planState(snap, ch),
 	}
@@ -473,8 +481,10 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 }
 
 // createLoosens reports whether a new rule can let a connection pass that
-// passes no more, or stops every connection: an allow, or a deny or ask
-// for any program and any host, which a person decides.
+// passes no more, or can stop most connections: an allow, or a deny or ask
+// for every program whose destination is not narrow (rules.NarrowDestination:
+// one host, a domain below a top-level domain, an IPv4 /24 or IPv6 /64 at
+// most), which a person decides.
 func createLoosens(r rules.Rule) bool {
 	if r.Action == rules.ActionAllow {
 		return true
@@ -483,12 +493,31 @@ func createLoosens(r rules.Rule) bool {
 		return false
 	}
 	anyProgram := (r.Program == "" || r.Program == "*") && r.Group == ""
-	anyHost := r.Host == "" && r.Net == rules.NetNone
-	if r.IP != "" {
-		p, err := netip.ParsePrefix(r.IP)
-		anyHost = anyHost && err == nil && p.Bits() == 0
+	return anyProgram && !rules.NarrowDestination(r)
+}
+
+// newRuleID is a fresh id for a rule, unique in set: "r-" and 8 hex digits.
+func newRuleID(set rules.Set) (string, error) {
+	for range 8 {
+		var b [4]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		id := "r-" + hex.EncodeToString(b[:])
+		if !slices.ContainsFunc(set.Rules, func(r rules.Rule) bool { return r.ID == id }) {
+			return id, nil
+		}
 	}
-	return anyProgram && anyHost
+	return "", errors.New("no free rule id")
+}
+
+// ruleName is how an undo names a rule: its id, which does not move, or
+// its number when it has none.
+func ruleName(ref rules.RuleRef) string {
+	if ref.Rule.ID != "" {
+		return ref.Rule.ID
+	}
+	return strconv.Itoa(ref.Number)
 }
 
 func ended(r rules.Rule, now time.Time) bool {

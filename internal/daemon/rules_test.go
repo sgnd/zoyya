@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -49,10 +51,13 @@ func TestRuleCreateByAnAgentWritesADenyRule(t *testing.T) {
 	if !d.Changed || len(d.Rules) != 1 || d.Rules[0].Number != 3 || d.Rules[0].State != "on" {
 		t.Fatalf("answer %+v", d)
 	}
-	if len(d.Undo) != 1 || d.Undo[0] != "sudo zoyya rule remove 3" {
-		t.Fatalf("undo %q", d.Undo)
+	// The new rule gets an id, so its undo names it and not a number
+	// that moves when a rule above it is removed.
+	id := d.Rules[0].ID
+	if !regexp.MustCompile(`^r-[0-9a-f]{8}$`).MatchString(id) || len(d.Undo) != 1 || d.Undo[0] != "sudo zoyya rule remove "+id {
+		t.Fatalf("id %q undo %q", id, d.Undo)
 	}
-	if got := f.read(config.RulesFile); !strings.HasSuffix(got, "[[rule]]\nprogram = \"curl\"\nhost = \"tracker.example\"\naction = \"deny\"\n") {
+	if got := f.read(config.RulesFile); !strings.HasSuffix(got, "[[rule]]\nid = \""+id+"\"\nprogram = \"curl\"\nhost = \"tracker.example\"\naction = \"deny\"\n") {
 		t.Fatalf("rules.toml = %q", got)
 	}
 	rows := f.rows()
@@ -78,6 +83,14 @@ func TestRuleCreateThatLoosensIsForAPerson(t *testing.T) {
 		{map[string]string{"program": "curl", "action": "allow"}, "sudo zoyya rule create --program curl --action allow"},
 		{map[string]string{"action": "deny"}, "sudo zoyya rule create --action deny"},
 		{map[string]string{"program": "*", "ip": "0.0.0.0/0", "action": "ask"}, "--ip 0.0.0.0/0 --action ask"},
+		// Wide destinations for every program: the reader's probe and its kin.
+		{map[string]string{"host": "*", "action": "deny"}, "--host '*' --action deny"},
+		{map[string]string{"ip": "0.0.0.0/1", "action": "deny"}, "--ip 0.0.0.0/1"},
+		{map[string]string{"ip": "10.0.0.0/23", "action": "deny"}, "--ip 10.0.0.0/23"},
+		{map[string]string{"net": "dns", "action": "deny"}, "--net dns"},
+		{map[string]string{"port": "443", "action": "deny"}, "--port 443"},
+		{map[string]string{"host": "com", "action": "deny"}, "--host com"},
+		{map[string]string{"host": ".*", "match": "regex", "action": "ask"}, "--match regex"},
 	} {
 		before := f.read(config.RulesFile)
 		resp := h.mustCall(createReq(true, c.fields))
@@ -92,6 +105,8 @@ func TestRuleCreateThatLoosensIsForAPerson(t *testing.T) {
 	// A deny for any program to one host tightens, and so do hide and notify.
 	for _, fields := range []map[string]string{
 		{"host": "example.org", "action": "deny"},
+		{"ip": "192.0.2.0/24", "action": "deny"},
+		{"program": "curl", "net": "dns", "action": "deny"},
 		{"program": "curl", "action": "hide"},
 		{"net": "local", "action": "notify"},
 	} {
@@ -224,6 +239,9 @@ func TestRuleEditTiers(t *testing.T) {
 		t.Fatal("the edit with --yes did not write")
 	}
 	wantCode(t, h.mustCall(editReq(true, "1", map[string]string{})), out.CodeUsage)
+	// A person's change of a protected rule needs --yes too: it is asked
+	// before the person check, so nobody is asked for nothing.
+	wantCode(t, h.mustCall(editReq(false, "1", map[string]string{"host": "example.org"})), out.ProtectedTarget)
 }
 
 // rule remove: an agent may remove a rule that allows; a deny rule is for
@@ -254,4 +272,19 @@ func TestRuleRemoveTiers(t *testing.T) {
 		t.Fatalf("rules.toml = %q", got)
 	}
 	wantCode(t, h.mustCall(removeReq(true, "9")), out.RuleNotFound)
+}
+
+// Removing more than three rules needs --yes also when they are deny rules
+// a person removes; the confirm text names each rule by its fields.
+func TestRuleRemoveOfManyDenyRulesNeedsYesAndNamesThem(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules + strings.Repeat("\n[[rule]]\nhost = \"a.example\"\naction = \"deny\"\n", 3)})
+	h := start(t, f.config(nil), nil)
+	wantCode(t, h.mustCall(removeReq(false, "1", "3", "4", "5")), out.ConfirmRequired)
+	n, oe := h.srv.ruleRemoveNeed(context.Background(), Call{Request: removeReq(false, "1", "2")})
+	if oe != nil {
+		t.Fatal(oe)
+	}
+	if !strings.Contains(n.Text, "rule 1 (--program /usr/bin/curl --action deny)") || !strings.Contains(n.Text, "rule 2 (--host example.com --action allow)") {
+		t.Fatalf("text %q", n.Text)
+	}
 }
