@@ -55,7 +55,8 @@ type Options struct {
 	// their entries while zoyyad restarts or upgrades. "" pins nothing:
 	// the programs end with zoyyad, and its maps with them.
 	Pins string
-	// Accounts names the person each uid counts as for the DNS budget; nil:
+	// Accounts names the person each uid counts as for the DNS budget and
+	// the queue's lanes; nil:
 	// the system's /etc/passwd and /etc/subuid.
 	Accounts *account.Table
 	// Queue runs the queue: the nft table inet zoyya sends each new

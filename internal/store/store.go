@@ -31,7 +31,13 @@ const (
 	// keeps, whatever their time: a row stamped by a clock set far ahead
 	// cannot then empty the audit. Audit rows are operator actions, a few a
 	// day, so 1000 rows is months of history in well under a megabyte.
-	AuditKeepRows    = 1000
+	AuditKeepRows = 1000
+	// AuditMaxRows bounds the audit: past it a prune removes the oldest
+	// rows, also inside the year, so `audit check` stays well inside the
+	// handler's timeout. The prune row names every row it removes.
+	AuditMaxRows = 200000
+	// MinAuditRows is the smallest row limit Options takes.
+	MinAuditRows     = 1000
 	DefaultMaxBytes  = 1 << 30
 	DefaultQueueSize = 4096
 	MaxQueueSize     = 1 << 20
@@ -66,8 +72,12 @@ type Options struct {
 	AuditKeep time.Duration
 	// MaxBytes caps the size of the data: 0 means DefaultMaxBytes; less than
 	// 0 is refused. Over it, Prune removes the oldest connections first; the
-	// audit is never removed for size.
+	// audit is bounded by its row count (AuditMaxRows), not by this cap.
 	MaxBytes int64
+	// MaxAuditRows bounds the audit: 0 means AuditMaxRows; less than
+	// MinAuditRows is refused. Past it a prune removes the oldest rows (see
+	// pruneAuditSize).
+	MaxAuditRows int64
 	// QueueSize is the number of connection rows that may wait for the
 	// disk: 0 means DefaultQueueSize. A row that finds the queue full is
 	// dropped and counted.
@@ -88,6 +98,10 @@ type Options struct {
 	closeWait   time.Duration
 	folderMade  func()
 	keepRows    int64 // 0 means AuditKeepRows
+	// checkPage: rows Check reads in one transaction; 0 means
+	// checkPageRows. betweenPages runs after each page of Check.
+	checkPage    int
+	betweenPages func()
 	// elapsed is the time since Open on a monotonic clock; nil means a
 	// reading of time.Since from Open.
 	elapsed func() time.Duration
@@ -101,6 +115,8 @@ func (o Options) withDefaults() (Options, error) {
 		return o, fmt.Errorf("the audit is kept at least %v, not %v", AuditKeep, o.AuditKeep)
 	case o.MaxBytes < 0:
 		return o, errors.New("the size cap is negative")
+	case o.MaxAuditRows != 0 && o.MaxAuditRows < MinAuditRows:
+		return o, fmt.Errorf("the audit holds at least %d rows, not %d", MinAuditRows, o.MaxAuditRows)
 	case o.QueueSize < 0 || o.QueueSize > MaxQueueSize:
 		return o, fmt.Errorf("queue size %d is outside 0 to %d", o.QueueSize, MaxQueueSize)
 	}
@@ -116,6 +132,12 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	if o.keepRows == 0 {
 		o.keepRows = AuditKeepRows
+	}
+	if o.MaxAuditRows == 0 {
+		o.MaxAuditRows = AuditMaxRows
+	}
+	if o.checkPage == 0 {
+		o.checkPage = checkPageRows
 	}
 	if o.MaxBytes == 0 {
 		o.MaxBytes = DefaultMaxBytes
@@ -163,6 +185,13 @@ type Store struct {
 	last   PruneState
 	// skipping says the last prune skipped for the clock.
 	skipping bool
+	// sizeAt is the time of the last prune for size; zero: none since Open.
+	sizeAt time.Time
+	// full: the last prune left the audit over its limit, because only
+	// change rows inside the year were left to remove.
+	full atomic.Bool
+	// heavy: the accounts over their share of read rows while full.
+	heavy atomic.Pointer[map[string]bool]
 	// writes is the context of every connection write; Close cancels it
 	// when it gives up on the disk.
 	writes     context.Context

@@ -123,6 +123,8 @@ func helper(mode string) error {
 		return flood()
 	case "udpflood":
 		return udpFlood()
+	case "nssend":
+		return nsSend()
 	case "thread":
 		return connectFromALaterThread()
 	case "locality":

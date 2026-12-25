@@ -51,12 +51,16 @@ type PruneResult struct {
 	Audit       int64 `json:"audit"`
 	Bytes       int64 `json:"bytes"`    // the size of the data after it
 	OverCap     bool  `json:"over_cap"` // still over the cap: what is left is audit and kept data
+	// AuditFull: the audit is over its row limit after the prune, because
+	// only change rows inside the year were left to remove.
+	AuditFull bool `json:"audit_full"`
 }
 
 // Prune removes connections, traffic and answered questions older than the
 // retention, audit rows older than the audit keep (see pruneAudit), and,
 // while the data is over the size cap, the oldest connections, even inside
-// the retention. The audit is never removed for size. With the clock behind
+// the retention. Past AuditMaxRows the oldest audit rows go too, whatever
+// their time and the clock (see pruneAuditSize). With the clock behind
 // the newest audit row the audit is left whole and the error matches
 // ErrClockBehind; with a row stamped later than the rows after it, it is
 // left whole and the error is an *OrderError. The rest of the prune runs.
@@ -79,7 +83,12 @@ func (s *Store) Prune(ctx context.Context) (PruneResult, error) {
 			return res, err
 		}
 	}
-	var err error
+	n, err := s.pruneAuditSize(ctx)
+	if err != nil {
+		return res, err
+	}
+	res.Audit += n
+	res.AuditFull = s.AuditFull()
 	for {
 		if res.Bytes, err = s.usedBytes(ctx); err != nil {
 			return res, err
@@ -183,6 +192,19 @@ type PruneState struct {
 	At     time.Time   // zero: none ran yet
 	Result PruneResult // what it removed
 	Err    error       // nil: it ran to its end
+	SizeAt time.Time   // the last prune of the audit for size; zero: none since Open
+}
+
+// AuditFull says the last prune left the audit over its row limit: zoyyad
+// then writes no read rows, only counts them.
+func (s *Store) AuditFull() bool { return s.full.Load() }
+
+// LastSizePrune is the time of the last prune of the audit for size; zero:
+// none since Open.
+func (s *Store) LastSizePrune() time.Time {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	return s.sizeAt
 }
 
 // RunPrune prunes at once and then every interval until ctx ends, with the
@@ -202,7 +224,7 @@ func (s *Store) RunPrune(ctx context.Context, interval time.Duration, retention 
 			return
 		}
 		s.warnClock(err)
-		s.setLastPrune(PruneState{At: s.opts.Now(), Result: res, Err: errors.Join(setErr, err)})
+		s.setLastPrune(PruneState{At: s.opts.Now(), Result: res, Err: errors.Join(setErr, err), SizeAt: s.LastSizePrune()})
 		select {
 		case <-ctx.Done():
 			return
@@ -299,11 +321,8 @@ const notPrune = `NOT (who = 'daemon' AND command = 'audit prune')`
 // AuditKeepRows rows that are not prune rows: a clock set ahead, alone or
 // over many prunes, does not make the last year's rows old. A clock behind
 // that row is refused, and so is a row stamped later than the rows after it,
-// which would hold the prune at that row without a word. In one transaction
-// it first appends a row of the daemon that names the rows it removes and
-// the hash of the last one, so the start of the chain is explained inside
-// the chain, then removes them and records the last one in meta as the start
-// of the chain.
+// which would hold the prune at that row without a word. pruneAuditTo
+// removes them.
 func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	s.amu.Lock()
 	defer s.amu.Unlock()
@@ -361,7 +380,108 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 	if floor.Valid && floor.Int64 < keep {
 		keep = floor.Int64
 	}
-	end := keep - 1 // the newest row is never old: keep is a row
+	return s.pruneAuditTo(ctx, tx, keep-1, "") // the newest row is never old: keep is a row
+}
+
+// pruneAuditSize, when the audit holds more than maxAuditRows, removes the
+// oldest rows down to auditAfterSize, whatever their time and the clock, so
+// the audit stays bounded and `audit check` fast. Its prune row says
+// reason "size".
+func (s *Store) pruneAuditSize(ctx context.Context) (int64, error) {
+	s.amu.Lock()
+	defer s.amu.Unlock()
+	if s.closed.Load() {
+		return 0, ErrClosed
+	}
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }() // after Commit it does nothing
+	var over int64
+	err = tx.QueryRowContext(ctx, "SELECT seq FROM audit ORDER BY seq DESC LIMIT 1 OFFSET ?", s.opts.MaxAuditRows).Scan(&over)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.full.Store(false)
+		s.heavy.Store(nil)
+		return 0, nil // at the limit or under it
+	}
+	if err != nil {
+		return 0, err
+	}
+	// Down to auditAfterSize rows with the prune row, so the next prune
+	// for size comes after a tenth of the limit, not at every prune.
+	var end int64
+	if err := tx.QueryRowContext(ctx, "SELECT seq FROM audit ORDER BY seq DESC LIMIT 1 OFFSET ?",
+		s.auditAfterSize()-1).Scan(&end); err != nil {
+		return 0, err
+	}
+	// Never past a change row inside the year: read rows, which any
+	// account can cause, must not push out the record of changes.
+	keep, err := s.oldestKeptChange(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	full := keep > 0 && keep <= end
+	heavy := map[string]bool{}
+	if full {
+		end = keep - 1
+		// Counted before the prune removes the oldest reads: an account
+		// past its share now stays heavy until the audit has room.
+		if heavy, err = s.countHeavy(ctx, tx); err != nil {
+			return 0, err
+		}
+	}
+	n, err := s.pruneAuditTo(ctx, tx, end, "size")
+	if err != nil {
+		return 0, err
+	}
+	s.full.Store(full)
+	s.heavy.Store(&heavy)
+	return n, nil
+}
+
+// readRows picks the audit rows of reads by AI agents, and the rows that
+// carry their counts at a stop (daemon.CommandAgentReads).
+const readRows = `command IN ('connection list', 'connection show', 'audit list', 'agent reads')`
+
+// oldestKeptChange is the first change row (not a read row, not a prune
+// row) inside the audit keep, measured back from the newest row that is not
+// a prune row, as pruneAudit measures it; 0: none.
+func (s *Store) oldestKeptChange(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var at string
+	err := tx.QueryRowContext(ctx, "SELECT at FROM audit WHERE "+notPrune+" ORDER BY seq DESC LIMIT 1").Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	newest, err := time.Parse(timeFormat, at)
+	if err != nil {
+		return 0, err
+	}
+	cut := newest.Add(-s.opts.AuditKeep).Format(timeFormat)
+	var seq sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT min(seq) FROM audit WHERE at >= ? AND "+notPrune+" AND NOT ("+readRows+")",
+		cut).Scan(&seq); err != nil {
+		return 0, err
+	}
+	return seq.Int64, nil
+}
+
+// auditAfterSize is how many rows a prune for size leaves, its own row
+// among them: nine tenths of the limit.
+func (s *Store) auditAfterSize() int64 {
+	return max(1, s.opts.MaxAuditRows-s.opts.MaxAuditRows/10)
+}
+
+// pruneAuditTo removes the audit rows up to end inside tx and commits it.
+// In the same transaction it first appends a row of the daemon that names
+// the rows it removes, the hash of the last one and, when given, the
+// reason, so the start of the chain is explained inside the chain; then it
+// records the last one in meta as the start of the chain. The caller holds
+// amu.
+func (s *Store) pruneAuditTo(ctx context.Context, tx *sql.Tx, end int64, reason string) (int64, error) {
 	from, err := getMeta(ctx, tx, metaPrunedTo)
 	if err != nil {
 		return 0, err
@@ -376,11 +496,15 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 		}
 		return 0, err
 	}
-	mark, err := Entry{Who: WhoDaemon, Command: CommandPrune, Outcome: OutcomeOK, Args: []Arg{
+	args := []Arg{
 		{Name: "from", Value: strconv.FormatInt(from.Seq+1, 10)},
 		{Name: "to", Value: strconv.FormatInt(end, 10)},
 		{Name: "hash", Value: last.Hash},
-	}}.row()
+	}
+	if reason != "" {
+		args = append(args, Arg{Name: "reason", Value: reason})
+	}
+	mark, err := Entry{Who: WhoDaemon, Command: CommandPrune, Outcome: OutcomeOK, Args: args}.row()
 	if err != nil {
 		return 0, err
 	}
@@ -403,5 +527,44 @@ func (s *Store) pruneAudit(ctx context.Context, now time.Time) (int64, error) {
 		return 0, err
 	}
 	s.moveHeadLocked(h)
+	if reason == "size" {
+		s.pmu.Lock()
+		s.sizeAt = s.opts.Now()
+		s.pmu.Unlock()
+	}
+	if reason == "size" && s.opts.Warn != nil {
+		s.opts.Warn(fmt.Sprintf("audit over %d rows: rows %d to %d pruned, named in row %d", s.opts.MaxAuditRows, from.Seq+1, end, h.Seq))
+	}
 	return n, nil
+}
+
+// readShares is how many shares of the row limit the read rows of the
+// accounts are counted in: one account's share is MaxAuditRows/readShares.
+const readShares = 20
+
+// ReadHeavy says that the audit is full and account has more read rows than
+// its share of the limit, as the last prune counted them. zoyyad then
+// writes that account's reads as one summary row a day.
+func (s *Store) ReadHeavy(account string) bool {
+	m := s.heavy.Load()
+	return m != nil && (*m)[account]
+}
+
+// countHeavy finds the accounts over their share of read rows.
+func (s *Store) countHeavy(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT account FROM audit WHERE "+readRows+
+		" GROUP BY account HAVING count(*) > ?", s.opts.MaxAuditRows/readShares)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]bool{}
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		m[a] = true
+	}
+	return m, rows.Err()
 }

@@ -4,11 +4,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// The queue's backlog is split into one lane per account (the uid of the
-// socket that sent the packet), and the workers take the lanes in turn.
+// The queue's backlog is split into one lane per account, and the workers
+// take the lanes in turn. The account is the person the socket's uid
+// counts as (laneOf): a uid in a range of /etc/subuid counts as the login
+// that owns the range, so one person's uids share one lane, however many
+// there are.
 // One account then holds at most laneShare packets, and one account's
 // flood delays another account's packet by about one join per busy
 // account, not by the whole flood.
@@ -24,7 +28,9 @@ const (
 	// account together; one more passes at once.
 	queueBacklog = 1024
 	// noUID is the lane of a packet with no socket uid (a kernel socket).
-	noUID = uint64(1) << 32
+	// It is above every account.ID, which holds a uid, or bit 32 and a
+	// range's start.
+	noUID = uint64(1) << 33
 )
 
 // job is one packet taken from the queue.
@@ -33,7 +39,7 @@ type job struct {
 	payload []byte
 	taken   uint64 // ns since boot
 	at      time.Time
-	acct    uint64 // the socket's uid, or noUID
+	acct    uint64 // the account of the socket's uid (laneOf), or noUID
 	ahead   int    // packets of the same account waiting when it came
 }
 
@@ -60,6 +66,15 @@ func overflowVerdict(r pushResult, f sensor.FailState) sensor.Verdict {
 		return sensor.Drop
 	}
 	return undecided(f)
+}
+
+// laneOf is the lane of a packet whose socket has uid: the account of
+// accounts that uid counts as; with no table (a test), the uid itself.
+func laneOf(accounts *account.Table, uid uint32, now time.Time) uint64 {
+	if accounts == nil {
+		return uint64(uid)
+	}
+	return uint64(accounts.Of(uid, now))
 }
 
 // lateDrops tells whether a packet past the deadline is dropped: when its

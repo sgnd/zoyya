@@ -44,6 +44,7 @@ type fxOpts struct {
 	noLog           bool
 	managed         config.ManagedSource
 	record          config.Recorder // nil: noRecord
+	maxAuditRows    int64           // 0: the store's default
 }
 
 func newFx(t *testing.T, o fxOpts) *fx {
@@ -66,7 +67,7 @@ func newFx(t *testing.T, o fxOpts) *fx {
 		t.Fatal(err)
 	}
 	if !o.noLog {
-		f.log, err = store.Open(context.Background(), store.Options{Dir: f.paths.State, Owner: me(), Anchor: o.anchor})
+		f.log, err = store.Open(context.Background(), store.Options{Dir: f.paths.State, Owner: me(), Anchor: o.anchor, MaxAuditRows: o.maxAuditRows})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1194,6 +1195,20 @@ func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
 	c := pruneCheck(store.PruneState{At: time.Now(), Err: err}, 30*24*time.Hour)
 	if c.Status != api.CheckFail || !strings.HasPrefix(c.Message, "skipped, clock looks wrong") {
 		t.Fatalf("log prune: %+v", c)
+	}
+}
+
+// A size prune of the audit in the last year shows on the prune line, and
+// a full audit is a failed line.
+func TestDoctorSaysTheAuditWasPrunedForSize(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	c := pruneCheck(store.PruneState{At: at.Add(time.Hour), SizeAt: at}, 30*24*time.Hour)
+	if c.Status != api.CheckOK || !strings.Contains(c.Message, "the audit was last pruned for size at 2026-12-01T00:00:00Z") {
+		t.Fatalf("log prune: %+v", c)
+	}
+	c = pruneCheck(store.PruneState{At: at, SizeAt: at, Result: store.PruneResult{AuditFull: true}}, 30*24*time.Hour)
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "the audit is full") {
+		t.Fatalf("log prune when full: %+v", c)
 	}
 }
 
