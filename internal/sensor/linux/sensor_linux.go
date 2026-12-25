@@ -58,7 +58,8 @@ type Options struct {
 	Accounts *account.Table
 	// Queue runs the queue: the nft table inet zoyya sends each new
 	// outgoing flow of the host's network namespace to zoyyad, which joins
-	// it to its socket and program and accepts it. Its sockets and those of
+	// it to its socket and program and sends the verdict of the sink when it
+	// is a sensor.Decider, else accept. Its sockets and those of
 	// zoyyad's own cgroup skip it.
 	Queue bool
 	// queue sets up the queue of a test: its namespace, the cgroup that

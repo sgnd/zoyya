@@ -3,7 +3,7 @@
 // local socket and answers `status`, `doctor`, `config show`, `config get`,
 // `config set`, `audit list`, `audit check`, `service stop` and `service
 // uninstall`; on Linux it runs the sensor, which records each outgoing
-// connect and blocks nothing, looks at the processes above each caller for
+// connect and holds back each new flow a deny or ask rule matches, looks at the processes above each caller for
 // an AI agent, and runs the person check (polkit, or a typed code on the
 // caller's terminal). It runs as root, under systemd on Linux: it
 // says when it is ready, pings the watchdog, and exits with status 0 on

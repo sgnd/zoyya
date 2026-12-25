@@ -14,7 +14,8 @@ import (
 // pin folder another account could change stops zoyyad: it is refused
 // before anything runs. Without a bpf file system the sensor runs
 // unpinned, and the pin folder's doctor line says so. The queue runs too:
-// each new outgoing flow is joined to its program and accepted.
+// each new outgoing flow is joined to its program and decided by the rules
+// (the observer is the sensor's decider).
 func platformSensor() (sensor.Sensor, error) {
 	pins, err := linux.MakePinFolder(service.PinFolder)
 	if err != nil {
