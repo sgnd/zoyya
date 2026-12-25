@@ -953,9 +953,12 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("192.0.2.1", 8443)); s.listen(64); [s.accept()[0].close() for _ in iter(int, 1)]' &
 	strict_listener=$!
 	reach() { timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>/dev/null; }
-	refused_now() { timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>&1 | grep -q "Operation not permitted"; }
+	# The probes read the connect's message; pipefail would take the failed
+	# connect for the result, so the message is read into a variable first.
+	connect_says() { timeout 3 bash -c "exec 3<>/dev/tcp/$1" 2>&1 || true; }
+	refused_now() { local m; m=$(connect_says 192.0.2.1/8443); grep -q "Operation not permitted" <<<"$m"; }
 	# loopback: a closed port answers at once, refused by the peer, not by the hook.
-	loopback() { timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 | grep -q "Connection refused"; }
+	loopback() { local m; m=$(connect_says 127.0.0.1/9); grep -q "Connection refused" <<<"$m"; }
 	# say_connects prints how each probe went, for the log.
 	say_connects() {
 		echo "192.0.2.1: $(timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>&1 | tail -1)"

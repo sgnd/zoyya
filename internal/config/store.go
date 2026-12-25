@@ -86,10 +86,6 @@ const ManagedTimeout = 10 * time.Second
 type rollback struct {
 	to       rules.Mode
 	deadline time.Time
-	// written: a command wrote block-all into rules.toml, so the rollback
-	// writes the mode before back into it (writeBack). A hand edit stays in
-	// the file, held.
-	written bool
 }
 
 // Rollback says whether block-all waits for its confirmation: the mode that
@@ -132,28 +128,24 @@ func (s *Store) ConfirmMode(context.Context) error {
 }
 
 // expireRollback brings the earlier mode back when block-all was not
-// confirmed in time, and says whether a command wrote that block-all. The
-// caller holds s.mu.
-func (s *Store) expireRollback() (expired, written bool) {
+// confirmed in time. The caller holds s.mu.
+func (s *Store) expireRollback() bool {
 	if s.rollback == nil || s.now().Before(s.rollback.deadline) {
-		return false, false
+		return false
 	}
-	to, written := s.rollback.to, s.rollback.written
+	to := s.rollback.to
 	s.rollback = nil
 	s.rules.applied.Mode = to
 	st := s.rules.state.clone()
-	if !written {
-		st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
-		st.Import = s.importHint(RulesFile, st.Held)
-	}
 	st.Problems = append(st.Problems, string(out.RollbackTimeout)+": block-all was not confirmed within 60 seconds; the mode before it is back")
 	st.Problems = append(st.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 	s.rules.state = st
-	return true, written
+	return true
 }
 
-// writeBack writes the content in force into rules.toml after the rollback
-// of a block-all a command wrote, once its audit row is written, so the
+// writeBack writes the content in force into rules.toml after a rollback,
+// once its audit row is written (by a command or by hand, block-all came
+// from the file; a crash in the wait cannot tell which), so the
 // file names the mode in force and no part of it waits for an import. The
 // state keeps its problems. The caller holds s.mu.
 func (s *Store) writeBack() {
@@ -497,13 +489,15 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswer) {
 	s.keeping = map[string]bool{}
 	prev, prevRollback := s.rules.clone(), s.rollback
-	if expired, written := s.expireRollback(); expired {
+	if s.expireRollback() {
 		recorded := true
 		recordFile(ctx, s, &s.rules, rulesFormat, ByDaemon, CommandRollback, prev.applied, func() {
 			// The mode does not come back yet; the next look tries again.
 			s.rules, s.rollback, recorded = prev, prevRollback, false
 		})
-		if recorded && written {
+		// A file with parts held for an import is left as it is: writing
+		// it back would erase them.
+		if recorded && len(s.rules.state.Held) == 0 {
 			s.writeBack()
 		}
 	}
@@ -830,7 +824,7 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	case set.Mode != rules.ModeBlockAll:
 		s.rollback = nil
 	case s.rollback == nil && s.rules.applied.Mode != rules.ModeBlockAll:
-		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter), written: true}
+		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter)}
 	}
 	snap, err := commit(s, &s.rules, rulesFormat, data, base)
 	if err != nil {

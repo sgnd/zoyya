@@ -156,8 +156,10 @@ func TestHandEditToBlockAllRollsBackWhenNotConfirmed(t *testing.T) {
 		t.Fatal("the rollback still waits after it ran")
 	}
 	st := state(t, snap, RulesFile)
-	if !problemsHave(st, "ROLLBACK_TIMEOUT") || len(st.Held) != 1 || !strings.Contains(st.Held[0], "block-all") {
-		t.Fatalf("state %+v", st)
+	// The file is written back with the mode in force, so nothing waits for
+	// an import and the next change is not refused.
+	if !problemsHave(st, "ROLLBACK_TIMEOUT") || len(st.Held) != 0 || !strings.Contains(f.read(RulesFile), "silent-deny") {
+		t.Fatalf("state %+v, file %q", st, f.read(RulesFile))
 	}
 }
 
