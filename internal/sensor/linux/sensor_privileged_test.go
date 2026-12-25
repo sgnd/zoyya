@@ -215,6 +215,8 @@ func helper(mode string) error {
 		return hostNetnsFromTwoThreads()
 	case "queueflows":
 		return queueFlows()
+	case "strictqueue":
+		return strictQueueHelper()
 	}
 	return fmt.Errorf("no helper %q", mode)
 }

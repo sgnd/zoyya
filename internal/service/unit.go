@@ -47,8 +47,9 @@ const PinFolder = "/sys/fs/bpf/zoyya"
 // QueueTable is the name of zoyyad's nft table, `inet zoyya`, which sends
 // each new outgoing flow to zoyyad's queue. zoyyad adds it once it listens
 // on the queue and removes it on a clean stop; `service uninstall` removes
-// one a crash left behind. Its queue rule has the bypass flag, so a table
-// left with no zoyyad delays nothing.
+// one a crash left behind. In silent-allow its queue rules have the bypass
+// flag, so a table left with no zoyyad delays nothing; in a strict mode it
+// stays when zoyyad stops while its unit is enabled, and holds the mode.
 const QueueTable = "zoyya"
 
 // archiveMark is the first line of a unit `service install` wrote from an

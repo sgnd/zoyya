@@ -31,7 +31,12 @@ func (s *Sensor) Beat() error {
 		s.live.failDNSAt = now
 		dnsErr = syncFailDNS(s.live.failDNS, s.failResolvers())
 	}
-	return errors.Join(writeBeat(s.live.fail, f, s.queueDown.Load()), dnsErr)
+	down := s.queueDown.Load()
+	beatErr := writeBeat(s.live.fail, f, down || s.queueAbsent.Load())
+	if !down && errors.Is(beatErr, errQueueDown) {
+		beatErr = nil // a queue that never started: hold the mode, keep zoyyad up
+	}
+	return errors.Join(beatErr, dnsErr)
 }
 
 // writeBeat writes the fail map's entry for this instant, with the fail
