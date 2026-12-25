@@ -80,11 +80,7 @@ func probeFlows() map[string]string {
 			out[c.name] = "listen: " + err.Error()
 			continue
 		}
-		conn, err := net.DialTimeout(c.network, ln.Addr().String(), time.Second)
-		if err == nil {
-			_ = conn.Close()
-		}
-		out[c.name] = why(err)
+		out[c.name] = why(dialVerdict(c.network, ln.Addr().String()))
 		_ = ln.Close()
 	}
 	// A UDP send needs no listener: the hook judges it at the send.
@@ -116,6 +112,26 @@ func probeFlows() map[string]string {
 		_ = to.Close()
 	}
 	return out
+}
+
+// dialVerdict connects over TCP to addr, which listens, and closes the
+// connection. A hook's deny is the connect's own error, at once; a
+// timeout is no verdict but a handshake that did not finish within the
+// second (a SYN lost on a loaded runner waits a second to be sent again),
+// so the connect is tried again, three times at most.
+func dialVerdict(network, addr string) error {
+	var err error
+	for range 3 {
+		var conn net.Conn
+		conn, err = net.DialTimeout(network, addr, time.Second)
+		if err == nil {
+			return conn.Close()
+		}
+		if ne := net.Error(nil); !errors.As(err, &ne) || !ne.Timeout() {
+			return err
+		}
+	}
+	return err
 }
 
 // failProbe tries each kind of flow once and says how each went.
