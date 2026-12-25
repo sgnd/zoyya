@@ -135,6 +135,61 @@ jobs:
           ZOYYA_SENSOR_TEST_ROOT_CGROUP: "1"
         run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -v -race -count=1 -tags privileged ./internal/sensor/linux/
 
+  # The queue's privileged tests on the floor kernel (5.15) and a newer one
+  # (6.12), each built from kernel.org with nfnetlink_queue and nf_tables
+  # (.github/vmkernel), since the cilium/ci-kernels images have neither and
+  # the job kernel-matrix skips these tests. Here they must run, not skip
+  # (ZOYYA_REQUIRE_FEATURES=nfqueue). A built kernel is cached by its
+  # version and the hash of its config and build script.
+  kernel-queue:
+    name: queue on kernel ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "5.15.227"
+            sha256: e866c524090e8d268eb49431f747ed561ef7fa27030073f40c4bf2e6bc9bd5fe
+          - version: "6.12.123"
+            sha256: 392e4f76ff9c70efabf4dc6d35ed340934b8b8c58e1c02fe8e19c53d842d37d5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Cache the kernel
+        id: kernel
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bzImage
+          key: vmkernel-${{ matrix.version }}-${{ hashFiles('.github/vmkernel/*') }}
+      - name: Build the kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ matrix.version }}
+          SUM: ${{ matrix.sha256 }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential flex bison bc libelf-dev libssl-dev dwarves
+          .github/vmkernel/build.sh "$VERSION" "$SUM" "$PWD/bzImage"
+      - name: Install vimto and QEMU
+        run: |
+          CGO_ENABLED=0 go install github.com/go-vimto/vimto@v0.5.0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo chmod 0666 /dev/kvm
+      - name: Queue tests in the VM
+        env:
+          ZOYYA_REQUIRE_BPF_OBJECTS: "1"
+          ZOYYA_SENSOR_TEST_ROOT_CGROUP: "1"
+          ZOYYA_REQUIRE_FEATURES: nfqueue
+        run: >-
+          vimto -kernel "$PWD/bzImage" -sudo -- go test -v -race -count=1 -tags privileged
+          -run 'Queue|OwnCgroup|StopRemovesTheTable|Bypass|Verdict|Deny|Flood' ./internal/sensor/linux/
+
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
   # so the rehearsal has an upgrade to make. There is no earlier release
