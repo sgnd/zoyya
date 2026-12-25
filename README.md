@@ -2,11 +2,27 @@
 
 A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
 
-> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks, macOS and Windows are Coming soon. The changes of each release are in the [changelog](CHANGELOG.md); open work is in the [issues](https://github.com/sgnd/zoyya/issues).
+Site: [zoyya.efolusi.com](https://zoyya.efolusi.com) · Docs: [zoyya.efolusi.com/docs](https://zoyya.efolusi.com/docs) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/sgnd/zoyya/issues) · Licence: [AGPL-3.0](#license)
+
+> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks, macOS and Windows are Coming soon.
+
+## Quick start
+
+On Debian or Ubuntu, amd64 (other systems and checks: [Install on Linux](#install-on-linux)):
+
+```
+gh release download --repo sgnd/zoyya --pattern '*_amd64.deb' --pattern SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+sudo apt install ./zoyya_*_amd64.deb
+sudo zoyya service install
+zoyya connection list --group program
+```
+
+`gh release download` with no tag fetches the newest release. The last line counts the connections `zoyyad` has recorded, per program, the largest first.
 
 ## What it does
 
-zoyya shows which program talks to which host. It is for a person's own devices, not for a fleet.
+Zoyya shows which program talks to which host. It is for a person's own devices, not for a fleet.
 
 - Records each outgoing TCP and UDP connection with the account, the program, its parents and the SHA-256 of its file, and the host name from DNS.
 - Lists, filters, groups and follows connections with `zoyya connection list`.

@@ -24,6 +24,6 @@ Until 1.0.0, only the latest release is supported.
 
 ## Scope
 
-In scope: the `zoyya` command line in this repository, including its release files and CI workflows.
+In scope: the `zoyya` command line, the `zoyyad` daemon and its kernel (eBPF) programs in this repository, its release files and CI workflows, and the site [zoyya.efolusi.com](https://zoyya.efolusi.com).
 
 Out of scope: findings that need access to a machine you already control, and using Zoyya on a network you do not own.
