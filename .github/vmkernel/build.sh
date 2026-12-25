@@ -2,8 +2,10 @@
 # build.sh VERSION SHA256 OUT: builds the x86_64 kernel VERSION from
 # kernel.org, checked against SHA256, with the options of ./config, and
 # writes its bzImage to OUT. The CI job kernel-queue boots it with vimto.
-# Every option of ./config that is set to y must come out as y, or the
-# build stops: a kernel without the queue would make its tests skip.
+# Every option of ./config that is set to y and that this version has must
+# come out as y, or the build stops: a kernel without the queue would make
+# its tests skip. An option a version does not have (CONFIG_FPROBE before
+# 5.18) is named and left.
 set -eu
 version=$1 sum=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,9 +29,10 @@ done
 make -s olddefconfig
 missing=0
 for opt in $(grep -E '^CONFIG_[A-Z0-9_]+=y$' "$here/config" | cut -d= -f1); do
-	case $opt in
-	CONFIG_DEBUG_INFO_DWARF4) continue ;; # a choice some versions name otherwise
-	esac
+	if ! grep -rqx --include='Kconfig*' "config ${opt#CONFIG_}" .; then
+		echo "$opt: not in this version"
+		continue
+	fi
 	if ! grep -qx "$opt=y" .config; then
 		echo "$opt is not y in the built config" >&2
 		missing=1
