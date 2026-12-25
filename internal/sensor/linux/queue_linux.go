@@ -54,6 +54,8 @@ type queueOptions struct {
 	joined func(flow, joinResult, time.Duration)
 	// decider decides each flow; nil: every flow passes.
 	decider sensor.Decider
+	// ready, when set, is called once the table sends flows to the queue.
+	ready func()
 }
 
 type queue struct {
@@ -161,6 +163,9 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		return err
 	}
 	stats.stop(nil)
+	if o.ready != nil {
+		o.ready()
+	}
 	<-runCtx.Done()
 	// The stop: no new packet is queued once the table is gone; then the
 	// ones still coming are answered, the workers drain, and only then the

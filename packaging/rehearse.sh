@@ -415,7 +415,7 @@ unitfile=$(prop FragmentPath)
 expect 0 systemd-analyze verify "$unitfile"
 pid=$(mainpid)
 expect 0 cat "$unitfile"
-for p in Type=notify NotifyAccess=main Restart=on-failure WatchdogUSec=10s LimitMEMLOCK=infinity \
+for p in Type=notify NotifyAccess=main Restart=on-failure TimeoutStartUSec=1min WatchdogUSec=10s LimitMEMLOCK=infinity \
 	NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only UnitFileState=enabled; do
 	if [ "$(prop "${p%%=*}")" = "${p#*=}" ]; then ok "$p"; else fail "$p: systemd says $(prop "${p%%=*}")"; fi
 done
@@ -472,6 +472,20 @@ if [ "$(json "e['data']['healthy']")" = True ]; then ok "doctor is healthy on a 
 for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain"; do
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is ok"; else fail "doctor: $check is not ok"; fi
 done
+
+say "Boot order: ready only once the fail state is in force (end-to-end check 9)"
+for gap in "this release" boot "failed start" crash hang containers; do
+	check="sensor: fail state: $gap"
+	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is named"; else fail "doctor: $check is missing"; fi
+done
+expect 0 journalctl -u "$unit" -b --no-pager -o cat
+lacks "did not hold the fail state"
+# A restart arms again, inside the wait.
+expect 0 systemctl restart "$unit"
+until_ok 30 active
+expect 0 journalctl -u "$unit" -b --no-pager -o cat
+lacks "did not hold the fail state"
+pid=$(mainpid) # the steps below compare with the restarted zoyyad
 
 say "The first-time person, after the service is installed"
 expect 0 zoyya config get mode -o text

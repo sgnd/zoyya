@@ -12,6 +12,8 @@ import (
 	"context"
 	"net/netip"
 	"time"
+
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // Event is one outgoing connect, or one send with an address on a UDP
@@ -180,6 +182,23 @@ type Beater interface {
 	// Beat writes the heartbeat for this instant. Only the decision loop
 	// calls it, after each pass.
 	Beat() error
+}
+
+// Armer is a sensor whose kernel part holds a fail state of its own: the
+// state that applies when zoyyad is gone. zoyyad tells systemd it is ready
+// only once the fail state is in force, so at boot the network is set up
+// after it (network-pre.target).
+type Armer interface {
+	// Armed is closed once the fail state is in force in the kernel, or
+	// once Run has ended without putting it there.
+	Armed() <-chan struct{}
+}
+
+// Moder is a sink that tells the mode in force, read from the rules file
+// with its trust check. A sensor whose sink is a Moder writes that mode's
+// fail action; without one, the fail action of silent-allow.
+type Moder interface {
+	Mode() rules.Mode
 }
 
 // Fake is a sensor that reports the events it is given, then waits for ctx.
