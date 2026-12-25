@@ -23,7 +23,7 @@
 // The reads of connections (connection.go) and of the audit (audit.go) give
 // a caller the rows of its own account unless it runs as root, and a caller
 // that may be an AI agent none while agent-read is off. Each read by such a
-// caller is an audit row, folded per minute for each account (reads.go).
+// caller is an audit row, folded per ten minutes for each account (reads.go).
 package daemon
 
 import (
@@ -165,10 +165,11 @@ type Server struct {
 
 	// approvals holds the yeses of the person check until their call
 	// takes them; clock is their clock, nil: time.Now (a test moves it).
-	approvals approvals
-	refusals  refusals
-	reads     reads
-	clock     func() time.Time
+	approvals  approvals
+	refusals   refusals
+	reads      reads
+	heavyReads reads // window heavyReadWindow: see store.ReadHeavy
+	clock      func() time.Time
 
 	mu       sync.Mutex
 	handlers map[tier.Key]Handler
@@ -191,7 +192,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	s := &Server{cfg: cfg, lim: lim, handlers: map[tier.Key]Handler{}, changes: map[tier.Key]change{},
+	s := &Server{cfg: cfg, lim: lim, heavyReads: reads{window: heavyReadWindow}, handlers: map[tier.Key]Handler{}, changes: map[tier.Key]change{},
 		accounts: account.System(), perAcct: map[account.ID]int{}, buckets: map[account.ID]*bucket{},
 		started: fmt.Sprintf("zoyyad pid %d started %s", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))}
 	if err := s.Handle("status", s.status); err != nil {

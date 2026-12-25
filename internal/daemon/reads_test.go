@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -22,13 +23,31 @@ import (
 // readRows are the rows of the reads in f's log, the oldest first.
 func readRows(f *fx) []store.Row {
 	var rs []store.Row
-	for _, r := range f.rows() {
+	page, err := f.log.List(context.Background(), store.ListOptions{Limit: store.MaxList})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	all := page.Rows
+	slices.Reverse(all) // oldest first
+	for _, r := range all {
 		switch r.Command {
 		case "connection list", "connection show", "audit list":
 			rs = append(rs, r)
 		}
 	}
 	return rs
+}
+
+// noSince is the args of a read row without its since, the time of the
+// first folded read, which the tests of the counts do not pin.
+func noSince(args json.RawMessage) string {
+	var m map[string]string
+	if err := json.Unmarshal(args, &m); err != nil {
+		return string(args)
+	}
+	delete(m, "since")
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 // fixedClock is a clock a test moves.
@@ -68,7 +87,7 @@ func TestAnAgentReadIsOneAuditRow(t *testing.T) {
 	}
 	for i, r := range rows {
 		if r.Command != want[i] || r.Who != store.WhoAgent || r.AgentName != agentSaid || r.Account != "0" ||
-			r.PID <= 0 || r.Outcome != store.OutcomeOK || string(r.Args) != wantArgs[i] || r.Ref != 0 ||
+			r.PID <= 0 || r.Outcome != store.OutcomeOK || noSince(r.Args) != wantArgs[i] || r.Ref != 0 ||
 			r.Program != "" || r.StateBefore != "" || r.StateAfter != "" {
 			t.Errorf("row %d: %+v", i, r)
 		}
@@ -112,9 +131,10 @@ func TestAReadThatFailsWritesNoRow(t *testing.T) {
 	}
 }
 
-// An agent that reads again and again gets one row a minute for each
-// command and scope; the next row of that key says how many were folded.
-func TestAgentReadsFoldPerMinute(t *testing.T) {
+// An agent that reads again and again gets one row every ten minutes for
+// each command and scope; the next row of that key says how many were
+// folded.
+func TestAgentReadsFoldPerTenMinutes(t *testing.T) {
 	f := sampleLog(t, "")
 	clock := &fixedClock{t: t0}
 	h := start(t, f.config(nil), func(s *Server) { s.clock = clock.now })
@@ -125,17 +145,20 @@ func TestAgentReadsFoldPerMinute(t *testing.T) {
 	if rows := readRows(f); len(rows) != 1 || string(rows[0].Args) != `{"accounts":"all"}` {
 		t.Fatalf("rows %+v; want one row for five reads", rows)
 	}
-	clock.add(30 * time.Second)
+	clock.add(9*time.Minute + 59*time.Second)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
-	clock.add(31 * time.Second)
+	if rows := readRows(f); len(rows) != 1 {
+		t.Fatalf("rows %+v; want still one row inside ten minutes", rows)
+	}
+	clock.add(time.Second)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
 	rows := readRows(f)
-	if len(rows) != 2 || string(rows[1].Args) != `{"accounts":"all","folded":"5"}` {
+	if len(rows) != 2 || noSince(rows[1].Args) != `{"accounts":"all","folded":"5"}` {
 		t.Fatalf("rows %+v; want a second row with the five folded reads", rows)
 	}
 	// A window with no read of that key in between: the count went with
 	// the row above, and the next row has none.
-	clock.add(5 * time.Minute)
+	clock.add(readWindow)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
 	if rows := readRows(f); len(rows) != 3 || string(rows[2].Args) != `{"accounts":"all"}` {
 		t.Fatalf("rows %+v", rows)
@@ -468,7 +491,67 @@ func TestCountsSurviveAWaitAndAFailedRow(t *testing.T) {
 	release()
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
 	rows := readRows(f)
-	if len(rows) != 2 || string(rows[0].Args) != `{"accounts":"all"}` || string(rows[1].Args) != `{"accounts":"all","folded":"1"}` {
+	if len(rows) != 2 || string(rows[0].Args) != `{"accounts":"all"}` || noSince(rows[1].Args) != `{"accounts":"all","folded":"1"}` {
 		t.Fatalf("rows %+v; want the waited read counted into the second row", rows)
+	}
+}
+
+// fillFull fills the log over its limit of 1000 rows: one change row, then
+// flood read rows of account flooder, and prunes, so the audit is full.
+func fillFull(t *testing.T, f *fx, flooder string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.log.Audit(ctx, store.Entry{Who: store.WhoPerson, Account: "0", Command: "config set",
+		Outcome: store.OutcomeOK}); err != nil {
+		t.Fatal(err)
+	}
+	for range 1100 {
+		if _, err := f.log.Audit(ctx, store.Entry{Who: store.WhoAgent, Account: flooder, Command: "connection list",
+			Args: []store.Arg{{Name: "accounts", Value: "own"}}, Outcome: store.OutcomeOK}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.log.Prune(ctx); err != nil || !f.log.AuditFull() || !f.log.ReadHeavy(flooder) {
+		t.Fatalf("Prune: %v, full %v; want the audit full and %s over its share", err, f.log.AuditFull(), flooder)
+	}
+}
+
+// A flood of reads by one account never takes the rows of another: while
+// the audit is full, an agent of another account still gets its read row.
+func TestAFloodOfOneAccountKeepsAnotherAccountsReadRows(t *testing.T) {
+	f := newFx(t, fxOpts{maxAuditRows: 1000})
+	fillFull(t, f, "1000")
+	h := start(t, f.config(nil), nil)
+	before := len(readRows(f))
+	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
+	rows := readRows(f)
+	if len(rows) != before+1 || rows[len(rows)-1].Account != "0" {
+		t.Fatalf("%d read rows after the read, last %+v; want a row of account 0", len(rows), rows[len(rows)-1])
+	}
+}
+
+// An account over its share while the audit is full gets one read row a
+// day for each command and scope; the next one carries the reads between,
+// and when the first of them was.
+func TestAnAccountOverItsShareGetsOneSummaryRowADay(t *testing.T) {
+	f := newFx(t, fxOpts{maxAuditRows: 1000})
+	fillFull(t, f, "0")
+	clock := &fixedClock{t: t0}
+	h := start(t, f.config(nil), func(s *Server) { s.clock = clock.now })
+	before := len(readRows(f))
+	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
+	clock.add(time.Hour)
+	for range 3 {
+		wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
+	}
+	if n := len(readRows(f)); n != before+1 {
+		t.Fatalf("%d read rows; want one new row inside the day", n-before)
+	}
+	clock.add(23 * time.Hour)
+	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
+	rows := readRows(f)
+	want := `{"accounts":"all","folded":"3","since":"` + t0.Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+	if len(rows) != before+2 || string(rows[len(rows)-1].Args) != want {
+		t.Fatalf("last row %s; want %s", rows[len(rows)-1].Args, want)
 	}
 }
