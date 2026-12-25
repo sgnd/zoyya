@@ -142,3 +142,22 @@ func TestDNSReaderWithoutTheResolverProgramNamesUnknown(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+// The resolver program shares no table of streams between accounts: one
+// account filling such a table could push out another account's waiting
+// request and lock it into "name unknown". Every map it writes is either
+// per account (the budget) or the ring.
+func TestTheResolverProgramKeepsNoSharedStreamTable(t *testing.T) {
+	spec := loadTestSpec(t)
+	p := spec.Programs[resolverProgram]
+	if p == nil {
+		t.Fatalf("no program %s", resolverProgram)
+	}
+	allowed := map[string]bool{dnsEventsMap: true, dnsLostMap: true, dnsDroppedMap: true, dnsAccountsMap: true,
+		dnsOtherMap: true, dnsBigMap: true, dnsOwnersMap: true, resolverUIDsMap: true}
+	for _, ins := range p.Instructions {
+		if name := ins.Reference(); ins.IsLoadFromMap() && !allowed[name] {
+			t.Errorf("the resolver program uses the map %s", name)
+		}
+	}
+}

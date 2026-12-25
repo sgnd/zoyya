@@ -884,15 +884,6 @@ struct {
 	__u8 *value;
 } resolver_uids SEC(".maps");
 
-// resolver_streams holds the program ends of the streams on which a
-// program sent a local resolver a request: only a reply on one of them is
-// copied, so the resolver's other streams (its log, its bus) cost nothing.
-struct {
-	int (*type)[BPF_MAP_TYPE_LRU_HASH];
-	int (*max_entries)[4096];
-	__u64 *key;
-	__u8 *value;
-} resolver_streams SEC(".maps");
 
 // resolver_event is one send between a program and a local resolver, on
 // the DNS ring. Its size differs from dns_event's, which is how the daemon
@@ -1907,7 +1898,7 @@ static __always_inline void resolver_send(__u64 *ctx)
 	struct dns_account *a = 0;
 	struct task_struct *task;
 	__u64 stream = 0;
-	__u8 one = 1;
+	__u8 head[2] = {};
 	__u32 me = (__u32)bpf_get_current_uid_gid(), peer = 0xFFFFFFFF, uid = 0, len;
 	__u64 n = 0, wire = (__u64)ctx[2];
 	__u8 dir = 0, cut = 0;
@@ -1922,8 +1913,6 @@ static __always_inline void resolver_send(__u64 *ctx)
 		uid = peer;
 		read(client, ((struct unix_sock *)sk)->peer);
 		stream = (__u64)client;
-		if (!bpf_map_lookup_elem(&resolver_streams, &stream))
-			client = 0;
 	} else if (peer != 0xFFFFFFFF && !is_resolver(me) && is_resolver(peer)) {
 		// The request counts as the account the resolver's end holds
 		// for the program (sk_peer_cred at connect), as the reply does,
@@ -1944,6 +1933,18 @@ static __always_inline void resolver_send(__u64 *ctx)
 		// daemon charges it to the program, as it does an unreadable copy.
 		if (!buf && dir == RESOLVER_REPLY)
 			cut = 1;
+		// A reply is a varlink message, a JSON object: a send of the
+		// resolver that does not start with {" (its log, its bus) is not
+		// copied. No table of streams is kept, so no account can push out
+		// another's. One whose start cannot be read goes as a cut record.
+		if (buf && dir == RESOLVER_REPLY) {
+			if (bpf_probe_read_user(head, sizeof(head), buf) != 0) {
+				buf = 0;
+				cut = 1;
+			} else if (head[0] != '{' || (n > 1 && head[1] != '"')) {
+				buf = 0;
+			}
+		}
 	}
 	if (likely(buf != 0 || cut)) {
 		uid = owner_of(uid);
@@ -1955,12 +1956,6 @@ static __always_inline void resolver_send(__u64 *ctx)
 			cut = 0;
 		}
 	}
-	// The stream map is written only for a request within its account's
-	// budget, so an account past it cannot push others' streams out
-	// unrecorded; one that pushes them out within it leaves their requests
-	// unanswered, which the daemon marks when they expire.
-	if (dir == RESOLVER_REQUEST && buf)
-		bpf_map_update_elem(&resolver_streams, &stream, &one, BPF_ANY);
 	if (likely(buf != 0 || cut)) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
 		if (even(e != 0)) {

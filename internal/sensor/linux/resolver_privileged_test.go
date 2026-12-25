@@ -54,6 +54,11 @@ func varlinkServer() error {
 		}
 		go func() {
 			defer c.Close()
+			// A send that is not a varlink message, as a resolver's log or
+			// bus streams carry: the program must not copy it.
+			if _, err := c.Write([]byte("not varlink\n")); err != nil {
+				return
+			}
 			r := bufio.NewReader(c)
 			for {
 				if _, err := r.ReadBytes(0); err != nil {
@@ -201,6 +206,9 @@ func TestTheResolverProgramChargesTheAskingProgram(t *testing.T) {
 		}
 		if v.UID != testClientUID {
 			continue
+		}
+		if !v.Request && string(v.Data) != varlinkReply {
+			t.Fatalf("a send that is not varlink was copied: %q", v.Data)
 		}
 		switch {
 		case v.Request:

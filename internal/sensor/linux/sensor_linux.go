@@ -219,7 +219,7 @@ type objectMaps struct {
 	dnsDropped               *ebpf.Map
 	dnsAccounts, dnsOther    *ebpf.Map
 	dnsBig, dnsOwners        *ebpf.Map
-	resolverUIDs, resolverSt *ebpf.Map
+	resolverUIDs             *ebpf.Map
 	fail                     *ebpf.Map
 	standing4, standing6     *ebpf.Map
 }
@@ -235,8 +235,8 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
 		dnsAccountsMap: &m.dnsAccounts, dnsOtherMap: &m.dnsOther, dnsBigMap: &m.dnsBig, dnsOwnersMap: &m.dnsOwners,
-		resolverUIDsMap: &m.resolverUIDs, resolverStreams: &m.resolverSt,
-		standing4Name: &m.standing4, standing6Name: &m.standing6,
+		resolverUIDsMap: &m.resolverUIDs,
+		standing4Name:   &m.standing4, standing6Name: &m.standing6,
 	} {
 		if *dst = coll.Maps[name]; *dst == nil {
 			return m, fmt.Errorf("the eBPF object has no map %s", name)
@@ -611,7 +611,7 @@ func resolverMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
 		dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost, dnsDroppedMap: m.dnsDropped,
 		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig, dnsOwnersMap: m.dnsOwners,
-		resolverUIDsMap: m.resolverUIDs, resolverStreams: m.resolverSt,
+		resolverUIDsMap: m.resolverUIDs,
 	}
 }
 

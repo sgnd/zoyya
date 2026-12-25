@@ -14,10 +14,8 @@ import (
 // the account of the program at the other end.
 const (
 	resolverProgram = "zoyya_resolver"
-	// resolverUIDsMap holds the accounts of the local resolvers, and
-	// resolverStreams the streams a program sent a request on.
+	// resolverUIDsMap holds the accounts of the local resolvers.
 	resolverUIDsMap = "resolver_uids"
-	resolverStreams = "resolver_streams"
 	// resolverHook is the kernel function the program runs on.
 	resolverHook = "unix_stream_sendmsg"
 )
