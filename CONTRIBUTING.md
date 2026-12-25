@@ -42,4 +42,4 @@ A module that fails the check is not added. Do not edit the notices file or the 
 
 ## Security problems
 
-See `SECURITY.md`. Do not use public issues.
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says. Do not open a public issue for it.
