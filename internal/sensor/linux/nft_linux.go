@@ -14,22 +14,35 @@ import (
 
 // The table, as `nft list table inet zoyya` shows it:
 //
+//	set flood_unit {
+//		type cgroupsv2; size 65535; flags dynamic,timeout; timeout 1m;
+//	}
 //	set flood {
 //		type uid; size 65535; flags dynamic,timeout; timeout 1m;
 //	}
 //	chain output {
 //		type filter hook output priority filter; policy accept;
 //		socket cgroupv2 level L <zoyyad's cgroup> accept
+//		ct state new meta l4proto { tcp, udp, icmp, ipv6-icmp } update @flood_unit { socket cgroupv2 level 2 limit rate over 500/second burst 1000 packets } drop
+//		ct state new meta l4proto { tcp, udp, icmp, ipv6-icmp } socket cgroupv2 level 2 queue flags bypass to N
 //		ct state new meta l4proto { tcp, udp, icmp, ipv6-icmp } update @flood { meta skuid limit rate over 500/second burst 1000 packets } drop
 //		ct state new meta l4proto { tcp, udp, icmp, ipv6-icmp } queue flags bypass to N
 //	}
 //
-// The chain's policy is accept. The flood rule drops the new flows of one
-// account past its limit (design, section 6), in every mode, so one
-// account cannot fill the queue and push every flow into fail-open; a
-// packet with no socket has no uid and passes it. Every other packet is
-// accepted or queued with bypass: with no program on the queue, the kernel
-// passes it (bypass); with the queue full, the fail-open flag passes it.
+// The chain's policy is accept. The flood rules drop the new flows of one
+// unit past its limit (design, section 6), in every mode, so one unit
+// cannot fill the queue and push every flow into fail-open. A unit is the
+// socket's cgroup two levels below the root (floodLevel): under systemd
+// one service (system.slice/sshd.service), one container or machine, or
+// one person (user.slice/user-1000.slice, which holds every session of
+// that login and the processes it runs under its subordinate uids). Only
+// root makes cgroups at that level, so a person cannot spread a flood over
+// units of their own. A socket whose cgroup is not that deep (the root
+// cgroup, init.scope) has no unit: the next two rules take it, keyed by
+// the socket's uid. A packet with no socket has neither and passes the
+// flood rules. Every other packet is accepted or queued with bypass: with
+// no program on the queue, the kernel passes it (bypass); with the queue
+// full, the fail-open flag passes it.
 func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) error {
 	t := &nftables.Table{Name: service.QueueTable, Family: nftables.TableFamilyINet}
 	// Add, delete, add: one batch that replaces a table a crash left
@@ -42,6 +55,11 @@ func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) e
 		Hooknum: nftables.ChainHookOutput, Priority: nftables.ChainPriorityFilter, Policy: &accept})
 	// zoyyad's own sockets never wait on zoyyad.
 	c.AddRule(&nftables.Rule{Table: t, Chain: ch, Exprs: ownExprs(ownLevel, ownID)})
+	unit := &nftables.Set{Table: t, Name: "flood_unit", KeyType: nftables.TypeCGroupV2, Dynamic: true,
+		HasTimeout: true, Timeout: floodLife}
+	if err := c.AddSet(unit, nil); err != nil {
+		return err
+	}
 	flood := &nftables.Set{Table: t, Name: "flood", KeyType: nftables.TypeUID, Dynamic: true,
 		HasTimeout: true, Timeout: floodLife}
 	if err := c.AddSet(flood, nil); err != nil {
@@ -49,6 +67,8 @@ func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) e
 	}
 	// An anonymous set binds to one rule only, so each rule has its own.
 	for _, exprs := range []func(*nftables.Set) []expr.Any{
+		func(p *nftables.Set) []expr.Any { return unitFloodExprs(p, unit) },
+		func(p *nftables.Set) []expr.Any { return unitQueueExprs(num, p) },
 		func(p *nftables.Set) []expr.Any { return floodExprs(p, flood) },
 		func(p *nftables.Set) []expr.Any { return queueExprs(num, p) },
 	} {
@@ -63,10 +83,12 @@ func queueRuleset(c *nftables.Conn, num uint16, ownLevel uint32, ownID uint64) e
 	return nil
 }
 
-// The per-account limit of new flows before the queue: the start values
-// of the design (section 6). An account's entry ends floodLife after its
-// last new flow.
+// The limit of new flows of one unit (or of one uid with no unit) before
+// the queue: the start values of the design (section 6). An entry ends
+// floodLife after its last new flow. floodLevel is the cgroup level of a
+// unit: below the root, a slice and then its service, scope or user slice.
 const (
+	floodLevel = 2
 	floodRate  = 500
 	floodBurst = 1000
 	floodLife  = time.Minute
@@ -87,12 +109,37 @@ func newFlowExprs(protos *nftables.Set) []expr.Any {
 // floodExprs: `ct state new meta l4proto @protos update @flood { meta skuid
 // limit rate over 500/second burst 1000 packets } drop`.
 func floodExprs(protos, flood *nftables.Set) []expr.Any {
-	return append(newFlowExprs(protos),
-		&expr.Meta{Key: expr.MetaKeySKUID, Register: 1},
-		&expr.Dynset{SrcRegKey: 1, SetName: flood.Name, SetID: flood.ID, Operation: unix.NFT_DYNSET_OP_UPDATE,
+	return append(append(newFlowExprs(protos), &expr.Meta{Key: expr.MetaKeySKUID, Register: 1}), overLimitDrop(flood)...)
+}
+
+// unitFloodExprs: `ct state new meta l4proto @protos update @flood_unit {
+// socket cgroupv2 level 2 limit rate over 500/second burst 1000 packets }
+// drop`. A socket whose cgroup is not two levels deep stops the rule.
+func unitFloodExprs(protos, unit *nftables.Set) []expr.Any {
+	return append(append(newFlowExprs(protos), unitExpr()), overLimitDrop(unit)...)
+}
+
+// unitQueueExprs: `ct state new meta l4proto @protos socket cgroupv2 level 2
+// queue flags bypass to N`: a flow of a unit within its limit goes to the
+// queue here, so the uid's limit never counts it too.
+func unitQueueExprs(num uint16, protos *nftables.Set) []expr.Any {
+	return append(newFlowExprs(protos), unitExpr(), &expr.Queue{Num: num, Flag: expr.QueueFlagBypass})
+}
+
+// unitExpr puts the socket's unit, its cgroup at floodLevel, in register 1.
+func unitExpr() expr.Any {
+	return &expr.Socket{Key: expr.SocketKeyCgroupv2, Level: floodLevel, Register: 1}
+}
+
+// overLimitDrop: `update @set { <register 1> limit rate over 500/second
+// burst 1000 packets } drop`.
+func overLimitDrop(set *nftables.Set) []expr.Any {
+	return []expr.Any{
+		&expr.Dynset{SrcRegKey: 1, SetName: set.Name, SetID: set.ID, Operation: unix.NFT_DYNSET_OP_UPDATE,
 			Exprs: []expr.Any{&expr.Limit{Type: expr.LimitTypePkts, Rate: floodRate, Over: true,
 				Unit: expr.LimitTimeSecond, Burst: floodBurst}}},
-		&expr.Verdict{Kind: expr.VerdictDrop})
+		&expr.Verdict{Kind: expr.VerdictDrop},
+	}
 }
 
 // ownExprs: `socket cgroupv2 level L <id> accept`.

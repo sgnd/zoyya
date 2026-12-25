@@ -17,6 +17,7 @@ import (
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
 )
@@ -239,7 +240,8 @@ func ownCgroup(own string) (uint32, uint64, error) {
 	return level, st.Ino, nil
 }
 
-// take is the queue's callback: it hands the packet to its account's lane.
+// take is the queue's callback: it hands the packet to its account's lane
+// (laneOf).
 // A packet of an account that holds its share is dropped; with the whole
 // backlog full, or while stopping, the packet gets the fail action of the
 // mode at once (undecided). It never blocks the reader.
@@ -249,7 +251,7 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	}
 	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now(), acct: noUID}
 	if a.UID != nil {
-		j.acct = uint64(*a.UID)
+		j.acct = laneOf(q.accounts(), *a.UID, j.at)
 	}
 	if a.Payload != nil {
 		j.payload = slices.Clone(*a.Payload)
@@ -317,6 +319,15 @@ func (q *queue) decide(src joinSource, j job) {
 			v = verdictOf(q.o.decider, f, res, joined, undec)
 		}
 	}
+}
+
+// accounts is the table that names the person of a uid; nil with no
+// sensor, as in a test.
+func (q *queue) accounts() *account.Table {
+	if q.s == nil {
+		return nil
+	}
+	return q.s.accounts
 }
 
 // undecided is the verdict on a flow nothing decided: the fail action of

@@ -15,7 +15,7 @@ func TestTheQueueRuleBypassesAndNothingDrops(t *testing.T) {
 	if !ok || last.Flag&expr.QueueFlagBypass == 0 || last.Num != queueNum {
 		t.Fatalf("the queue rule ends with %#v, want a queue with bypass to %d", q[len(q)-1], queueNum)
 	}
-	for _, rule := range [][]expr.Any{q, ownExprs(1, 42)} {
+	for _, rule := range [][]expr.Any{q, unitQueueExprs(queueNum, &nftables.Set{Name: "protos"}), ownExprs(1, 42)} {
 		for _, e := range rule {
 			if v, ok := e.(*expr.Verdict); ok && v.Kind != expr.VerdictAccept {
 				t.Fatalf("a verdict %v in the table", v.Kind)
@@ -63,5 +63,57 @@ func TestTheFloodRuleDropsOneAccountPastItsLimit(t *testing.T) {
 	}
 	if _, ok := r[0].(*expr.Ct); !ok {
 		t.Fatalf("the rule does not start with the new-flow check: %#v", r[0])
+	}
+}
+
+// New flows of one unit (a service, a container, a person's user slice)
+// past its limit are dropped before the queue, keyed by the socket's
+// cgroup two levels below the root, at the same rate and burst as a uid.
+func TestTheFloodRuleOfAUnitKeysByItsCgroupTwoLevelsDown(t *testing.T) {
+	r := unitFloodExprs(&nftables.Set{Name: "protos"}, &nftables.Set{Name: "flood_unit", ID: 8})
+	var (
+		sock  *expr.Socket
+		limit *expr.Limit
+		drop  bool
+	)
+	for _, e := range r {
+		switch e := e.(type) {
+		case *expr.Socket:
+			sock = e
+		case *expr.Meta:
+			if e.Key == expr.MetaKeySKUID {
+				t.Fatalf("the unit's rule counts by uid: %#v", r)
+			}
+		case *expr.Dynset:
+			if e.SetName != "flood_unit" || len(e.Exprs) != 1 {
+				t.Fatalf("dynset %#v", e)
+			}
+			limit, _ = e.Exprs[0].(*expr.Limit)
+		case *expr.Verdict:
+			drop = e.Kind == expr.VerdictDrop
+		}
+	}
+	if sock == nil || sock.Key != expr.SocketKeyCgroupv2 || sock.Level != 2 || sock.Register != 1 {
+		t.Fatalf("the unit is %#v, want the socket's cgroup at level 2", sock)
+	}
+	if limit == nil || !limit.Over || limit.Rate != 500 || limit.Burst != 1000 || !drop {
+		t.Fatalf("limit %#v, drop %v", limit, drop)
+	}
+}
+
+// A flow of a unit within its limit is queued by the unit's own queue
+// rule, so the uid's limit, which comes after it, never counts it: root's
+// services do not share one budget.
+func TestAUnitsFlowIsQueuedBeforeTheUIDLimit(t *testing.T) {
+	r := unitQueueExprs(queueNum, &nftables.Set{Name: "protos"})
+	if _, ok := r[0].(*expr.Ct); !ok {
+		t.Fatalf("the rule does not start with the new-flow check: %#v", r[0])
+	}
+	s, ok := r[len(r)-2].(*expr.Socket)
+	if !ok || s.Key != expr.SocketKeyCgroupv2 || s.Level != 2 {
+		t.Fatalf("the queue rule of a unit has no unit check before its end: %#v", r)
+	}
+	if q, ok := r[len(r)-1].(*expr.Queue); !ok || q.Flag&expr.QueueFlagBypass == 0 || q.Num != queueNum {
+		t.Fatalf("the rule ends with %#v", r[len(r)-1])
 	}
 }

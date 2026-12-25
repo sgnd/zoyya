@@ -1,0 +1,244 @@
+//go:build linux && privileged
+
+// The flood limits by unit and by person, end to end: processes in cgroups
+// two levels down (a unit, as systemd's services and user slices are)
+// send new UDP flows in the helper's network namespace, where the queue's
+// table is.
+
+package linux
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sgnd/zoyya/internal/account"
+	"github.com/sgnd/zoyya/internal/sensor"
+)
+
+// sendReply is what the helper nssend says when it ends.
+type sendReply struct {
+	Sent, Refused int
+}
+
+// nsSend joins the network namespace ZOYYA_NETNS, becomes ZOYYA_UID, and
+// sends UDP to a new loopback port each time: as fast as it goes for
+// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms. It
+// counts the sends the table refused (EPERM).
+func nsSend() error {
+	// The thread joins the namespace and is never unlocked, so the socket
+	// is made in it.
+	runtime.LockOSThread()
+	ns, err := os.Open(os.Getenv("ZOYYA_NETNS"))
+	if err != nil {
+		return err
+	}
+	err = unix.Setns(int(ns.Fd()), unix.CLONE_NEWNET)
+	_ = ns.Close()
+	if err != nil {
+		return err
+	}
+	uid, err := strconv.Atoi(os.Getenv("ZOYYA_UID"))
+	if err != nil {
+		return err
+	}
+	if err := syscall.Setgid(uid); err != nil {
+		return err
+	}
+	if err := syscall.Setuid(uid); err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var r sendReply
+	send := func() {
+		to := &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 10000 + r.Sent%50000}
+		if errors.Is(unix.Sendto(fd, []byte("x"), 0, to), unix.EPERM) {
+			r.Refused++
+		}
+		r.Sent++
+	}
+	if ms := os.Getenv("ZOYYA_FLOOD_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil {
+			return err
+		}
+		for end := time.Now().Add(time.Duration(n) * time.Millisecond); time.Now().Before(end); {
+			send()
+		}
+	} else {
+		n, err := strconv.Atoi(os.Getenv("ZOYYA_SENDS"))
+		if err != nil {
+			return err
+		}
+		for range n {
+			send()
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(r)
+}
+
+// sender is a running helper nssend.
+type sender struct {
+	cmd *exec.Cmd
+	out strings.Builder
+}
+
+// startSend runs the helper nssend as uid in the cgroup cg and the network
+// namespace of c, with env set. The test ends it at cleanup if it still
+// runs.
+func startSend(t *testing.T, c *flowsClient, cg *os.File, uid int, env ...string) *sender {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sender{cmd: exec.Command(self, "-test.run=^$")}
+	s.cmd.Env = append(withMode("nssend"), append(env,
+		"ZOYYA_NETNS=/proc/"+strconv.Itoa(c.pid)+"/ns/net", "ZOYYA_UID="+strconv.Itoa(uid))...)
+	s.cmd.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(cg.Fd())}
+	s.cmd.Stdout = &s.out
+	s.cmd.Stderr = os.Stderr
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s.cmd.ProcessState == nil {
+			_ = s.cmd.Process.Kill()
+			_ = s.cmd.Wait()
+		}
+	})
+	return s
+}
+
+// wait waits for the helper to end and reads what it said.
+func (s *sender) wait(t *testing.T) sendReply {
+	t.Helper()
+	if err := s.cmd.Wait(); err != nil {
+		t.Fatalf("the helper nssend: %v", err)
+	}
+	var r sendReply
+	if err := json.Unmarshal([]byte(s.out.String()), &r); err != nil {
+		t.Fatalf("the helper nssend said %q: %v", s.out.String(), err)
+	}
+	return r
+}
+
+// unitCgroup makes the cgroup name below parent: a unit, two levels below
+// the root as the test cgroup is one. It is removed when the test ends,
+// after the processes started in it later.
+func unitCgroup(t *testing.T, parent, name string) *os.File {
+	t.Helper()
+	p := filepath.Join(parent, name)
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = f.Close()
+		if err := os.Remove(p); err != nil {
+			t.Errorf("removing %s: %v", p, err)
+		}
+	})
+	return f
+}
+
+// accountsSensor is deciderSensor with accounts naming each uid's person.
+func accountsSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, accounts *account.Table) *Sensor {
+	t.Helper()
+	j := &joins{got: map[netip.AddrPort][]joinResult{}}
+	rel := strings.TrimPrefix(own, rootCgroup)
+	s := New(Options{Cgroup: path, Queue: true, Accounts: accounts,
+		queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add, decider: d}})
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- s.Run(ctx, discard{}) }()
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { cancel(); <-errc }) })
+	for end := time.Now().Add(10 * time.Second); !queueRuns(s); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the queue did not start: %+v", s.Checks())
+		}
+	}
+	return s
+}
+
+// While one root service floods new flows past its limit, another root
+// service's new flows are not refused: each unit has its own limit, not
+// one budget for uid 0.
+func TestAFloodOfOneServiceLeavesTheOtherServices(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	queueSensor(t, path, c, otherCgroup(t))
+	loud := unitCgroup(t, path, "loud.service")
+	quiet := unitCgroup(t, path, "quiet.service")
+	flood := startSend(t, c, loud, 0, "ZOYYA_FLOOD_MS=4000")
+	time.Sleep(time.Second) // past the burst
+	q := startSend(t, c, quiet, 0, "ZOYYA_SENDS=200").wait(t)
+	f := flood.wait(t)
+	t.Logf("flooding service: %d sent, %d refused; other service: %d sent, %d refused", f.Sent, f.Refused, q.Sent, q.Refused)
+	if f.Refused == 0 {
+		t.Fatalf("the flood of %d sends never passed its limit", f.Sent)
+	}
+	if q.Refused != 0 {
+		t.Fatalf("%d of %d new flows of another root service refused during the flood", q.Refused, q.Sent)
+	}
+}
+
+// One person floods from 20 uids of their /etc/subuid range at once. They
+// share one limit and one lane of the queue, so the backlog never fills:
+// another account's connect is still decided by the rules (here: dropped),
+// not passed undecided, and only the person's own flows are refused.
+func TestAFloodOfOnePersonsManyUIDsLeavesOthersDecided(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := accountsSensor(t, path, c, otherCgroup(t), &dropProgram{path: self}, testAccounts(t))
+	person := unitCgroup(t, path, "user-1000.slice")
+	floods := make([]*sender, 0, 20)
+	for i := range 20 {
+		floods = append(floods, startSend(t, c, person, 100000+i, "ZOYYA_FLOOD_MS=6000"))
+	}
+	time.Sleep(2 * time.Second) // the flood fills what it can
+	for i := range 3 {
+		if r := c.try("tcp4"); r.Err == "" {
+			t.Fatalf("connect %d of root went through undecided during the flood", i)
+		}
+	}
+	var sent, refused int
+	for _, f := range floods {
+		r := f.wait(t)
+		sent, refused = sent+r.Sent, refused+r.Refused
+	}
+	msg := checkOf(s, queueCheckName).Message
+	t.Logf("person: %d sent, %d refused; doctor: %s", sent, refused, msg)
+	if refused == 0 {
+		t.Fatalf("the person's flood of %d sends from 20 uids never passed its limit", sent)
+	}
+	if strings.Contains(msg, "(workers busy)") && !strings.Contains(msg, " 0 (workers busy)") {
+		t.Fatalf("the backlog filled during one person's flood: %q", msg)
+	}
+}
