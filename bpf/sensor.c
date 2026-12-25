@@ -1845,6 +1845,10 @@ int zoyya_kernel_udp(struct bpf_iter__udp *ctx)
 	return 0;
 }
 
+// even tells clang that cond is as likely true as false, so it lays both
+// ways before the program's one exit, not one of them after it.
+#define even(cond) __builtin_expect_with_probability(!!(cond), 1, 0.5)
+
 // is_resolver tells whether uid is the account of a local resolver.
 static __always_inline int is_resolver(__u32 uid)
 {
@@ -1927,14 +1931,15 @@ static __always_inline void resolver_send(__u64 *ctx)
 	if (buf) {
 		uid = owner_of(uid);
 		a = account_of(uid);
-		if (!within_budget(a, uid)) {
+		// even: clang lays a block it takes for cold after the exit.
+		if (even(!within_budget(a, uid))) {
 			count(&dns_dropped, DNS_DROP_OVER);
 			buf = 0;
 		}
 	}
 	if (buf) {
 		e = bpf_ringbuf_reserve(&dns_events, sizeof(*e), 0);
-		if (e) {
+		if (even(e != 0)) {
 			e->stream = stream;
 			e->uid = uid;
 			e->dir = dir;
