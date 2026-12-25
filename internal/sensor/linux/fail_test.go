@@ -208,6 +208,28 @@ func TestAFailedSwitchIsTriedAgain(t *testing.T) {
 	}
 }
 
+// While the queue is down in a strict mode, the heartbeat is the drop
+// state: written already older than failAfter, so the programs apply the
+// fail action at once, and the beat reports an error, so the watchdog is
+// not pinged. An open mode, or a queue that runs, beats as before.
+func TestADownQueueInAStrictModeBeatsTheDropState(t *testing.T) {
+	now := uint64(100 * time.Second)
+	strict := sensor.FailState{Closed: true, AllowDNS: true}
+	st, err := beatFor(now, strict, true)
+	if err == nil || st.Action != failClosed || st.Allow != allowDNS || now-st.Heartbeat <= uint64(failAfter) {
+		t.Fatalf("down, strict: %+v, %v; want closed, allow list kept, a heartbeat older than %v, an error", st, err, failAfter)
+	}
+	if st, err := beatFor(now, strict, false); err != nil || st.Heartbeat != now {
+		t.Fatalf("running, strict: %+v, %v", st, err)
+	}
+	if st, err := beatFor(now, sensor.FailState{}, true); err != nil || st.Heartbeat != now || st.Action != failOpen {
+		t.Fatalf("down, open: %+v, %v", st, err)
+	}
+	if st, _ := beatFor(uint64(time.Second), strict, true); st.Heartbeat != 0 {
+		t.Fatalf("down early after boot: heartbeat %d, want 0 (never)", st.Heartbeat)
+	}
+}
+
 // doctor names each place where the fail state on Linux is weaker than the
 // mode table promises, so no person takes a strict mode for a closed boot.
 func TestFailGapsNameEveryGap(t *testing.T) {

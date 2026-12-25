@@ -12,7 +12,7 @@ import (
 )
 
 // queueCheckName is the doctor line of the queue.
-const queueCheckName = "queue"
+const queueCheckName = sensor.QueueCheckName
 
 // errQueueNotStarted: the queue has not started yet.
 var errQueueNotStarted = errors.New("it has not started yet")

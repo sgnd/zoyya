@@ -57,6 +57,15 @@ type queueOptions struct {
 	decider sensor.Decider
 	// ready, when set, is called once the table sends flows to the queue.
 	ready func()
+	// down, when set, is called when the queue ends by an error, before its
+	// table goes (superviseQueue).
+	down func()
+	// restarts is how often superviseQueue starts a queue that ended again:
+	// 0 is queueRestarts, below 0 never (a test's).
+	restarts int
+	// inject, when set, ends the queue with the error it gives (a test's
+	// reader error).
+	inject <-chan error
 }
 
 type queue struct {
@@ -68,8 +77,12 @@ type queue struct {
 
 	jobs     *lanes
 	inflight atomic.Int64
-	resend   atomic.Bool  // the kernel refused the full queue's switch: send it again
-	lastPkt  atomic.Int64 // unix ns of the last packet taken
+	resend   atomic.Bool // the kernel refused the full queue's switch: send it again
+	// switchSent is when the last switch of the full queue's action went
+	// out (unix ns), 0 once answered: only then is a refusal errno the
+	// kernel's answer to it.
+	switchSent atomic.Int64
+	lastPkt    atomic.Int64 // unix ns of the last packet taken
 }
 
 // runQueue listens on the queue, then adds the nft table, and sends the
@@ -165,7 +178,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		go func() {
 			defer close(watched)
 			followFullAction(watchCtx, fullActionEvery, full, s.failState,
-				func(f sensor.FailState) error { return setFullAction(nf, o.num, f) },
+				func(f sensor.FailState) error {
+					q.switchSent.Store(time.Now().UnixNano())
+					return setFullAction(nf, o.num, f)
+				},
 				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) })
 		}()
 		defer func() { endWatch(); <-watched }()
@@ -174,7 +190,19 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if o.ready != nil {
 		o.ready()
 	}
+	if o.inject != nil {
+		go func() {
+			select {
+			case err := <-o.inject:
+				fatal(err)
+			case <-runCtx.Done():
+			}
+		}()
+	}
 	<-runCtx.Done()
+	if ctx.Err() == nil && o.down != nil { // ended by an error: hold the mode before the table goes
+		o.down()
+	}
 	// The stop: no new packet is queued once the table is gone; then the
 	// ones still coming are answered, the workers drain, and only then the
 	// queue closes (which drops what the kernel still holds).
@@ -237,13 +265,18 @@ func setFullAction(nf *nfqueue.Nfqueue, num uint16, f sensor.FailState) error {
 	return err
 }
 
+// switchAnswer is how long after a switch a refusal errno counts as the
+// kernel's answer to it.
+const switchAnswer = 2 * time.Second
+
 // readError handles an error of the queue's reader and tells whether it
 // goes on (0) or ends (1, after fatal). A read timeout and a full socket
-// buffer (the kernel gave those packets the fail action) go on. So does a
-// refusal of the full queue's switch (EPERM, ENODEV, EINVAL, EOPNOTSUPP):
-// the kernel kept the queue's earlier flags, and the switch is sent again.
-// Ending the queue there would take its table while zoyyad still beats,
-// and every flow would pass. Any other error ends the queue.
+// buffer (the kernel gave those packets the fail action) go on. So does
+// the kernel's refusal of a switch of the full queue's action: an error
+// message with EPERM, ENODEV, EINVAL or EOPNOTSUPP while a switch is out
+// (switchAnswer). The kernel kept the queue's earlier flags, and the
+// switch is sent again. Any other error, also those errnos with no switch
+// out, ends the queue; superviseQueue then holds the mode.
 func (q *queue) readError(err error, fatal func(error)) int {
 	var op *netlink.OpError
 	switch {
@@ -252,13 +285,41 @@ func (q *queue) readError(err error, fatal func(error)) int {
 	case errors.Is(err, unix.ENOBUFS):
 		q.stats.count(&q.stats.lost)
 		return 0
-	case errors.Is(err, unix.EPERM), errors.Is(err, unix.ENODEV), errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP):
+	case refusalErrno(err) && q.switchOut():
+		q.switchSent.Store(0)
 		q.stats.count(&q.stats.switchRefused)
 		q.resend.Store(true)
+		if q.s != nil {
+			q.s.logf("zoyyad: queue: the kernel refused the full queue's action: %v; fail state %s; sent again", err, failName(q.s.failState()))
+		}
 		return 0
 	}
 	fatal(fmt.Errorf("reading the queue: %w", err))
 	return 1
+}
+
+// refusalErrno tells whether err is an error message of the kernel with an
+// errno nfnetlink_queue answers a config with.
+func refusalErrno(err error) bool {
+	var op *netlink.OpError
+	if !errors.As(err, &op) {
+		return false
+	}
+	var errno unix.Errno
+	if !errors.As(op.Err, &errno) {
+		return false
+	}
+	switch errno {
+	case unix.EPERM, unix.ENODEV, unix.EINVAL, unix.EOPNOTSUPP:
+		return true
+	}
+	return false
+}
+
+// switchOut tells whether a switch went out within switchAnswer.
+func (q *queue) switchOut() bool {
+	at := q.switchSent.Load()
+	return at != 0 && time.Since(time.Unix(0, at)) < switchAnswer
 }
 
 // dialDiag opens a sock_diag socket in the network namespace netns (0:

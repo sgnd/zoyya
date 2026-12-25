@@ -425,11 +425,14 @@ func deciderSensor(t *testing.T, path string, c *flowsClient, own string, d sens
 }
 
 // sinkSensor is deciderSensor with sink as Run's sink.
-func sinkSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, sink sensor.Sink) (*Sensor, *joins, func() error) {
+func sinkSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, sink sensor.Sink, tweak ...func(*queueOptions)) (*Sensor, *joins, func() error) {
 	t.Helper()
 	j := &joins{got: map[netip.AddrPort][]joinResult{}}
 	rel := strings.TrimPrefix(own, rootCgroup)
 	s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add, decider: d}})
+	for _, f := range tweak {
+		f(s.queue)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, sink) }()
@@ -809,6 +812,67 @@ func TestARefusedSwitchReachesTheErrorFunction(t *testing.T) {
 		t.Logf("refused: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("a switch of a queue this socket is not bound to was not refused")
+	}
+}
+
+// A reader error ends the queue in a strict mode: no connect passes while
+// it is down, and the sensor says so. With a restart the queue comes back
+// and keeps the mode; without one the heartbeat is the drop state, the
+// queue's doctor line fails, and Beat reports it so systemd restarts zoyyad.
+func TestAQueueThatEndsKeepsAStrictModeClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		f        sensor.FailState
+		restarts int
+	}{
+		{"silent-deny, restarted", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, 3},
+		{"block-all, restarted", sensor.FailState{Closed: true}, 3},
+		{"silent-deny, not restarted", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, -1},
+		{"block-all, not restarted", sensor.FailState{Closed: true}, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			p := &policySink{}
+			p.set(tc.f)
+			inject := make(chan error, 1)
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), nil, p, func(o *queueOptions) {
+				o.inject, o.restarts = inject, tc.restarts
+			})
+			done := make(chan struct{})
+			beats := make(chan struct{})
+			go func() {
+				defer close(beats)
+				tk := time.NewTicker(200 * time.Millisecond)
+				defer tk.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-tk.C:
+						_ = s.Beat()
+					}
+				}
+			}()
+			t.Cleanup(func() { close(done); <-beats })
+			inject <- errors.New("an injected reader error")
+			// Watch through the end and the restart: no connect passes.
+			for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+				if r := c.try("tcp4"); r.Err == "" {
+					t.Fatalf("a connect to %s passed while the queue was down in %s", r.Dst, tc.name)
+				}
+			}
+			q := checkOf(s, queueCheckName)
+			if tc.restarts < 0 {
+				if q.Status != sensor.Fail || s.Beat() == nil {
+					t.Fatalf("not restarted: queue line %+v, Beat nil; want a failed line and a failed beat", q)
+				}
+				return
+			}
+			if q.Status != sensor.OK || s.Beat() != nil {
+				t.Fatalf("restarted: queue line %+v; want it running again", q)
+			}
+		})
 	}
 }
 

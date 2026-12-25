@@ -2,6 +2,7 @@ package linux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -63,6 +64,27 @@ func beatState(now uint64, f sensor.FailState) failState {
 		allow |= allowDNS
 	}
 	return failState{Heartbeat: now, Action: failClosed, Allow: allow}
+}
+
+// errQueueDown: the queue ended in a strict mode, so the heartbeat is the
+// drop state, and the beat fails so that the watchdog is not pinged.
+var errQueueDown = errors.New("the queue ended in a strict mode: the fail map holds the drop state until zoyyad restarts")
+
+// beatFor is the fail map's entry at now (ns of CLOCK_MONOTONIC) for the
+// fail state f. While the queue is down in a strict mode it is the drop
+// state: a heartbeat already older than failAfter, so the programs apply
+// the fail action, with its allow list, at once; with the error
+// errQueueDown. Otherwise it is beatState.
+func beatFor(now uint64, f sensor.FailState, queueDown bool) (failState, error) {
+	st := beatState(now, f)
+	if !queueDown || !f.Closed {
+		return st, nil
+	}
+	st.Heartbeat = 0 // never: older than failAfter however long the machine runs
+	if old := uint64(2 * failAfter); now > old {
+		st.Heartbeat = now - old
+	}
+	return st, errQueueDown
 }
 
 // undecided is the verdict on a queued flow nothing decided (no decider,
@@ -133,7 +155,8 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), or reboot; then fix or remove zoyyad"),
 		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
-			"also loopback and DNS; it passes in silent-allow; a mode change reaches the queue within half a second"),
+			"also loopback and DNS; it passes in silent-allow; a mode change reaches the queue within half a second; "+
+			"a queue that ends in a strict mode holds the fail state at once, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts zoyyad"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+

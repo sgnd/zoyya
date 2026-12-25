@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
@@ -12,7 +13,8 @@ import (
 // A config message the kernel refuses comes back to the reader as an
 // error. It keeps the queue: the kernel kept the queue's earlier flags, so
 // a strict mode stays strict, and the next tick sends the switch again.
-// Only an error the queue cannot read past ends it.
+// Only an error the queue cannot read past ends it, and so does one of
+// those errnos with no switch out: then it is no refusal.
 func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -31,6 +33,7 @@ func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &queue{stats: &queueStats{}}
+			q.switchSent.Store(time.Now().UnixNano()) // a switch is out
 			var ended error
 			ret := q.readError(tc.err, func(err error) { ended = err })
 			if goOn := ret == 0; goOn != tc.goOn {
@@ -49,5 +52,22 @@ func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 				t.Errorf("refused %d, lost %d; want %d, %d", q.stats.switchRefused, q.stats.lost, tc.refused, tc.lost)
 			}
 		})
+	}
+}
+
+// The errnos of a refusal end the queue when no switch is out: they are
+// then an error of the socket, not the kernel's answer to a switch.
+func TestARefusalErrnoWithNoSwitchOutEndsTheQueue(t *testing.T) {
+	for _, errno := range []unix.Errno{unix.EPERM, unix.ENODEV, unix.EINVAL, unix.EOPNOTSUPP} {
+		q := &queue{stats: &queueStats{}}
+		var ended error
+		if ret := q.readError(&netlink.OpError{Op: "receive", Err: errno}, func(err error) { ended = err }); ret != 1 || ended == nil {
+			t.Errorf("%v with no switch out: goes on (%d), want the queue ended", errno, ret)
+		}
+		q.switchSent.Store(time.Now().Add(-time.Minute).UnixNano()) // long answered
+		ended = nil
+		if ret := q.readError(&netlink.OpError{Op: "receive", Err: errno}, func(err error) { ended = err }); ret != 1 || ended == nil {
+			t.Errorf("%v a minute after a switch: goes on (%d), want the queue ended", errno, ret)
+		}
 	}
 }

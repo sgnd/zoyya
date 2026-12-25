@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"log/slog"
 	"net"
 	"os"
@@ -202,6 +203,27 @@ func TestStatusEndToEnd(t *testing.T) {
 			CannotStop: "nothing", Problem: "this zoyyad has no person check"}}
 	if !reflect.DeepEqual(sd, want) {
 		t.Fatalf("status = %+v; want %+v", sd, want)
+	}
+}
+
+// A queue that ended in a strict mode is a fault of the sensor: status
+// says the service is degraded, not running. Any other sensor line keeps
+// it running.
+func TestAFailedQueueMakesTheServiceDegraded(t *testing.T) {
+	for _, tc := range []struct {
+		status sensor.Status
+		want   string
+	}{
+		{sensor.Fail, "degraded"},
+		{sensor.OK, "running"},
+		{sensor.NotInstalled, "running"},
+	} {
+		h := start(t, Config{Ancestors: noAgent, Sensor: &sensor.Fake{Found: []sensor.Check{
+			{Name: sensor.QueueCheckName, Status: tc.status, Message: "x"},
+		}}}, nil)
+		if sd := statusOf(t, h.mustCall(request("status", false))); sd.Service != tc.want {
+			t.Errorf("queue status %d: service %q, want %q", tc.status, sd.Service, tc.want)
+		}
 	}
 }
 

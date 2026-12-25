@@ -1043,9 +1043,10 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 		date -u +%H:%M:%S
 		cat /proc/net/netfilter/nfnetlink_queue 2>&1 || true
 		nft list table inet zoyya 2>&1 | head -20 || true
-		zoyya status -o json 2>&1 | head -c 600; echo
+		zoyya status -o json 2>&1 | python3 -c 'import json,sys; d=json.load(sys.stdin).get("data") or {}; print("service", d.get("service"), "mode", d.get("mode"), "fail_action", d.get("fail_action"), "waits", d.get("waits"))' || true
 		zoyya doctor -o text 2>&1 | grep -F 'sensor:' | cut -c1-260 || true
 		journalctl -u "$unit" -n 40 --no-pager -o short-precise 2>&1 | tail -40 || true
+		journalctl -u "$unit" -b --no-pager -o cat 2>&1 | grep -F 'zoyyad: queue:' | tail -20 || true
 		fail "a confirmed block-all went back by itself"
 	else ok "a confirmed block-all stays"; fi
 	# The console way out without zoyyad: remove the pins.

@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,5 +123,21 @@ func TestTheDecisionLoopBeatsFromItsStartUntilItsEnd(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if b.writes.Load() != n {
 		t.Fatal("a beat after Run ended")
+	}
+}
+
+// A heartbeat the sensor refuses to write (its queue ended in a strict
+// mode) also skips the watchdog's ping, so systemd restarts zoyyad.
+func TestAFailedHeartbeatSkipsThePing(t *testing.T) {
+	pings := 0
+	h := &Heartbeat{Write: func() error { return errors.New("queue down") }, Ping: func() error { pings++; return nil }}
+	h.Beat(time.Unix(1, 0))
+	if pings != 0 {
+		t.Fatalf("%d pings after a failed write, want 0", pings)
+	}
+	h.Write = func() error { return nil }
+	h.Beat(time.Unix(2, 0))
+	if pings != 1 {
+		t.Fatalf("%d pings after a good write, want 1", pings)
 	}
 }
