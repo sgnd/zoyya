@@ -474,7 +474,7 @@ for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain
 done
 
 say "Boot order: ready only once the fail state is in force (end-to-end check 9)"
-for gap in "this release" boot "failed start" crash hang containers; do
+for gap in "strict modes" "way out" "queue full" boot "failed start" crash hang containers; do
 	check="sensor: fail state: $gap"
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is named"; else fail "doctor: $check is missing"; fi
 done
@@ -954,7 +954,14 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	strict_listener=$!
 	reach() { timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>/dev/null; }
 	refused_now() { timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>&1 | grep -q "Operation not permitted"; }
-	loopback() { timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 | grep -qv "Operation not permitted"; }
+	# loopback: a closed port answers at once, refused by the peer, not by the hook.
+	loopback() { timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 | grep -q "Connection refused"; }
+	# say_connects prints how each probe went, for the log.
+	say_connects() {
+		echo "192.0.2.1: $(timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>&1 | tail -1)"
+		echo "127.0.0.1: $(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 | tail -1)"
+		nft list tables 2>&1 | head -5 || true
+	}
 	until_ok 5 reach
 	confirm() {
 		if [ "$want_kind" = polkit ]; then confirm_in_pty @code @walk "$zbin" "$@"; else confirm_in_pty @code "" "$zbin" "$@"; fi
@@ -970,6 +977,7 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	expect 0 systemctl stop "$unit"
 	sleep 4
 	until_ok 5 refused_now
+	say_connects
 	expect 0 getent ahosts fedoraproject.org
 	ok "a name lookup passes while zoyyad is gone in silent-deny"
 	if loopback; then ok "loopback passes while zoyyad is gone"; else fail "loopback is refused while zoyyad is gone"; fi
@@ -989,6 +997,7 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	# A crash while it waits: the wait starts again, and the network does not stay closed.
 	kill -KILL "$(mainpid)"
 	until_ok 20 active
+	until_ok 30 zoyya status
 	expect 0 zoyya status -o json
 	check "after a crash block-all waits again" [ "$(json "e['data']['waits']['to']=='silent-allow'")" = True ]
 	until_ok 75 sh -c "zoyya status -o json | grep -q '\"mode\": *\"silent-allow\"'"
@@ -1009,6 +1018,7 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	# The console way out without zoyyad: remove the pins.
 	expect 0 systemctl stop "$unit"
 	until_ok 8 refused_now
+	say_connects
 	expect 0 rm -r /sys/fs/bpf/zoyya
 	until_ok 5 reach
 	ok "removing the pin folder opened the network with zoyyad gone"

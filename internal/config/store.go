@@ -86,6 +86,10 @@ const ManagedTimeout = 10 * time.Second
 type rollback struct {
 	to       rules.Mode
 	deadline time.Time
+	// written: a command wrote block-all into rules.toml, so the rollback
+	// writes the mode before back into it (writeBack). A hand edit stays in
+	// the file, held.
+	written bool
 }
 
 // Rollback says whether block-all waits for its confirmation: the mode that
@@ -128,21 +132,41 @@ func (s *Store) ConfirmMode(context.Context) error {
 }
 
 // expireRollback brings the earlier mode back when block-all was not
-// confirmed in time. The caller holds s.mu.
-func (s *Store) expireRollback() bool {
+// confirmed in time, and says whether a command wrote that block-all. The
+// caller holds s.mu.
+func (s *Store) expireRollback() (expired, written bool) {
 	if s.rollback == nil || s.now().Before(s.rollback.deadline) {
-		return false
+		return false, false
 	}
-	to := s.rollback.to
+	to, written := s.rollback.to, s.rollback.written
 	s.rollback = nil
 	s.rules.applied.Mode = to
 	st := s.rules.state.clone()
-	st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
-	st.Import = s.importHint(RulesFile, st.Held)
+	if !written {
+		st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
+		st.Import = s.importHint(RulesFile, st.Held)
+	}
 	st.Problems = append(st.Problems, string(out.RollbackTimeout)+": block-all was not confirmed within 60 seconds; the mode before it is back")
 	st.Problems = append(st.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 	s.rules.state = st
-	return true
+	return true, written
+}
+
+// writeBack writes the content in force into rules.toml after the rollback
+// of a block-all a command wrote, once its audit row is written, so the
+// file names the mode in force and no part of it waits for an import. The
+// state keeps its problems. The caller holds s.mu.
+func (s *Store) writeBack() {
+	problems := s.rules.state.Problems
+	data, err := rules.Marshal(s.rules.applied)
+	if err == nil {
+		_, err = commit(s, &s.rules, rulesFormat, data, "")
+	}
+	if err != nil {
+		problems = append(problems, "rules.toml still names block-all: "+err.Error())
+	}
+	s.rules.state.Problems = append(problems, s.rules.state.Problems...)
+	s.rules.state.Problems = slices.Compact(s.rules.state.Problems)
 }
 
 // startRollback makes a hand edit that switched the mode to block-all wait
@@ -473,11 +497,15 @@ func (s *Store) Run(ctx context.Context, every time.Duration, wake <-chan os.Sig
 func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswer) {
 	s.keeping = map[string]bool{}
 	prev, prevRollback := s.rules.clone(), s.rollback
-	if s.expireRollback() {
+	if expired, written := s.expireRollback(); expired {
+		recorded := true
 		recordFile(ctx, s, &s.rules, rulesFormat, ByDaemon, CommandRollback, prev.applied, func() {
 			// The mode does not come back yet; the next look tries again.
-			s.rules, s.rollback = prev, prevRollback
+			s.rules, s.rollback, recorded = prev, prevRollback, false
 		})
+		if recorded && written {
+			s.writeBack()
+		}
 	}
 
 	before := s.rules.applied
@@ -802,7 +830,7 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	case set.Mode != rules.ModeBlockAll:
 		s.rollback = nil
 	case s.rollback == nil && s.rules.applied.Mode != rules.ModeBlockAll:
-		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter)}
+		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter), written: true}
 	}
 	snap, err := commit(s, &s.rules, rulesFormat, data, base)
 	if err != nil {

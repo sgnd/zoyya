@@ -4,6 +4,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,5 +159,36 @@ func TestSettingAnotherModeEndsTheWait(t *testing.T) {
 	}
 	if _, _, pending := snap.Rollback(); pending || snap.Mode() != rules.ModeSilentAllow {
 		t.Fatalf("mode %s pending %v", snap.Mode(), pending)
+	}
+}
+
+// A block-all that a command wrote and that rolled back writes the mode
+// before back into rules.toml, after its audit row: nothing is left held,
+// so the next `config set` is not refused for a hand edit nobody made.
+func TestARolledBackSetLeavesTheFileWithTheModeBefore(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	c := &clock{t: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)}
+	s := f.open(func(o *Options) { o.now = c.now })
+	setMode(t, s, "block-all")
+	c.add(RollbackAfter + time.Second)
+	snap := s.Reload(context.Background())
+	st := state(t, snap, RulesFile)
+	if snap.Mode() != rules.ModeSilentDeny || len(st.Held) != 0 || !problemsHave(st, "ROLLBACK_TIMEOUT") {
+		t.Fatalf("mode %s, state %+v", snap.Mode(), st)
+	}
+	if got := f.read(RulesFile); !strings.Contains(got, `mode = "silent-deny"`) || !strings.Contains(got, "/usr/bin/curl") {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	if _, err := PlanChange(s.Current(), "mode", "silent-allow"); err != nil {
+		t.Fatalf("a set after the rollback: %v", err)
+	}
+	// When the rollback's row is not written, block-all stays and the file
+	// is not touched.
+	setMode(t, s, "block-all")
+	f.log.fail(errors.New("disk full"))
+	c.add(RollbackAfter + time.Second)
+	if snap := s.Reload(context.Background()); snap.Mode() != rules.ModeBlockAll || !strings.Contains(f.read(RulesFile), "block-all") {
+		t.Fatalf("mode %s, file %q; want block-all kept until the row is written", snap.Mode(), f.read(RulesFile))
 	}
 }

@@ -841,9 +841,29 @@ func TestAnUndecidedFlowIsDroppedInAStrictMode(t *testing.T) {
 	c := startFlows(t, cg)
 	p := &policySink{}
 	p.set(sensor.FailState{Closed: true})
-	sinkSensor(t, path, c, otherCgroup(t), nil, p)
+	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), nil, p)
+	// The decision loop's heartbeat, so the drop is the queue's, never the
+	// hook's fail state.
+	done := make(chan struct{})
+	beats := make(chan struct{})
+	go func() {
+		defer close(beats)
+		tk := time.NewTicker(200 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				_ = s.Beat()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(done); <-beats })
 	if r := c.try("tcp4"); r.Err == "" {
 		t.Fatalf("an undecided connect to %s passed in a strict mode", r.Dst)
+	} else if strings.Contains(r.Err, "not permitted") {
+		t.Fatalf("the hook refused the connect (%s), not the queue", r.Err)
 	}
 	p.set(sensor.FailState{})
 	if r := c.try("tcp4"); r.Err != "" {
