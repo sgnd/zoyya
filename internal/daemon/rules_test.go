@@ -14,6 +14,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -290,5 +291,35 @@ func TestRuleRemoveOfManyDenyRulesNeedsYesAndNamesThem(t *testing.T) {
 	}
 	if !strings.Contains(n.Text, "rule 1 (--program /usr/bin/curl --action deny)") || !strings.Contains(n.Text, "rule 2 (--host example.com --action allow)") {
 		t.Fatalf("text %q", n.Text)
+	}
+}
+
+// A public suffix is a registry of many owners, not one domain: a deny or
+// ask for every program on it is wide. Rows from the public suffix list
+// (ICANN and private sections) and their narrow neighbours.
+func TestCreateLoosensOnAPublicSuffix(t *testing.T) {
+	for _, c := range []struct {
+		r    rules.Rule
+		want bool
+	}{
+		{rules.Rule{Host: "co.uk", Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "github.io", Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "com.au", Action: rules.ActionAsk}, true},
+		{rules.Rule{Host: "blogspot.com", Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "CO.UK", Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "co.uk", Match: rules.MatchExact, Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "*.co.uk", Match: rules.MatchGlob, Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "*.x*.github.io", Match: rules.MatchGlob, Action: rules.ActionDeny}, true},
+		{rules.Rule{Host: "bbc.co.uk", Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "me.github.io", Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "*.bbc.co.uk", Match: rules.MatchGlob, Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "tracker.example", Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "printer", Match: rules.MatchExact, Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "co.uk", Program: "/usr/bin/curl", Action: rules.ActionDeny}, false},
+		{rules.Rule{Host: "co.uk", Action: rules.ActionHide}, false},
+	} {
+		if got := createLoosens(c.r); got != c.want {
+			t.Errorf("%s %s %s: got %v, want %v", c.r.Program, c.r.Host, c.r.Action, got, c.want)
+		}
 	}
 }
