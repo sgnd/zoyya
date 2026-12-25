@@ -825,9 +825,11 @@ func TestAQueueThatEndsKeepsAStrictModeClosed(t *testing.T) {
 		f        sensor.FailState
 		restarts int
 	}{
-		{"silent-deny, restarted", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, 3},
+		// The helper's connects go to loopback, so allow-localhost is off:
+		// its allow list would pass them by design.
+		{"silent-deny, restarted", sensor.FailState{Closed: true, AllowDNS: true}, 3},
 		{"block-all, restarted", sensor.FailState{Closed: true}, 3},
-		{"silent-deny, not restarted", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, -1},
+		{"silent-deny, not restarted", sensor.FailState{Closed: true, AllowDNS: true}, -1},
 		{"block-all, not restarted", sensor.FailState{Closed: true}, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
