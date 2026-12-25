@@ -347,8 +347,38 @@ func rowHeader(width int) string {
 }
 
 func rowLine(r api.ConnectionRow, width int) string {
-	return fmt.Sprintf("%-6d  %-19s  %-3s  %-5s  %-*s  %s\n", r.ID, localTime(r.SeenAt), plain(r.Direction),
+	line := fmt.Sprintf("%-6d  %-19s  %-3s  %-5s  %-*s  %s", r.ID, localTime(r.SeenAt), plain(r.Direction),
 		plain(r.Protocol), width, fit(server(r), width), plain(r.Program))
+	if by := deniedBy(r); by != "" {
+		line += "  [" + by + "]"
+	}
+	return line + "\n"
+}
+
+// deniedBy names the rule that denied a row, "" for a row no rule denied.
+func deniedBy(r api.ConnectionRow) string {
+	if r.Verdict != "deny" || r.DecidedBy != "rule" || r.RuleNumber < 1 {
+		return ""
+	}
+	if r.RuleOrigin == "managed" {
+		return "denied by managed rule " + strconv.Itoa(r.RuleNumber)
+	}
+	return "denied by rule " + strconv.Itoa(r.RuleNumber)
+}
+
+// undoText says how to undo the denial of a row: the command that removes
+// its rule, after a look at it, since a rule's number moves when a rule
+// above it is removed. A managed rule is not the person's to remove.
+func undoText(r api.ConnectionRow) string {
+	switch {
+	case deniedBy(r) == "":
+		return ""
+	case r.RuleOrigin == "managed":
+		return "the rule is set by whoever manages this computer: ask them\n"
+	}
+	n := strconv.Itoa(r.RuleNumber)
+	return "to undo it: `zoyya rule show " + n + "` to check the rule (a number moves when a rule above it is removed), " +
+		"then `sudo zoyya rule remove " + n + "`\n"
 }
 
 // rowsText is the list for a person: a table, then what it leaves out.
@@ -366,9 +396,15 @@ func rowsText(d listData, args api.ConnectionListArgs, limit int) string {
 	} else {
 		width := serverWidth(d.Connections)
 		b.WriteString(rowHeader(width))
+		undo := ""
 		for _, r := range d.Connections {
 			b.WriteString(rowLine(r, width))
+			if u := undoText(r); u != "" && r.RuleOrigin != "managed" {
+				undo = "To undo a denial: `zoyya rule show N` to check rule N (a number moves when a rule above it is removed), " +
+					"then `sudo zoyya rule remove N`.\n"
+			}
 		}
+		b.WriteString(undo)
 	}
 	if d.More {
 		fmt.Fprintf(&b, "The newest %d are shown; --limit 0 shows every one.\n", limit)
@@ -480,7 +516,14 @@ func showConnectionText(d api.ConnectionShowData) string {
 		w.line("protocol", plain(r.Protocol))
 		w.line("address", plain(r.IP)+" port "+strconv.Itoa(r.Port))
 		w.line("host", hostText(*r))
-		w.line("verdict", plain(r.Verdict)+", decided by "+plain(r.DecidedBy)+" (mode "+plain(r.Mode)+")")
+		verdict := plain(r.Verdict) + ", decided by " + plain(r.DecidedBy)
+		if by := deniedBy(*r); by != "" {
+			verdict = plain(r.Verdict) + ", " + by
+		}
+		w.line("verdict", verdict+" (mode "+plain(r.Mode)+")")
+		if u := undoText(*r); u != "" {
+			w.more(strings.TrimSuffix(u, "\n"))
+		}
 		b.WriteString(w.b.String())
 		b.WriteString("\n")
 	}

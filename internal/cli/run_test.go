@@ -58,7 +58,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
 		"config show": true, "config get": true, "config set": true,
 		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true,
-		"connection list": true, "connection show": true, "audit list": true, "audit check": true}
+		"connection list": true, "connection show": true, "audit list": true, "audit check": true,
+		"rule create": true, "rule edit": true, "rule list": true, "rule show": true, "rule remove": true, "rule check": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -88,13 +89,13 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 50 {
-		t.Fatalf("%d unbuilt leaves ran, want 50", n)
+	if n != 44 {
+		t.Fatalf("%d unbuilt leaves ran, want 44", n)
 	}
 }
 
 func TestNotBuiltForAPerson(t *testing.T) {
-	r := run(t, true, "rule", "list")
+	r := run(t, true, "profile", "list")
 	if r.code != 1 || r.stdout != "" {
 		t.Fatalf("got %+v", r)
 	}
@@ -114,8 +115,8 @@ func TestARealCommandLineReachesTheCommand(t *testing.T) {
 		{"rule", "remove", "3", "4", "5", "6", "--yes"},
 	} {
 		e := decode(t, run(t, false, args...).stdout)
-		if e.Error == nil || e.Error.Code != "NOT_BUILT" {
-			t.Errorf("%v: envelope = %+v, want NOT_BUILT", args, e)
+		if !ranCommand(e) {
+			t.Errorf("%v: envelope = %+v, want the command to run", args, e)
 		}
 	}
 }
@@ -309,8 +310,9 @@ func TestUnknownWordAnswersWithTheSuggestion(t *testing.T) {
 func TestHelpFlagAsAValueIsNotHelp(t *testing.T) {
 	for _, args := range [][]string{{"rule", "create", "--note", "-h"}, {"rule", "create", "--", "-h"}, {"rule", "create", "--note=x", "--", "--help"}} {
 		e := decode(t, run(t, false, args...).stdout)
-		if e.Error == nil || e.Error.Code != "NOT_BUILT" || e.Command != "rule create" {
-			t.Errorf("%v: envelope = %+v, want the command to run (NOT_BUILT)", args, e)
+		// rule create takes no word after "--": its own refusal shows that it ran.
+		if !(ranCommand(e) || e.Error != nil && e.Error.Code == "USAGE") || e.Command != "rule create" {
+			t.Errorf("%v: envelope = %+v, want the command to run", args, e)
 		}
 	}
 	// The positive case: help as its own flag is help.
@@ -599,7 +601,7 @@ func TestApprovalFlagsTakeNoValue(t *testing.T) {
 		{"rule", "remove", "3", "-y"},
 		{"rule", "edit", "12", "--off=false"},
 	} {
-		if e := decode(t, run(t, false, args...).stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
+		if e := decode(t, run(t, false, args...).stdout); !ranCommand(e) {
 			t.Errorf("%v: %+v, want the command to run (NOT_BUILT)", args, e)
 		}
 	}
@@ -629,4 +631,10 @@ func TestATerminalAloneIsNeverAPerson(t *testing.T) {
 			t.Errorf("%s: IsPerson = %v, want %v", tt.name, got, tt.want)
 		}
 	}
+}
+
+// ranCommand says the command ran: it is not built, or it is built and
+// asked zoyyad, which these tests do not wire.
+func ranCommand(e envelope) bool {
+	return e.Error != nil && (e.Error.Code == "NOT_BUILT" || e.Error.Code == "SERVICE_UNREACHABLE")
 }

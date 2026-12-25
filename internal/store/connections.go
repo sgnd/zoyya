@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -390,7 +391,11 @@ type ConnectionRow struct {
 	Protocol   string   `json:"protocol"`
 	Verdict    string   `json:"verdict"`
 	DecidedBy  string   `json:"decided_by"`
-	Mode       string   `json:"mode"`
+	// RuleOrigin and RuleNumber name the rule that decided, by its place in
+	// its file when the row was written; empty and 0 when no rule did.
+	RuleOrigin string `json:"rule_origin,omitempty"`
+	RuleNumber int    `json:"rule_number,omitempty"`
+	Mode       string `json:"mode"`
 }
 
 // ConnectionPage is one answer of Connections.
@@ -466,14 +471,18 @@ func (q ConnectionQuery) where() (string, []any) {
 }
 
 const connectionColumns = `c.id, c.seen_at, c.account, p.path, p.sha256, c.parents, c.direction, c.host,
-	c.host_source, c.ip, c.port, c.protocol, c.verdict, c.decided_by, c.mode`
+	c.host_source, c.ip, c.port, c.protocol, c.verdict, c.decided_by, c.rule_origin, c.rule_number, c.mode`
 
 func scanConnection(rows interface{ Scan(...any) error }) (ConnectionRow, error) {
 	var r ConnectionRow
 	var parents string
+	var number sql.NullInt64
 	if err := rows.Scan(&r.ID, &r.SeenAt, &r.Account, &r.Program, &r.SHA256, &parents, &r.Direction, &r.Host,
-		&r.HostSource, &r.IP, &r.Port, &r.Protocol, &r.Verdict, &r.DecidedBy, &r.Mode); err != nil {
+		&r.HostSource, &r.IP, &r.Port, &r.Protocol, &r.Verdict, &r.DecidedBy, &r.RuleOrigin, &number, &r.Mode); err != nil {
 		return r, err
+	}
+	if number.Valid && number.Int64 > 0 && number.Int64 <= math.MaxInt32 {
+		r.RuleNumber = int(number.Int64)
 	}
 	// The list was written by parentsJSON; a row someone edited by hand into
 	// something else shows no parents rather than failing the whole read.

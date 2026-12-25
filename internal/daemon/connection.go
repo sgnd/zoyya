@@ -201,7 +201,7 @@ func rowData(r store.ConnectionRow) api.ConnectionRow {
 	return api.ConnectionRow{ID: r.ID, SeenAt: r.SeenAt, Account: r.Account, Program: r.Program,
 		Proof: p.Proof, Reason: p.Reason, SHA256: r.SHA256, Parents: r.Parents, Direction: r.Direction,
 		Host: r.Host, HostSource: r.HostSource, IP: r.IP, Port: r.Port, Protocol: r.Protocol,
-		Verdict: r.Verdict, DecidedBy: r.DecidedBy, Mode: r.Mode}
+		Verdict: r.Verdict, DecidedBy: r.DecidedBy, RuleOrigin: r.RuleOrigin, RuleNumber: r.RuleNumber, Mode: r.Mode}
 }
 
 // maxChoices is how many programs a name that fits several lists.

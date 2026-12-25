@@ -166,7 +166,7 @@ var confirmRows = map[Key][]Confirm{
 		{TierSafety, yes, "the version is older than the one installed"},
 	},
 	{Scope: "rule", Verb: "create"}: {
-		{TierPerson, "", "the action is allow (--action allow), or a deny covers any program and any host"},
+		{TierPerson, "", "the action is allow (--action allow), or a deny or ask rule covers any program and any host"},
 	},
 	{Scope: "rule", Verb: "edit"}: {
 		ruleProtected,
@@ -175,7 +175,7 @@ var confirmRows = map[Key][]Confirm{
 	{Scope: "rule", Verb: "remove"}: {
 		ruleProtected,
 		{TierDangerous, yes, "more than 3 rules are removed in one command"},
-		{TierPerson, "", "the rule is a deny rule"},
+		{TierPerson, "", "the rule is a deny rule or an ask rule"},
 	},
 	{Scope: "rule", Area: "group", Verb: "edit"}: {
 		{TierPerson, "", "a group that holds deny rules is switched off (--off)"},

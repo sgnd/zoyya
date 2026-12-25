@@ -585,3 +585,28 @@ func TestConnectionShowJSONAndErrors(t *testing.T) {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
 }
+
+// A row a rule denied names the rule, and the list ends with how to undo
+// it; connection show gives the commands for that rule.
+func TestDeniedLinesNameTheRuleAndTheUndo(t *testing.T) {
+	denied := crow(7, "/usr/bin/curl", "tracker.example", "192.0.2.9")
+	denied.Verdict, denied.DecidedBy, denied.RuleOrigin, denied.RuleNumber = "deny", "rule", "local", 3
+	r := runWith(t, pages(api.ConnectionListData{Accounts: "all", Connections: []api.ConnectionRow{denied}, Last: 7}), true, caller.Person,
+		"connection", "list")
+	if !strings.Contains(r.stdout, "/usr/bin/curl  [denied by rule 3]\n") ||
+		!strings.Contains(r.stdout, "then `sudo zoyya rule remove N`.\n") {
+		t.Fatalf("list %q", r.stdout)
+	}
+	d := connectionShowAnswer()
+	d.Connection.Verdict, d.Connection.DecidedBy, d.Connection.RuleOrigin, d.Connection.RuleNumber = "deny", "rule", "local", 3
+	r = runWith(t, okData(d), true, caller.Person, "connection", "show", "41")
+	if !strings.Contains(r.stdout, "deny, denied by rule 3 (mode") ||
+		!strings.Contains(r.stdout, "`zoyya rule show 3`") || !strings.Contains(r.stdout, "`sudo zoyya rule remove 3`") {
+		t.Fatalf("show %q", r.stdout)
+	}
+	d.Connection.RuleOrigin = "managed"
+	r = runWith(t, okData(d), true, caller.Person, "connection", "show", "41")
+	if strings.Contains(r.stdout, "rule remove") || !strings.Contains(r.stdout, "denied by managed rule 3") {
+		t.Fatalf("managed %q", r.stdout)
+	}
+}

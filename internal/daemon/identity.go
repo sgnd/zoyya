@@ -76,6 +76,13 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			run = "`" + need.Command + "`"
 		}
 	}
+	if need != nil && need.Yes != 0 {
+		// Asked first, so a person is not asked for a change that will be
+		// refused anyway.
+		if oe := approved(k, need.Yes, req, need.Command); oe != nil {
+			return oe
+		}
+	}
 	switch {
 	case t == tier.TierRead:
 		return nil
@@ -96,8 +103,44 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 		return s.confirmPerson(ctx, id, req, text, run, ex)
 	case t == tier.TierChange && need != nil:
 		return nil
+	case (t == tier.TierProtected || t == tier.TierDangerous) && need != nil:
+		return approved(k, t, req, need.Command) // need.Yes, checked above, is t here
 	}
 	return out.Errf(out.TierMissing,
 		"this is a bug in zoyya: no check of the safety tier runs yet in zoyyad; report it, no flag lifts this stop",
 		"%s is above read tier and zoyyad does not check that tier yet, so it does not run", req.Command)
+}
+
+// confirmOf is the confirm row of command k at tier t.
+func confirmOf(k tier.Key, t tier.Tier) (tier.Confirm, bool) {
+	for _, cf := range tier.ConfirmsOf(k) {
+		if cf.Tier == t {
+			return cf, true
+		}
+	}
+	return tier.Confirm{}, false
+}
+
+// approved checks the flag a protected or dangerous call needs: its confirm
+// row names it (--yes or --allow-dangerous), and the caller passed it. run
+// is the command a person runs, for the hint.
+func approved(k tier.Key, t tier.Tier, req api.Request, run string) *out.Error {
+	cf, ok := confirmOf(k, t)
+	if !ok {
+		return out.Errf(out.TierMissing, "this is a bug in zoyya: report it, no flag lifts this stop",
+			"%s was judged %s tier, which its row does not name", req.Command, t)
+	}
+	code := out.ConfirmRequired
+	given := req.Approve.Yes
+	switch {
+	case cf.Flag == "--allow-dangerous":
+		code, given = out.PolicyBlocked, req.Approve.AllowDangerous
+	case t == tier.TierProtected:
+		code = out.ProtectedTarget
+	}
+	if given {
+		return nil
+	}
+	return out.Errf(code, "if a person said yes to it, run it again with "+cf.Flag+": `"+run+" "+cf.Flag+"`",
+		"%s needs a person's yes: %s; nothing was changed", req.Command, cf.When)
 }

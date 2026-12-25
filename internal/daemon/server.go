@@ -200,6 +200,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Store != nil {
 		for command, h := range map[string]Handler{
 			"config show": s.configShow, "config get": s.configGet, "doctor": s.doctor,
+			"rule list": s.ruleList, "rule show": s.ruleShow, "rule check": s.ruleCheck,
 		} {
 			if err := s.Handle(command, h); err != nil {
 				return nil, err
@@ -209,6 +210,13 @@ func New(cfg Config) (*Server, error) {
 		if _, ok := cfg.Store.(ConfigWriter); ok {
 			if err := s.HandleChange("config set", s.configSetNeed, s.configSet); err != nil {
 				return nil, err
+			}
+			for command, ev := range map[string]Evaluator{
+				"rule create": s.ruleCreateNeed, "rule edit": s.ruleEditNeed, "rule remove": s.ruleRemoveNeed,
+			} {
+				if err := s.HandleChange(command, ev, s.ruleWrite); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -393,7 +401,7 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 		if req.DryRun {
 			// A dry run is never blocked and never reaches the handler: it
 			// says what the real run would do and what it would need.
-			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, id)}, nil
+			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, n.Yes, id)}, nil
 		}
 	}
 	// The writer's lock is not held here: a person may take up to a minute.
@@ -482,13 +490,19 @@ func (s *Server) evaluate(ctx context.Context, ev Evaluator, c Call) (n Need, oe
 
 // wouldNeed lists the approvals the real run of a command at tier t needs
 // from this caller.
-func wouldNeed(k tier.Key, t tier.Tier, id Identity) []string {
+func wouldNeed(k tier.Key, t, yes tier.Tier, id Identity) []string {
 	var need []string
 	if tier.AdminOf(k) && !id.Admin {
 		need = append(need, "admin rights")
 	}
 	if t == tier.TierPerson {
 		need = append(need, "a person's yes at the person check")
+	}
+	if yes == 0 && t != tier.TierPerson {
+		yes = t
+	}
+	if cf, ok := confirmOf(k, yes); ok && yes != tier.TierPerson {
+		need = append(need, cf.Flag+" ("+cf.When+")")
 	}
 	return need
 }

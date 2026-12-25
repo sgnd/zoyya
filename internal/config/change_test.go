@@ -430,3 +430,52 @@ func TestApplyChangeRefusesWhenAMissingFileAppearedSince(t *testing.T) {
 		t.Fatalf("config.toml = %q; the refused write changed it", got)
 	}
 }
+
+// A change of the rules is planned against rules.toml as it is and keeps
+// the mode; a write of the same rules writes nothing.
+func TestPlanRulesWritesTheRulesAndKeepsTheMode(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	s := f.open()
+	snap := s.Current()
+	same, err := PlanRules(snap, snap.Local())
+	if err != nil || !same.Same {
+		t.Fatalf("same rules: %+v, %v", same, err)
+	}
+	next := snap.Local()
+	next.Rules = append(next.Rules, rules.Rule{Host: "example.com", Action: rules.ActionDeny})
+	ch, err := PlanRules(snap, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.Same || ch.File != RulesFile || ch.Base != state(t, snap, RulesFile).Hash {
+		t.Fatalf("change %+v", ch)
+	}
+	got, err := s.ApplyChange(context.Background(), ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Local().Rules) != 2 || got.Mode() != rules.ModeSilentDeny {
+		t.Fatalf("%d rules, mode %s", len(got.Local().Rules), got.Mode())
+	}
+	if !strings.Contains(f.read(RulesFile), `host = "example.com"`) {
+		t.Fatalf("rules.toml = %q", f.read(RulesFile))
+	}
+	// Planned against the old file: refused now that it moved.
+	if _, err := s.ApplyChange(context.Background(), ch); err == nil {
+		t.Fatal("a second write of the same plan passed")
+	}
+}
+
+func TestPlanRulesRefusesWhileAHandEditIsHeld(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	s := f.open()
+	f.put(RulesFile, "[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"allow\"\n")
+	s.Reload(context.Background())
+	_, err := PlanRules(s.Current(), s.Current().Local())
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != string(out.RuleChanged) {
+		t.Fatalf("err = %v; want RULE_CHANGED", err)
+	}
+}

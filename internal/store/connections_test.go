@@ -197,6 +197,18 @@ func TestConnectionsReturnsEveryField(t *testing.T) {
 	}
 }
 
+// A row a rule denied names that rule when it is read back.
+func TestConnectionsNameTheRuleThatDecided(t *testing.T) {
+	s := open(t, options(t))
+	c := row(0, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443)
+	c.Verdict, c.DecidedBy, c.RuleOrigin, c.RuleNumber = "deny", "rule", "local", 3
+	observe(t, s, c, row(1, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443))
+	p := list(t, s, ConnectionQuery{})
+	if len(p.Rows) != 2 || p.Rows[1].RuleNumber != 3 || p.Rows[1].RuleOrigin != "local" || p.Rows[0].RuleNumber != 0 {
+		t.Fatalf("rows %+v", p.Rows)
+	}
+}
+
 // A program path or host with line breaks, control characters and
 // characters that reorder text comes back escaped, and the escaped text,
 // as the output shows it, finds the row.

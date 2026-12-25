@@ -139,7 +139,30 @@ func (r router) run(args []string, env Env) int {
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
 	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env, format: s.format})
+	if herr != nil && herr.Code == string(out.AdminRequired) {
+		herr.Hint = "run it again with sudo: " + sudoLine(args)
+	}
 	return o.emit(leaf.Command(), res, herr)
+}
+
+// sudoLine is the command line as typed, with sudo zoyya in front: the
+// admin prefix hint. Each word is quoted for a shell, so pasting it runs
+// the same command and nothing else.
+func sudoLine(args []string) string {
+	words := make([]string, 0, len(args)+2)
+	words = append(words, "sudo", "zoyya")
+	for _, a := range args {
+		words = append(words, shellWord(plain(a)))
+	}
+	return strings.Join(words, " ")
+}
+
+// shellWord quotes s for a POSIX shell; a plain word stays as it is.
+func shellWord(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.,:/@%+=") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // commandOf is the table's words that were reached, also on an error, so the

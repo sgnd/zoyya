@@ -226,3 +226,27 @@ func (s *Store) ApplyChange(ctx context.Context, ch SettingChange) (*Snapshot, e
 	}
 	return nil, errors.New("a change that names no file")
 }
+
+// PlanRules plans the write of next as the local rules, with the mode next
+// holds. It is planned against rules.toml as it is in snap, so the write is
+// refused when the file moved since, and refused now (an *out.Error) while
+// the file on disk is not the content in force. Same says next is the
+// content in force: nothing is written. The caller judges the tier.
+func PlanRules(snap *Snapshot, next rules.Set) (SettingChange, error) {
+	base, err := inForce(snap, RulesFile)
+	if err != nil {
+		return SettingChange{}, err
+	}
+	next = cloneSet(next)
+	for i := range next.Rules {
+		next.Rules[i].Origin = rules.OriginLocal
+	}
+	old, oerr := rules.Marshal(snap.local)
+	now, nerr := rules.Marshal(next)
+	if nerr != nil {
+		return SettingChange{}, out.Errf(out.RuleInvalid, "", "%v", nerr)
+	}
+	return SettingChange{
+		Key: "rules", File: RulesFile, Base: base, Same: oerr == nil && string(old) == string(now), rules: next,
+	}, nil
+}
