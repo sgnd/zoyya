@@ -544,8 +544,9 @@ func diagSource(t *testing.T, c *flowsClient, s *Sensor, q *queue) *liveSource {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return &liveSource{diag: conn, s: s, q: q}
+	src := &liveSource{diag: conn, s: s, q: q}
+	t.Cleanup(src.close)
+	return src
 }
 
 func checkOf(s *Sensor, name string) sensor.Check {
