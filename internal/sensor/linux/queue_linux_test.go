@@ -1,13 +1,17 @@
 package linux
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/sgnd/zoyya/internal/sensor"
 )
 
 // A config message the kernel refuses comes back to the reader as an
@@ -71,3 +75,39 @@ func TestARefusalErrnoWithNoSwitchOutEndsTheQueue(t *testing.T) {
 		}
 	}
 }
+
+// A restart that fails keeps the queue down: the strict mode stays in its
+// drop state, the queue's line fails, and once the restarts are spent the
+// sensor gives up and says so in the journal.
+func TestAFailedRestartKeepsTheQueueDown(t *testing.T) {
+	var log strings.Builder
+	s := New(Options{Queue: true, Log: &log})
+	p := &failPolicy{f: sensor.FailState{Closed: true}}
+	s.policy = p
+	runs := 0
+	run := func(ctx context.Context, o queueOptions) error {
+		runs++
+		if runs == 1 {
+			o.ready()
+		}
+		o.down()
+		return errors.New("reader broke")
+	}
+	s.superviseQueue(context.Background(), queueOptions{restarts: 2}, run)
+	if runs != 3 {
+		t.Fatalf("%d runs, want 1 and 2 restarts", runs)
+	}
+	if !s.queueDown.Load() {
+		t.Fatal("the queue is not down after its restarts failed")
+	}
+	if c := downCheck(sensor.Check{Name: queueCheckName, Status: sensor.OK}, s.queueDown.Load(), p.f); c.Status != sensor.Fail {
+		t.Fatalf("queue line %+v, want a failed line", c)
+	}
+	if !strings.Contains(log.String(), "not started again after 2 restarts") {
+		t.Fatalf("journal %q lacks the give-up line", log.String())
+	}
+}
+
+type failPolicy struct{ f sensor.FailState }
+
+func (p *failPolicy) FailState() sensor.FailState { return p.f }

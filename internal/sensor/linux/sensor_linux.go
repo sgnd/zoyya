@@ -541,7 +541,9 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 	// Armed once the queue's table is in place too, or the queue ended
 	// without it; its doctor line then says why.
 	qwg.Go(func() {
-		s.superviseQueue(qctx, qo)
+		s.superviseQueue(qctx, qo, func(ctx context.Context, o queueOptions) error {
+			return runQueue(ctx, s, o, &s.queueStats)
+		})
 		s.arm()
 	})
 	defer qwg.Wait()

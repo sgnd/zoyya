@@ -24,7 +24,9 @@ const (
 // the restarts are spent it stays so, and systemd restarts zoyyad. A queue
 // that never ran (the kernel lacks a part) is not restarted: its doctor
 // line says why, and the sensor runs without it, as before.
-func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions) {
+//
+// run is runQueue; a test gives its own.
+func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(context.Context, queueOptions) error) {
 	restarts := o.restarts
 	if restarts == 0 {
 		restarts = queueRestarts
@@ -42,14 +44,14 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions) {
 		}
 	}
 	for try := 0; ; try++ {
-		err := runQueue(ctx, s, o, &s.queueStats)
+		err := run(ctx, o)
 		if ctx.Err() != nil || !ran {
 			return
 		}
 		f := s.failState()
 		s.logf("zoyyad: queue: it ended: %v; fail state %s", err, failName(f))
 		if try >= restarts {
-			s.logf("zoyyad: queue: not started again after %d restarts; %s", restarts, downEffect(f))
+			s.logf("zoyyad: queue: not started again after %d restarts; %s", max(restarts, 0), downEffect(f))
 			return
 		}
 		select {
