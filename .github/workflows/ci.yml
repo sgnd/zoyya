@@ -160,9 +160,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Cache the kernel
+      # Restored and saved apart, so a kernel is kept as soon as it is
+      # built, also when the tests after it fail.
+      - name: Restore the kernel
         id: kernel
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: bzImage
           key: vmkernel-${{ matrix.version }}-${{ hashFiles('.github/vmkernel/*') }}
@@ -175,6 +177,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential flex bison bc libelf-dev libssl-dev dwarves
           .github/vmkernel/build.sh "$VERSION" "$SUM" "$PWD/bzImage"
+      - name: Keep the kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bzImage
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
       - name: Install vimto and QEMU
         run: |
           CGO_ENABLED=0 go install github.com/go-vimto/vimto@v0.5.0
