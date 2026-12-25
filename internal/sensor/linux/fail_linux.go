@@ -15,12 +15,13 @@ import (
 // ended, it does nothing: the pinned map keeps the last heartbeat, which
 // then ages.
 func (s *Sensor) Beat() error {
+	a := failActionOf(s.mode()) // before mu: mode takes it too
 	s.mu.Lock()
 	defer s.mu.Unlock() // Run closes the map only after it took live away under mu
 	if s.live == nil {
 		return nil
 	}
-	return writeBeat(s.live.fail, failActionOf(s.mode()))
+	return writeBeat(s.live.fail, a)
 }
 
 // writeBeat writes the fail map's entry for this instant, with the fail

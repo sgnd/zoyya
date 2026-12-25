@@ -621,10 +621,10 @@ func TestZoyyadBeatsIntoTheSensor(t *testing.T) {
 	if sen.n.Load() != n {
 		t.Fatal("the sensor got a beat after zoyyad ended")
 	}
-	if h := heartbeat(sen, service.Notifier{}); h.Write == nil || h.Ping != nil {
+	if h := heartbeat(sen, service.Notifier{}, func() bool { return true }); h.Write == nil || h.Ping != nil {
 		t.Fatalf("heartbeat: write %v, ping %v; want a write and no ping without a watchdog", h.Write != nil, h.Ping != nil)
 	}
-	if h := heartbeat(&sensor.Fake{}, service.Notifier{}); h.Write != nil {
+	if h := heartbeat(&sensor.Fake{}, service.Notifier{}, func() bool { return true }); h.Write != nil {
 		t.Fatal("a sensor without a kernel part got a write")
 	}
 }
@@ -640,7 +640,7 @@ func (s *armingSensor) Armed() <-chan struct{} { return s.armed }
 
 // End-to-end check 9, zoyyad's part: under systemd zoyyad says it is ready
 // only once its sensor holds the fail state, so network-pre.target, which
-// the unit comes before, waits for it.
+// the unit comes before, waits for it. No watchdog ping goes before it.
 func TestZoyyadIsReadyOnlyOnceTheFailStateIsArmed(t *testing.T) {
 	dir, err := os.MkdirTemp("", "zd")
 	if err != nil {
@@ -653,7 +653,7 @@ func TestZoyyadIsReadyOnlyOnceTheFailStateIsArmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	env := map[string]string{"NOTIFY_SOCKET": notifyPath}
+	env := map[string]string{"NOTIFY_SOCKET": notifyPath, "WATCHDOG_USEC": "100000"}
 	notify := service.NotifierFromEnv(func(k string) (string, bool) { v, ok := env[k]; return v, ok }, os.Getpid())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -129,8 +130,11 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 		defer close(watched)
 		cfg.Run(sctx, 0, hup)
 	}()
+	// The watchdog is pinged only once zoyyad said it is ready: systemd
+	// takes the first message as the answer to the start.
+	var ready atomic.Bool
 	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), ModeOf: modeOf(cfg), Lookups: lookups, Facts: platformFacts(),
-		Beat: heartbeat(sen, notify).Beat}
+		Beat: heartbeat(sen, notify, ready.Load).Beat}
 	observed := make(chan struct{})
 	go func() {
 		defer close(observed)
@@ -145,6 +149,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// A failed message to systemd is no reason to stop: under Type=notify
 	// systemd says the start failed, and outside systemd there is none.
 	_ = notify.Ready()
+	ready.Store(true)
 	err = srv.Serve(ctx, ln)
 	// Said before the teardown, so a slow one is not taken for a missed
 	// watchdog ping, which systemd would restart.
@@ -192,13 +197,20 @@ func modeOf(cfg *config.Store) func() rules.Mode {
 // pass: the heartbeat in the sensor's kernel part, when it has one, and the
 // watchdog's ping, when the unit has a watchdog. Nothing else pings it, so
 // a stuck decision loop is a missed ping, and systemd restarts zoyyad.
-func heartbeat(sen sensor.Sensor, notify service.Notifier) *daemon.Heartbeat {
+//
+// ready says whether zoyyad told systemd it is ready; no ping goes before.
+func heartbeat(sen sensor.Sensor, notify service.Notifier, ready func() bool) *daemon.Heartbeat {
 	h := &daemon.Heartbeat{Every: daemon.BeatEvery}
 	if b, ok := sen.(sensor.Beater); ok {
 		h.Write = b.Beat
 	}
 	if notify.Watchdog() > 0 {
-		h.Ping = notify.Ping
+		h.Ping = func() error {
+			if !ready() {
+				return nil
+			}
+			return notify.Ping()
+		}
 	}
 	return h
 }
