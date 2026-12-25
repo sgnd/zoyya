@@ -13,6 +13,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
+	"github.com/cilium/ebpf/link"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -143,6 +144,9 @@ func (p pinFolders) retire(gen string) (removed []string, err error) {
 			continue
 		}
 		dir := filepath.Join(p.links(), strconv.FormatUint(g, 10))
+		if rerr := detachPinned(dir); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
 		if rerr := os.RemoveAll(dir); rerr != nil {
 			err = errors.Join(err, rerr)
 			continue
@@ -160,7 +164,15 @@ func (p pinFolders) retire(gen string) (removed []string, err error) {
 		dir := filepath.Join(p.root, e.Name())
 		// The links first: a map in use by a program that still runs is
 		// only freed once that program is detached.
-		if rerr := os.RemoveAll(filepath.Join(dir, linksFolder)); rerr != nil {
+		gensDir := filepath.Join(dir, linksFolder)
+		if old, rerr := generations(gensDir); rerr == nil {
+			for _, g := range old {
+				if rerr := detachPinned(filepath.Join(gensDir, strconv.FormatUint(g, 10))); rerr != nil {
+					err = errors.Join(err, rerr)
+				}
+			}
+		}
+		if rerr := os.RemoveAll(gensDir); rerr != nil {
 			err = errors.Join(err, rerr)
 			continue
 		}
@@ -171,6 +183,35 @@ func (p pinFolders) retire(gen string) (removed []string, err error) {
 		removed = append(removed, dir)
 	}
 	return removed, err
+}
+
+// detachPinned detaches every link pinned in the folder dir of one
+// generation, before its pins are removed. Removing a pin alone detaches
+// the program only later: the bpf file system drops its hold on the link
+// after an RCU grace period, so for a while the old programs would still
+// run beside the new ones. A link the kernel cannot detach (a tracepoint's)
+// goes with its pin. A file that is not a pinned link is left to the
+// removal.
+func detachPinned(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("listing %s: %w", dir, err)
+	}
+	var errs error
+	for _, e := range entries {
+		l, lerr := link.LoadPinnedLink(filepath.Join(dir, e.Name()), nil)
+		if lerr != nil {
+			continue
+		}
+		if derr := l.Detach(); derr != nil && !errors.Is(derr, ebpf.ErrNotSupported) {
+			errs = errors.Join(errs, fmt.Errorf("detaching %s: %w", filepath.Join(dir, e.Name()), derr))
+		}
+		_ = l.Close()
+	}
+	return errs
 }
 
 // isLayout tells whether name is the folder of a layout.
