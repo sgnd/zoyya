@@ -86,7 +86,7 @@ func TestAFloodOfDropsIsSummedPerAccountAndCause(t *testing.T) {
 	if got.UID != flooder || !got.UIDKnown || got.Cause != sensor.DropOverShare || got.Count != 100_000 {
 		t.Fatalf("flood summary %+v, want uid 1000, over share, 100000", got)
 	}
-	if got.First.After(start.Add(25_000*time.Microsecond)) || got.Last.Before(start.Add(75_000*time.Microsecond)) {
+	if !got.First.Equal(start) || !got.Last.Equal(start.Add(99_999*time.Microsecond)) {
 		t.Fatalf("flood summary from %v to %v", got.First, got.Last)
 	}
 	if s := r.sums[1]; s.UID != flooder || s.Cause != sensor.DropQueueFull || s.Count != 1 {

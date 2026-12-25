@@ -50,11 +50,16 @@ func (f *floods) add(uid *uint32, cause sensor.DropCause, at time.Time) {
 		s, ok = f.sum[k]
 	}
 	if !ok {
-		s = &sensor.DropSummary{UID: k.uid, UIDKnown: k.known, Cause: cause, First: at}
+		s = &sensor.DropSummary{UID: k.uid, UIDKnown: k.known, Cause: cause, First: at, Last: at}
 		f.sum[k] = s
 	}
 	s.Count++
-	s.Last = at
+	if at.Before(s.First) { // adds race, so times may come out of order
+		s.First = at
+	}
+	if at.After(s.Last) {
+		s.Last = at
+	}
 }
 
 // take returns the summaries summed since the last take, in a fixed order
