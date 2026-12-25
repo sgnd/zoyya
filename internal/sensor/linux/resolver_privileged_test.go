@@ -137,7 +137,16 @@ func TestTheResolverProgramChargesTheAskingProgram(t *testing.T) {
 	defer rd.Close()
 
 	dir, bin := publicCopy(t)
-	sock := filepath.Join(dir, "resolve.sock")
+	// The resolver's account makes its socket here, so the folder is open
+	// to every account.
+	sockDir := filepath.Join(dir, "resolve")
+	if err := os.Mkdir(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sockDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(sockDir, "resolve.sock")
 	server := exec.Command(bin, "-test.run=^$")
 	server.Env = append(withMode("varlinkserver"), varlinkSocketEnv+"="+sock)
 	server.Stderr = os.Stderr
