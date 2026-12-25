@@ -46,6 +46,12 @@ type Connection struct {
 	RuleOrigin string
 	RuleNumber int // 0: none
 	Mode       string
+	// Count is how many connections the row stands for, seen from SeenAt
+	// to LastSeenAt: a summary of many flows that are not each logged.
+	// 0 or 1: one connection, at SeenAt. A row with a count is never
+	// folded into, nor folds into another.
+	Count      uint64
+	LastSeenAt time.Time
 }
 
 // Stats count what became of the connection rows.
@@ -283,7 +289,8 @@ func (s *Store) insertConnections(ctx context.Context, batch []Connection) (fold
 		}
 		vals := []any{k.account, k.program, viaArg, k.parents, k.direction, k.host, k.hostSource, k.ip, k.port,
 			k.protocol, k.verdict, k.decidedBy, k.ruleOrigin, ruleArg, k.mode}
-		if r, ok := s.foldInto(k, seen); ok {
+		summary := c.Count > 1
+		if r, ok := s.foldInto(k, seen); ok && !summary {
 			// Every field is compared again: the row may have been pruned,
 			// hidden, or its id taken by another row since.
 			res, err := tx.ExecContext(ctx, `UPDATE connections SET repeat_count = repeat_count + 1,
@@ -304,15 +311,24 @@ func (s *Store) insertConnections(ctx context.Context, batch []Connection) (fold
 				continue
 			}
 		}
+		last, count := at, uint64(1)
+		if summary {
+			count = c.Count
+			if l := c.LastSeenAt.UTC().Truncate(time.Second); l.After(seen) {
+				last = l.Format(timeFormat)
+			}
+		}
 		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO connections (seen_at, last_seen_at, account,
+		if err := tx.QueryRowContext(ctx, `INSERT INTO connections (seen_at, last_seen_at, repeat_count, account,
 			program_id, via_program_id, parents, direction, host, host_source, ip, port, protocol,
 			verdict, decided_by, rule_origin, rule_number, mode)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-			append([]any{at, at}, vals...)...).Scan(&id); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			append([]any{at, last, count}, vals...)...).Scan(&id); err != nil {
 			return 0, err
 		}
-		s.remember(k, foldRow{id: id, at: seen})
+		if !summary {
+			s.remember(k, foldRow{id: id, at: seen})
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

@@ -56,6 +56,8 @@ type queueOptions struct {
 	joined func(flow, joinResult, time.Duration)
 	// decider decides each flow; nil: every flow passes.
 	decider sensor.Decider
+	// drops logs each flow the queue drops; nil: none is logged.
+	drops sensor.DropLogger
 	// ready, when set, is called once the table sends flows to the queue.
 	ready func()
 	// down, when set, is called when the queue ends by an error, before its
@@ -80,6 +82,7 @@ type queue struct {
 	snaps *snapshots
 
 	jobs     *lanes
+	floods   floods // the flows dropped as they came, summed for the log
 	inflight atomic.Int64
 	resend   atomic.Bool // the kernel refused the full queue's switch: send it again
 	// switchSent is when the last switch of the full queue's action went
@@ -161,6 +164,25 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 
 	runCtx, fatal := context.WithCancelCause(ctx)
 	defer fatal(nil)
+	// The summaries of the flows dropped as they came go to the log each
+	// floodInterval, and once more after the stop, so none is lost.
+	var flusher sync.WaitGroup
+	flusher.Go(func() {
+		t := time.NewTicker(floodInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-t.C:
+				q.floods.flush(o.drops)
+			}
+		}
+	})
+	defer func() {
+		flusher.Wait()
+		q.floods.flush(o.drops)
+	}()
 	regCtx, unregister := context.WithCancel(context.Background())
 	defer unregister()
 	err = nf.RegisterWithErrorFunc(regCtx, q.take, func(err error) int {
@@ -441,7 +463,11 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	if q.s != nil {
 		f = q.s.failState()
 	}
-	q.verdict(j.id, overflowVerdict(r, f))
+	v := overflowVerdict(r, f)
+	q.verdict(j.id, v)
+	if v == sensor.Drop {
+		q.floods.add(a.UID, overflowCause(r), j.at)
+	}
 	q.inflight.Add(-1)
 	return 0
 }
@@ -466,11 +492,17 @@ func (q *queue) decide(src joinSource, j job) {
 	var f flow
 	undec := q.undecided()
 	v, late := undec, false
+	var (
+		ev      sensor.Event
+		dec     sensor.Decision
+		decided bool
+	)
 	defer func() {
 		if recover() != nil {
-			res, v = joinResult{Why: joinFailed}, undec
+			res, v, decided = joinResult{Why: joinFailed}, undec, false
 		}
 		q.verdict(j.id, v)
+		q.logDrop(v, ev, dec, decided)
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
 		q.stats.decided(res, v, took, late)
@@ -484,11 +516,26 @@ func (q *queue) decide(src joinSource, j job) {
 		joined := time.Since(j.at)
 		late = joined > decisionDeadline
 		if late && lateDrops(j) { // late because its own account floods
-			v = sensor.Drop
+			v, ev = sensor.Drop, eventOf(f, res)
 		} else {
-			v = verdictOf(q.o.decider, f, res, joined, undec)
+			dec, ev, decided = verdictOf(q.o.decider, f, res, joined, undec)
+			v = dec.Verdict
 		}
 	}
+}
+
+// logDrop hands a dropped flow to the drop logger, with the event its
+// verdict was made on and, when the decider made it, its decision; a flow
+// that passed, or one whose headers could not be read, is not logged here.
+func (q *queue) logDrop(v sensor.Verdict, ev sensor.Event, dec sensor.Decision, decided bool) {
+	if v != sensor.Drop || q.o.drops == nil || !ev.IP.IsValid() {
+		return
+	}
+	cause := sensor.DropFail
+	if decided {
+		cause = sensor.DropDecided
+	}
+	q.o.drops.Dropped(ev, dec, cause)
 }
 
 // accounts is the table that names the person of a uid; nil with no
