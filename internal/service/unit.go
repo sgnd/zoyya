@@ -7,7 +7,9 @@
 package service
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/presence"
 )
@@ -53,6 +55,15 @@ const QueueTable = "zoyya"
 // archive: `service uninstall` removes the local files only under it.
 const archiveMark = "# Written by zoyya service install from an archive; zoyya service uninstall removes it."
 
+// WatchdogTimeout is the unit's WatchdogSec: how long zoyyad may go without
+// a ping once it is ready before systemd restarts it.
+const WatchdogTimeout = 10 * time.Second
+
+// StartTimeout is the unit's TimeoutStartSec. systemd runs the watchdog only
+// once the start completed, so this is the limit while zoyyad waits for its
+// sensor to hold the fail state; it outlasts that wait (30 s) with room.
+const StartTimeout = 60 * time.Second
+
 // Unit is the unit of zoyyad that runs the daemon at path.
 //
 // zoyyad runs as root with five capabilities (the Linux sensor design,
@@ -83,7 +94,8 @@ func Unit(path string) string {
 		"Type=notify",
 		"ExecStart=" + path,
 		"Restart=on-failure",
-		"WatchdogSec=10s",
+		"TimeoutStartSec=" + seconds(StartTimeout),
+		"WatchdogSec=" + seconds(WatchdogTimeout),
 		"CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
 		"AmbientCapabilities=",
 		"NoNewPrivileges=yes",
@@ -102,6 +114,9 @@ func Unit(path string) string {
 		"",
 	}, "\n")
 }
+
+// seconds is d in the unit's form, whole seconds: "60s".
+func seconds(d time.Duration) string { return strconv.Itoa(int(d/time.Second)) + "s" }
 
 // archiveUnit is the unit `service install` writes from an archive.
 func archiveUnit() string { return archiveMark + "\n" + Unit(LocalDaemon) }

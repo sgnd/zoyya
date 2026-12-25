@@ -415,7 +415,7 @@ unitfile=$(prop FragmentPath)
 expect 0 systemd-analyze verify "$unitfile"
 pid=$(mainpid)
 expect 0 cat "$unitfile"
-for p in Type=notify NotifyAccess=main Restart=on-failure WatchdogUSec=10s LimitMEMLOCK=infinity \
+for p in Type=notify NotifyAccess=main Restart=on-failure TimeoutStartUSec=1min WatchdogUSec=10s LimitMEMLOCK=infinity \
 	NoNewPrivileges=yes ProtectSystem=strict ProtectHome=read-only UnitFileState=enabled; do
 	if [ "$(prop "${p%%=*}")" = "${p#*=}" ]; then ok "$p"; else fail "$p: systemd says $(prop "${p%%=*}")"; fi
 done

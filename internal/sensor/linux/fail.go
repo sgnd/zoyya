@@ -48,7 +48,9 @@ func beatState(now uint64, a failAction) failState {
 
 // failGapChecks are the doctor lines of the places where the fail state on
 // Linux is weaker than the table of modes: known limits, not faults.
-func failGapChecks() []sensor.Check {
+//
+// watchdog is the unit's WatchdogSec.
+func failGapChecks(watchdog time.Duration) []sensor.Check {
 	gap := func(name, msg string) sensor.Check {
 		return sensor.Check{Name: "fail state: " + name, Status: sensor.OK, Message: msg}
 	}
@@ -60,7 +62,7 @@ func failGapChecks() []sensor.Check {
 		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode"),
 		gap("crash", "connections waiting for a decision when zoyyad ends are dropped, also in modes that fail open; "+
 			"the program's own retry then passes"),
-		gap("hang", "a hung zoyyad holds waiting connections until the systemd watchdog restarts it (10 seconds)"),
+		gap("hang", "a hung zoyyad holds waiting connections until the systemd watchdog restarts it ("+watchdog.String()+")"),
 		gap("containers", "connections of a container with its own network namespace are not held for a decision"),
 	}
 }

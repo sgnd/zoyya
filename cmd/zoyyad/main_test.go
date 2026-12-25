@@ -716,3 +716,30 @@ func TestZoyyadIsReadyAfterTheArmingWaitEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// unitSeconds reads key=<n>s from the unit zoyyad is installed with.
+func unitSeconds(t *testing.T, key string) time.Duration {
+	t.Helper()
+	for _, l := range strings.Split(service.Unit("/usr/bin/zoyyad"), "\n") {
+		if v, ok := strings.CutPrefix(l, key+"="); ok {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				t.Fatalf("%s=%s: %v", key, v, err)
+			}
+			return d
+		}
+	}
+	t.Fatalf("the unit has no %s", key)
+	return 0
+}
+
+// systemd runs the watchdog only once the start completed
+// (systemd.service(5), WatchdogSec=), so while zoyyad waits for the
+// arming the limit is TimeoutStartSec. It must outlast the longest wait,
+// with room for the rest of the start, or a slow arming fails the boot.
+func TestTheStartTimeoutOutlastsTheArmingWait(t *testing.T) {
+	const margin = 15 * time.Second
+	if start := unitSeconds(t, "TimeoutStartSec"); start < armWait+margin {
+		t.Fatalf("TimeoutStartSec=%v, want at least the arming wait %v plus %v", start, armWait, margin)
+	}
+}

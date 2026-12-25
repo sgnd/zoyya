@@ -23,6 +23,7 @@ import (
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
+	"github.com/sgnd/zoyya/internal/service"
 )
 
 // rootCgroup is where cgroup v2 is mounted: programs attached there see
@@ -193,7 +194,7 @@ func (s *Sensor) Checks() []sensor.Check {
 	if s.queue != nil {
 		checks = append(checks, s.queueStats.check())
 	}
-	checks = append(checks, failGapChecks()...)
+	checks = append(checks, failGapChecks(service.WatchdogTimeout)...)
 	if s.host != nil {
 		checks = append(checks, btrfsCheck(s.rootFS, s.host.btrfsSeen.Load(), s.btrfsTypes),
 			replacedCheck(s.host.proofs.Counts()))
