@@ -1,0 +1,257 @@
+//go:build linux || darwin
+
+package daemon
+
+import (
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/store"
+)
+
+func createReq(agent bool, fields map[string]string) api.Request {
+	b, _ := json.Marshal(api.RuleChangeArgs{Fields: fields})
+	return withArgs("rule create", agent, string(b))
+}
+
+func editReq(agent bool, name string, fields map[string]string) api.Request {
+	b, _ := json.Marshal(api.RuleChangeArgs{Name: name, Fields: fields})
+	return withArgs("rule edit", agent, string(b))
+}
+
+func removeReq(agent bool, names ...string) api.Request {
+	b, _ := json.Marshal(api.RuleRemoveArgs{Names: names})
+	return withArgs("rule remove", agent, string(b))
+}
+
+const twoRules = `[[rule]]
+program = "/usr/bin/curl"
+action = "deny"
+
+[[rule]]
+host = "example.com"
+action = "allow"
+`
+
+// An agent may create a rule that tightens: it is written after its audit
+// row, and the answer names the rule and the command that undoes it.
+func TestRuleCreateByAnAgentWritesADenyRule(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.RuleWriteData](t, h.mustCall(createReq(true, map[string]string{
+		"program": "curl", "host": "tracker.example", "action": "deny"})))
+	if !d.Changed || len(d.Rules) != 1 || d.Rules[0].Number != 3 || d.Rules[0].State != "on" {
+		t.Fatalf("answer %+v", d)
+	}
+	if len(d.Undo) != 1 || d.Undo[0] != "sudo zoyya rule remove 3" {
+		t.Fatalf("undo %q", d.Undo)
+	}
+	if got := f.read(config.RulesFile); !strings.HasSuffix(got, "[[rule]]\nprogram = \"curl\"\nhost = \"tracker.example\"\naction = \"deny\"\n") {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	rows := f.rows()
+	if len(rows) != 2 || rows[0].Command != "rule create" || rows[0].Who != store.WhoAgent || rows[1].Outcome != store.OutcomeOK {
+		t.Fatalf("rows %+v", rows)
+	}
+	if string(rows[0].Args) != `{"action":"deny","host":"tracker.example","program":"curl"}` {
+		t.Fatalf("args %s", rows[0].Args)
+	}
+	checkSnakeKeys(t, d)
+}
+
+// Every create that can let a connection pass, or that stops every
+// connection, is for a person: an agent is stopped with the exact command,
+// and nothing is written.
+func TestRuleCreateThatLoosensIsForAPerson(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(nil), nil)
+	for _, c := range []struct {
+		fields map[string]string
+		hint   string
+	}{
+		{map[string]string{"program": "curl", "action": "allow"}, "sudo zoyya rule create --program curl --action allow"},
+		{map[string]string{"action": "deny"}, "sudo zoyya rule create --action deny"},
+		{map[string]string{"program": "*", "ip": "0.0.0.0/0", "action": "ask"}, "--ip 0.0.0.0/0 --action ask"},
+	} {
+		before := f.read(config.RulesFile)
+		resp := h.mustCall(createReq(true, c.fields))
+		wantCode(t, resp, out.NeedsPerson)
+		if !strings.Contains(resp.Error.Hint, c.hint) {
+			t.Errorf("%v: hint %q", c.fields, resp.Error.Hint)
+		}
+		if f.read(config.RulesFile) != before {
+			t.Errorf("%v: a refused create wrote rules.toml", c.fields)
+		}
+	}
+	// A deny for any program to one host tightens, and so do hide and notify.
+	for _, fields := range []map[string]string{
+		{"host": "example.org", "action": "deny"},
+		{"program": "curl", "action": "hide"},
+		{"net": "local", "action": "notify"},
+	} {
+		wantCode(t, h.mustCall(createReq(true, fields)), "")
+	}
+}
+
+func TestRuleCreateDryRunWritesNothing(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(nil), nil)
+	req := createReq(true, map[string]string{"program": "curl", "action": "allow"})
+	req.DryRun = true
+	resp := h.mustCall(req)
+	d := decodeData[api.RuleWriteData](t, resp)
+	if !d.DryRun || !d.Changed || d.Rules[0].Number != 3 {
+		t.Fatalf("answer %+v", d)
+	}
+	if !strings.Contains(strings.Join(resp.Meta.WouldNeed, ","), "person") {
+		t.Fatalf("would need %q", resp.Meta.WouldNeed)
+	}
+	if f.read(config.RulesFile) != twoRules || len(f.rows()) != 0 {
+		t.Fatal("a dry run wrote")
+	}
+}
+
+// A span ends at the time of the change plus the span: the file holds an
+// end time, so nothing has to be remembered to end the rule.
+func TestRuleCreateTemporaryRuleHoldsItsEndTime(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	var at atomic.Int64
+	at.Store(now.Unix())
+	h := start(t, f.config(nil), func(s *Server) { s.clock = func() time.Time { return time.Unix(at.Load(), 0) } })
+	d := decodeData[api.RuleWriteData](t, h.mustCall(createReq(true, map[string]string{"host": "example.org", "action": "deny", "expires": "90m"})))
+	if got := f.read(config.RulesFile); !strings.Contains(got, `expires = "2026-12-25T11:30:00Z"`) {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	if d.Rules[0].State != "on" {
+		t.Fatalf("state %q", d.Rules[0].State)
+	}
+	at.Store(now.Add(2 * time.Hour).Unix())
+	list := decodeData[api.RuleListData](t, h.mustCall(request("rule list", true)))
+	if len(list.Rules) != 1 || list.Rules[0].State != "ended" {
+		t.Fatalf("list %+v", list)
+	}
+}
+
+func TestRuleCreateRefusesWhatIsNotBuiltAndBadFields(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(nil), nil)
+	for _, fields := range []map[string]string{
+		{"action": "deny", "host": "a.example", "profile": "work"},
+		{"action": "deny", "host": "a.example", "group": "streaming"},
+		{"action": "deny", "host": "a.example", "direction": "incoming"},
+		{"action": "deny", "host": "a.example", "expires": "quit"},
+	} {
+		wantCode(t, h.mustCall(createReq(true, fields)), out.NotBuilt)
+	}
+	resp := h.mustCall(createReq(true, map[string]string{"action": "deny", "port": "70000"}))
+	wantCode(t, resp, out.RuleInvalid)
+	if !strings.Contains(resp.Error.Message, "--port") {
+		t.Fatalf("message %q", resp.Error.Message)
+	}
+	wantCode(t, h.mustCall(createReq(true, map[string]string{"action": "deny", "host": "a.example", "expires": "2020-01-01T00:00:00Z"})), out.CodeUsage)
+	if f.read(config.RulesFile) != "" {
+		t.Fatal("a refused create wrote rules.toml")
+	}
+}
+
+func TestRuleListShowAndCheck(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules + "\n[[rule]]\nid = \"web\"\nhost = \"github.com\"\nport = 443\naction = \"allow\"\nenabled = false\n"})
+	h := start(t, f.config(nil), nil)
+	list := decodeData[api.RuleListData](t, h.mustCall(request("rule list", true)))
+	if len(list.Rules) != 3 || list.Mode != "silent-allow" {
+		t.Fatalf("list %+v", list)
+	}
+	// The order in which they win: the exact host with a port before the
+	// domain, any host last.
+	if list.Rules[0].ID != "web" || list.Rules[0].State != "off" || list.Rules[2].Number != 1 {
+		t.Fatalf("order %+v", list.Rules)
+	}
+	found := decodeData[api.RuleListData](t, h.mustCall(withArgs("rule list", true, `{"kind":"user","find":"CURL"}`)))
+	if len(found.Rules) != 1 || found.Rules[0].Number != 1 {
+		t.Fatalf("find %+v", found)
+	}
+	wantCode(t, h.mustCall(withArgs("rule list", true, `{"kind":"platform"}`)), out.CodeUsage)
+
+	show := decodeData[api.RuleShowData](t, h.mustCall(withArgs("rule show", true, `{"name":"web"}`)))
+	if show.Rule.Number != 3 || !strings.Contains(show.Why, "--off=false") {
+		t.Fatalf("show %+v", show)
+	}
+	show = decodeData[api.RuleShowData](t, h.mustCall(withArgs("rule show", true, `{"name":"1"}`)))
+	if len(show.Notes) != 1 || show.Notes[0].Kind != "unknown-program" {
+		t.Fatalf("notes %+v", show.Notes)
+	}
+	wantCode(t, h.mustCall(withArgs("rule show", true, `{"name":"9"}`)), out.RuleNotFound)
+	wantCode(t, h.mustCall(withArgs("rule show", true, `{"name":"nope"}`)), out.RuleNotFound)
+
+	check := decodeData[api.RuleCheckData](t, h.mustCall(request("rule check", true)))
+	if check.Rules != 3 || len(check.Notes) != 1 || check.Notes[0].Number != 1 || check.Notes[0].Origin != "local" {
+		t.Fatalf("check %+v", check)
+	}
+}
+
+// rule edit: an agent may change the note and the protection; any other
+// field, or --off, is for a person. A protected rule needs --yes.
+func TestRuleEditTiers(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "1", map[string]string{"note": "a shell tool", "protected": "true"})))
+	if d.Undo[0] != "sudo zoyya rule edit 1 --note '' --protected false" {
+		t.Fatalf("undo %q", d.Undo)
+	}
+	for _, fields := range []map[string]string{{"host": "example.org"}, {"off": "true"}, {"action": "allow"}} {
+		wantCode(t, h.mustCall(editReq(true, "2", fields)), out.NeedsPerson)
+	}
+	before := f.read(config.RulesFile)
+	resp := h.mustCall(editReq(true, "1", map[string]string{"note": "x"}))
+	wantCode(t, resp, out.ProtectedTarget)
+	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit 1 --note x --yes`") {
+		t.Fatalf("hint %q", resp.Error.Hint)
+	}
+	if f.read(config.RulesFile) != before {
+		t.Fatal("a refused edit wrote")
+	}
+	req := editReq(true, "1", map[string]string{"note": "x"})
+	req.Approve.Yes = true
+	wantCode(t, h.mustCall(req), "")
+	if !strings.Contains(f.read(config.RulesFile), `note = "x"`) {
+		t.Fatal("the edit with --yes did not write")
+	}
+	wantCode(t, h.mustCall(editReq(true, "1", map[string]string{})), out.CodeUsage)
+}
+
+// rule remove: an agent may remove a rule that allows; a deny rule is for
+// a person; more than three at once need --yes.
+func TestRuleRemoveTiers(t *testing.T) {
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(nil), nil)
+	wantCode(t, h.mustCall(removeReq(true, "1")), out.NeedsPerson)
+	d := decodeData[api.RuleWriteData](t, h.mustCall(removeReq(true, "2")))
+	if d.Undo[0] != "sudo zoyya rule create --host example.com --action allow" {
+		t.Fatalf("undo %q", d.Undo)
+	}
+	if strings.Contains(f.read(config.RulesFile), "example.com") {
+		t.Fatal("the rule is still there")
+	}
+	for range 4 {
+		wantCode(t, h.mustCall(createReq(true, map[string]string{"program": "curl", "action": "hide"})), "")
+	}
+	resp := h.mustCall(removeReq(true, "2", "3", "4", "5"))
+	wantCode(t, resp, out.ConfirmRequired)
+	req := removeReq(true, "2", "3", "4", "5")
+	req.Approve.Yes = true
+	d = decodeData[api.RuleWriteData](t, h.mustCall(req))
+	if len(d.Rules) != 4 || len(d.Undo) != 4 {
+		t.Fatalf("answer %+v", d)
+	}
+	if got := f.read(config.RulesFile); got != "[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n" {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	wantCode(t, h.mustCall(removeReq(true, "9")), out.RuleNotFound)
+}

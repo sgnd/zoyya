@@ -200,6 +200,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Store != nil {
 		for command, h := range map[string]Handler{
 			"config show": s.configShow, "config get": s.configGet, "doctor": s.doctor,
+			"rule list": s.ruleList, "rule show": s.ruleShow, "rule check": s.ruleCheck,
 		} {
 			if err := s.Handle(command, h); err != nil {
 				return nil, err
@@ -209,6 +210,13 @@ func New(cfg Config) (*Server, error) {
 		if _, ok := cfg.Store.(ConfigWriter); ok {
 			if err := s.HandleChange("config set", s.configSetNeed, s.configSet); err != nil {
 				return nil, err
+			}
+			for command, ev := range map[string]Evaluator{
+				"rule create": s.ruleCreateNeed, "rule edit": s.ruleEditNeed, "rule remove": s.ruleRemoveNeed,
+			} {
+				if err := s.HandleChange(command, ev, s.ruleWrite); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -489,6 +497,9 @@ func wouldNeed(k tier.Key, t tier.Tier, id Identity) []string {
 	}
 	if t == tier.TierPerson {
 		need = append(need, "a person's yes at the person check")
+	}
+	if cf, ok := confirmOf(k, t); ok && t != tier.TierPerson {
+		need = append(need, cf.Flag+" ("+cf.When+")")
 	}
 	return need
 }
