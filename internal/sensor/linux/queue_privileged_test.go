@@ -678,8 +678,9 @@ type dropProgram struct {
 func (d *dropProgram) Decide(ev sensor.Event) sensor.Verdict {
 	d.mu.Lock()
 	d.asked++
+	path := d.path
 	d.mu.Unlock()
-	if ev.Program.Path == d.path {
+	if ev.Program.Path == path {
 		return sensor.Drop
 	}
 	return sensor.Accept
