@@ -91,6 +91,11 @@ func (f *Facts) route(ip netip.Addr) (rules.Locality, error) {
 	buf := make([]byte, 8192)
 	for {
 		n, from, err := unix.Recvfrom(fd, buf, 0)
+		if errors.Is(err, unix.EINTR) {
+			// A socket with a receive timeout is not restarted after a
+			// signal, and the Go runtime signals its own threads.
+			continue
+		}
 		if err != nil {
 			return rules.LocalityUnknown, err
 		}
