@@ -2,6 +2,12 @@
 
 All notable changes to zoyya are listed here.
 
+## Unreleased
+
+### 🐛 Fixed
+
+- **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow.
+
 ## v0.3.0
 
 **zoyya blocks: rules decide each connection, and two strict modes hold what no rule allows**
