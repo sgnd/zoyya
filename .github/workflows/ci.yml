@@ -280,10 +280,12 @@ jobs:
       - name: Fetch the published v0.2.0
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.2.0 --repo sgnd/zoyya --dir dist --pattern SHA256SUMS --pattern 'zoyya_0.2.0_amd64.deb' --pattern 'zoyya-0.2.0-1.x86_64.rpm'
+        run: |
+          gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya_0.2.0_amd64.deb'
+          cp dist/zoyya_0.3.0~ci1_amd64.deb published/
       - name: Rehearse
         shell: bash
-        run: sudo packaging/rehearse-published.sh deb dist 0.2.0 0.3.0~ci1 2>&1 | tee walk-published-deb.log
+        run: sudo packaging/rehearse-published.sh deb published 0.2.0 0.3.0~ci1 2>&1 | tee walk-published-deb.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
