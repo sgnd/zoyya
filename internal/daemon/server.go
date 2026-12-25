@@ -401,7 +401,7 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 		if req.DryRun {
 			// A dry run is never blocked and never reaches the handler: it
 			// says what the real run would do and what it would need.
-			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, id)}, nil
+			return req.Command, Reply{Data: n.Preview, WouldNeed: wouldNeed(k, t, n.Yes, id)}, nil
 		}
 	}
 	// The writer's lock is not held here: a person may take up to a minute.
@@ -490,7 +490,7 @@ func (s *Server) evaluate(ctx context.Context, ev Evaluator, c Call) (n Need, oe
 
 // wouldNeed lists the approvals the real run of a command at tier t needs
 // from this caller.
-func wouldNeed(k tier.Key, t tier.Tier, id Identity) []string {
+func wouldNeed(k tier.Key, t, yes tier.Tier, id Identity) []string {
 	var need []string
 	if tier.AdminOf(k) && !id.Admin {
 		need = append(need, "admin rights")
@@ -498,7 +498,10 @@ func wouldNeed(k tier.Key, t tier.Tier, id Identity) []string {
 	if t == tier.TierPerson {
 		need = append(need, "a person's yes at the person check")
 	}
-	if cf, ok := confirmOf(k, t); ok && t != tier.TierPerson {
+	if yes == 0 && t != tier.TierPerson {
+		yes = t
+	}
+	if cf, ok := confirmOf(k, yes); ok && yes != tier.TierPerson {
 		need = append(need, cf.Flag+" ("+cf.When+")")
 	}
 	return need

@@ -50,6 +50,10 @@ type Need struct {
 	Preview any
 	// Plan is handed to the handler as Call.Plan.
 	Plan any
+	// Yes is the protected or dangerous tier whose flag (--yes) the call
+	// needs besides its tier, also when that tier is person: a person's
+	// yes at the person check does not stand in for it. 0: none.
+	Yes tier.Tier
 	// State names the state the plan was judged against. The call is judged
 	// again after the tier check; when a person confirmed it and State
 	// differs, the state moved and the call is refused with RULE_CHANGED.

@@ -76,6 +76,13 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			run = "`" + need.Command + "`"
 		}
 	}
+	if need != nil && need.Yes != 0 {
+		// Asked first, so a person is not asked for a change that will be
+		// refused anyway.
+		if oe := approved(k, need.Yes, req, need.Command); oe != nil {
+			return oe
+		}
+	}
 	switch {
 	case t == tier.TierRead:
 		return nil
@@ -97,7 +104,7 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 	case t == tier.TierChange && need != nil:
 		return nil
 	case (t == tier.TierProtected || t == tier.TierDangerous) && need != nil:
-		return approved(k, t, req, need.Command)
+		return approved(k, t, req, need.Command) // need.Yes, checked above, is t here
 	}
 	return out.Errf(out.TierMissing,
 		"this is a bug in zoyya: no check of the safety tier runs yet in zoyyad; report it, no flag lifts this stop",
