@@ -29,9 +29,6 @@ const (
 	queueLen     = 4096 // packets the kernel holds for zoyyad; more pass (fail-open)
 	queueCopy    = 256  // bytes of each packet copied to zoyyad: the headers
 	queueWorkers = 4
-	// queueBacklog bounds the packets taken and not yet joined; one more
-	// passes at once.
-	queueBacklog = 1024
 	// diagTimeout bounds one sock_diag answer; a join past it is unknown.
 	diagTimeout = 100 * time.Millisecond
 	// verdictTimeout bounds one verdict's write.
@@ -59,14 +56,6 @@ type queueOptions struct {
 	decider sensor.Decider
 }
 
-// job is one packet taken from the queue.
-type job struct {
-	id      uint32
-	payload []byte
-	taken   uint64 // ns since boot
-	at      time.Time
-}
-
 type queue struct {
 	o     queueOptions
 	s     *Sensor
@@ -74,9 +63,7 @@ type queue struct {
 	stats *queueStats
 	snaps *snapshots
 
-	mu       sync.RWMutex // stopping and sends on jobs
-	stopping bool
-	jobs     chan job
+	jobs     *lanes
 	inflight atomic.Int64
 	lastPkt  atomic.Int64 // unix ns of the last packet taken
 }
@@ -100,10 +87,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if err != nil {
 		return err
 	}
-	q := &queue{o: o, s: s, stats: stats, jobs: make(chan job, queueBacklog)}
+	q := &queue{o: o, s: s, stats: stats, jobs: newLanes()}
 	q.snaps = &snapshots{run: q.kernelRun}
 	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
-		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagFailOpen,
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagFailOpen | nfqueue.NfQaCfgFlagUIDGid,
 		WriteTimeout: verdictTimeout})
 	if err != nil {
 		return fmt.Errorf("opening the queue: %w", err)
@@ -128,14 +115,17 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	for _, c := range conns {
 		src := &liveSource{diag: c, s: s, q: q}
 		workers.Go(func() {
-			for j := range q.jobs {
+			for {
+				j, ok := q.jobs.pop()
+				if !ok {
+					return
+				}
 				q.decide(src, j)
 			}
 		})
 	}
 	defer func() {
-		q.stopTaking()
-		close(q.jobs)
+		q.jobs.close()
 		// Bounded as the drain is: a stuck worker does not hold the stop.
 		done := make(chan struct{})
 		go func() { workers.Wait(); close(done) }()
@@ -177,7 +167,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	// queue closes (which drops what the kernel still holds).
 	_, rmErr := service.RemoveQueueTable(o.netns)
 	q.drain()
-	q.stopTaking()
+	q.jobs.close()
 	// A worker that never finishes cannot hold the stop: after drainMax
 	// the queue closes, and the kernel drops what it still holds.
 	for end := time.Now().Add(drainMax); q.inflight.Load() > 0 && time.Now().Before(end); {
@@ -225,39 +215,37 @@ func ownCgroup(own string) (uint32, uint64, error) {
 	return level, st.Ino, nil
 }
 
-// take is the queue's callback: it hands the packet to a worker, or, with
-// every worker busy and the backlog full, or while stopping, passes it at
-// once. It never blocks the reader.
+// take is the queue's callback: it hands the packet to its account's lane.
+// A packet of an account that holds its share is dropped; with the whole
+// backlog full, or while stopping, the packet passes at once. It never
+// blocks the reader.
 func (q *queue) take(a nfqueue.Attribute) int {
 	if a.PacketID == nil {
 		return 0
 	}
-	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now()}
+	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now(), acct: noUID}
+	if a.UID != nil {
+		j.acct = uint64(*a.UID)
+	}
 	if a.Payload != nil {
 		j.payload = slices.Clone(*a.Payload)
 	}
 	q.lastPkt.Store(j.at.UnixNano())
 	q.inflight.Add(1)
-	q.mu.RLock()
-	if !q.stopping {
-		select {
-		case q.jobs <- j:
-			q.mu.RUnlock()
-			return 0
-		default:
-			q.stats.count(&q.stats.busy)
-		}
+	switch q.jobs.push(j) {
+	case pushed:
+		return 0
+	case overShare:
+		q.stats.count(&q.stats.overShare)
+		q.verdict(j.id, sensor.Drop)
+	case fullLanes:
+		q.stats.count(&q.stats.busy)
+		q.accept(j.id)
+	default:
+		q.accept(j.id)
 	}
-	q.mu.RUnlock()
-	q.accept(j.id)
 	q.inflight.Add(-1)
 	return 0
-}
-
-func (q *queue) stopTaking() {
-	q.mu.Lock()
-	q.stopping = true
-	q.mu.Unlock()
 }
 
 // drain waits until no packet came for drainIdle, or drainMax passed.
@@ -295,7 +283,11 @@ func (q *queue) decide(src joinSource, j job) {
 		res = joinFlow(src, f, j.taken)
 		joined := time.Since(j.at)
 		late = joined > decisionDeadline
-		v = verdictOf(q.o.decider, f, res, joined)
+		if late && lateDrops(j) { // late because its own account floods
+			v = sensor.Drop
+		} else {
+			v = verdictOf(q.o.decider, f, res, joined)
+		}
 	}
 }
 

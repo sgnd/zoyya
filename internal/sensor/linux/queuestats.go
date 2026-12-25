@@ -32,7 +32,8 @@ type queueStats struct {
 	program   [sensor.WhyProven]uint64 // joined sockets whose program is unknown, by the proof's cause
 	dropped   uint64                   // flows the rules held back
 	late      uint64                   // flows past the decision deadline, passed undecided
-	busy      uint64                   // passed at once: every worker busy and the backlog full
+	busy      uint64                   // passed at once: every lane together full
+	overShare uint64                   // dropped at once: the account held its share of the backlog
 	verdicts  uint64                   // verdicts sent
 	refused   uint64                   // verdicts the kernel did not take
 	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): it passed those packets
@@ -120,6 +121,9 @@ func (s *queueStats) check() sensor.Check {
 		total, s.dropped, s.late, p99, s.why[joinProven], s.why[joinKernel])
 	if len(unknown) > 0 {
 		msg += "; program unknown: " + strings.Join(unknown, ", ")
+	}
+	if s.overShare > 0 {
+		msg += fmt.Sprintf("; dropped as their account held its share of the queue: %d", s.overShare)
 	}
 	if s.busy+s.refused+s.lost > 0 {
 		msg += fmt.Sprintf("; passed with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
