@@ -13,13 +13,16 @@ import (
 
 // The bounds of the read rows. An account reads with three commands, each
 // in one scope (its own rows, or every account's for root), so three rows a
-// minute give each of its keys a row. Any account may read, so the accounts
-// with rows in one minute are bounded too: root and 19 others, at most 60
-// rows a minute in all, however many user ids reach the socket.
+// window give each of its keys a row. Any account may read, so the accounts
+// with rows in one window are bounded too: root and 19 others, at most 60
+// rows a window in all, however many user ids reach the socket. With a
+// window of ten minutes that is at most about 3.2 million rows a year, and
+// one agent reading without pause writes at most about 158,000; the audit's
+// row limit (store.AuditMaxRows) holds the rest.
 const (
 	// readWindow is the time in which the reads of one account, command
 	// and scope share one audit row.
-	readWindow = time.Minute
+	readWindow = 10 * time.Minute
 	// maxReadRowsPerAccount is the most read rows of one account a window.
 	maxReadRowsPerAccount = 3
 	// maxReadAccounts is the most accounts with read rows in one window,

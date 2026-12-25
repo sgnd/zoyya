@@ -112,9 +112,10 @@ func TestAReadThatFailsWritesNoRow(t *testing.T) {
 	}
 }
 
-// An agent that reads again and again gets one row a minute for each
-// command and scope; the next row of that key says how many were folded.
-func TestAgentReadsFoldPerMinute(t *testing.T) {
+// An agent that reads again and again gets one row every ten minutes for
+// each command and scope; the next row of that key says how many were
+// folded.
+func TestAgentReadsFoldPerTenMinutes(t *testing.T) {
 	f := sampleLog(t, "")
 	clock := &fixedClock{t: t0}
 	h := start(t, f.config(nil), func(s *Server) { s.clock = clock.now })
@@ -125,9 +126,12 @@ func TestAgentReadsFoldPerMinute(t *testing.T) {
 	if rows := readRows(f); len(rows) != 1 || string(rows[0].Args) != `{"accounts":"all"}` {
 		t.Fatalf("rows %+v; want one row for five reads", rows)
 	}
-	clock.add(30 * time.Second)
+	clock.add(9*time.Minute + 59*time.Second)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
-	clock.add(31 * time.Second)
+	if rows := readRows(f); len(rows) != 1 {
+		t.Fatalf("rows %+v; want still one row inside ten minutes", rows)
+	}
+	clock.add(time.Second)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
 	rows := readRows(f)
 	if len(rows) != 2 || string(rows[1].Args) != `{"accounts":"all","folded":"5"}` {
@@ -135,7 +139,7 @@ func TestAgentReadsFoldPerMinute(t *testing.T) {
 	}
 	// A window with no read of that key in between: the count went with
 	// the row above, and the next row has none.
-	clock.add(5 * time.Minute)
+	clock.add(readWindow)
 	wantCode(t, h.mustCall(listReq(api.ConnectionListArgs{}, true)), "")
 	if rows := readRows(f); len(rows) != 3 || string(rows[2].Args) != `{"accounts":"all"}` {
 		t.Fatalf("rows %+v", rows)

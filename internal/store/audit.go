@@ -567,6 +567,9 @@ func wrongKind(seq int64) *ChainError {
 	return &ChainError{Seq: seq, Why: "a field holds a value of the wrong kind"}
 }
 
+// checkPageRows is how many rows Check reads in one read transaction.
+const checkPageRows = 5000
+
 // CheckResult is a chain that checks: from the last pruned row to the head.
 type CheckResult struct {
 	Rows int64 `json:"rows"`
@@ -581,33 +584,87 @@ type CheckResult struct {
 // names the first row that does not check. The chain has no key: rows
 // written with correct hashes and the head moved check (see the package
 // documentation).
+//
+// It reads checkPageRows rows per read transaction, so a long chain holds
+// no read open for its whole walk. Rows written meanwhile are walked too;
+// a prune meanwhile starts the walk again from the new start, a few times
+// at most.
 func (s *Store) Check(ctx context.Context) (CheckResult, error) {
-	if s.isClosed() {
-		return CheckResult{}, ErrClosed
+	for range 4 {
+		res, err := s.checkOnce(ctx)
+		if !errors.Is(err, errStartMoved) {
+			return res, err
+		}
 	}
+	return CheckResult{}, errors.New("the audit was pruned again and again while it was checked")
+}
+
+// errStartMoved: a prune moved the start of the chain during a walk.
+var errStartMoved = errors.New("the start of the chain moved")
+
+// checkWalk is the state of one walk of the chain.
+type checkWalk struct {
+	from   Head
+	last   Head
+	n      int64
+	pruned *Row // the newest prune row
+}
+
+func (s *Store) checkOnce(ctx context.Context) (CheckResult, error) {
+	w := checkWalk{}
+	for first := true; ; first = false {
+		if s.isClosed() {
+			return CheckResult{}, ErrClosed
+		}
+		head, done, err := s.checkPage(ctx, &w, first)
+		if err != nil || done {
+			if err != nil {
+				return CheckResult{}, err
+			}
+			if err := checkStart(w.from, w.pruned); err != nil {
+				return CheckResult{}, err
+			}
+			return CheckResult{Rows: w.n, From: w.from, Head: head}, nil
+		}
+		if s.opts.betweenPages != nil {
+			s.opts.betweenPages()
+		}
+	}
+}
+
+// checkPage walks the next page of rows in one read transaction. done says
+// the walk reached the head read in that same transaction with no row
+// after it.
+func (s *Store) checkPage(ctx context.Context, w *checkWalk, first bool) (Head, bool, error) {
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return CheckResult{}, err
+		return Head{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }() // read only: nothing to keep
 	from, err := getMeta(ctx, tx, metaPrunedTo)
 	if err != nil {
-		return CheckResult{}, err
+		return Head{}, false, err
+	}
+	switch {
+	case first:
+		w.from, w.last = from, from
+	case from != w.from:
+		return Head{}, false, errStartMoved
 	}
 	head, err := getMeta(ctx, tx, metaHead)
 	if err != nil {
-		return CheckResult{}, err
+		return Head{}, false, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT seq, at, coalesce(ref, 0), who, account, pid, program,
 		agent_name, command, args, dry_run, outcome, state_before, state_after, prev, hash
-		FROM audit ORDER BY seq`)
+		FROM audit WHERE seq > ? ORDER BY seq LIMIT ?`, w.last.Seq, s.opts.checkPage)
 	if err != nil {
-		return CheckResult{}, err
+		return Head{}, false, err
 	}
 	defer rows.Close()
-	last, n := from, int64(0)
-	var pruned *Row // the newest prune row
+	read := 0
 	for rows.Next() {
+		read++
 		var r Row
 		var args string
 		if err := rows.Scan(&r.Seq, &r.At, &r.Ref, &r.Who, &r.Account, &r.PID, &r.Program, &r.AgentName,
@@ -617,39 +674,44 @@ func (s *Store) Check(ctx context.Context) (CheckResult, error) {
 			// order, so the seq, the first one, is read when it is not 0.
 			seq := r.Seq
 			if seq == 0 {
-				seq = last.Seq + 1
+				seq = w.last.Seq + 1
 			}
-			return CheckResult{}, wrongKind(seq)
+			return Head{}, false, wrongKind(seq)
 		}
 		r.Args = json.RawMessage(args)
+		last := w.last
 		switch {
 		case r.Seq != last.Seq+1:
-			return CheckResult{}, &ChainError{Seq: last.Seq + 1, Why: fmt.Sprintf("the next row is %d", r.Seq)}
+			return Head{}, false, &ChainError{Seq: last.Seq + 1, Why: fmt.Sprintf("the next row is %d", r.Seq)}
 		case r.Prev != last.Hash:
-			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "it does not follow the row before it"}
+			return Head{}, false, &ChainError{Seq: r.Seq, Why: "it does not follow the row before it"}
 		case !r.validUTF8():
 			// JSON would hash a raw byte as the replacement character.
-			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "a field is not valid UTF-8"}
+			return Head{}, false, &ChainError{Seq: r.Seq, Why: "a field is not valid UTF-8"}
 		case chainHash(r.Prev, r.canonical()) != r.Hash:
-			return CheckResult{}, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
+			return Head{}, false, &ChainError{Seq: r.Seq, Why: "its content does not match its hash"}
+		case r.Seq > head.Seq:
+			// A row past the head of this same read: added without the head.
+			return Head{}, false, &ChainError{Seq: r.Seq,
+				Why: fmt.Sprintf("the head is row %d, the rows go on to %d", head.Seq, r.Seq)}
 		}
 		if r.Who == WhoDaemon && r.Command == CommandPrune {
-			pruned = &r
+			w.pruned = &r
 		}
-		last = Head{Seq: r.Seq, Hash: r.Hash}
-		n++
+		w.last = Head{Seq: r.Seq, Hash: r.Hash}
+		w.n++
 	}
 	if err := rows.Err(); err != nil {
-		return CheckResult{}, err
+		return Head{}, false, err
 	}
-	if last != head {
-		return CheckResult{}, &ChainError{Seq: last.Seq + 1,
-			Why: fmt.Sprintf("the head is row %d, the rows end at %d", head.Seq, last.Seq)}
+	if read == s.opts.checkPage {
+		return head, false, nil
 	}
-	if err := checkStart(from, pruned); err != nil {
-		return CheckResult{}, err
+	if w.last != head {
+		return Head{}, false, &ChainError{Seq: w.last.Seq + 1,
+			Why: fmt.Sprintf("the head is row %d, the rows end at %d", head.Seq, w.last.Seq)}
 	}
-	return CheckResult{Rows: n, From: from, Head: head}, nil
+	return head, true, nil
 }
 
 // checkStart checks that the newest prune row names the row the chain starts

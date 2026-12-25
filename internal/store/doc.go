@@ -75,8 +75,11 @@
 //
 // Prune deletes connections and questions older than the retention, and
 // over the size cap the oldest connections first. The audit is kept at least
-// one year whatever the retention, is pruned from the oldest end only, and
-// never for size. The year is measured back from the time of the newest row
+// one year whatever the retention, up to AuditMaxRows rows, and is pruned
+// from the oldest end only. Past AuditMaxRows a prune removes the oldest
+// rows down to nine tenths of it, also inside the year and also when the
+// clock looks wrong, with a prune row that says reason "size"; the bytes cap
+// never removes audit rows. The year is measured back from the time of the newest row
 // that is not a prune row, so a prune made while the clock is ahead does not
 // make the next prune remove the last year. A change recorded while the
 // clock is ahead does move the year, so a prune always keeps the newest

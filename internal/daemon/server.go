@@ -23,7 +23,7 @@
 // The reads of connections (connection.go) and of the audit (audit.go) give
 // a caller the rows of its own account unless it runs as root, and a caller
 // that may be an AI agent none while agent-read is off. Each read by such a
-// caller is an audit row, folded per minute for each account (reads.go).
+// caller is an audit row, folded per ten minutes for each account (reads.go).
 package daemon
 
 import (
