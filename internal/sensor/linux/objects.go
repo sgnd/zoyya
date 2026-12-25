@@ -3,7 +3,8 @@
 // and each socket's life, programs on the scheduler's tracepoints record
 // each exec and fork, an iterator lists the kernel's UDP sockets no hook
 // saw, programs on each packet to or from port 53 copy the DNS messages,
-// and the daemon turns what the kernel recorded into an event with a
+// a program on unix_stream_sendmsg copies what a local resolver and the
+// programs that ask it send each other over varlink, and the daemon turns what the kernel recorded into an event with a
 // proven program or an unknown one, its parents, and the host names DNS
 // answers gave for its address.
 //

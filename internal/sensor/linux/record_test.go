@@ -198,6 +198,7 @@ func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 144)
 	compareStruct(t, spec, "kernel_udp", reflect.TypeFor[kernelUDP](), 16)
 	compareStruct(t, spec, "dns_event", reflect.TypeFor[dnsEvent](), dnsRecordSize)
+	compareStruct(t, spec, "resolver_event", reflect.TypeFor[resolverEvent](), resolverRecordSize)
 	compareStruct(t, spec, "fail_state", reflect.TypeFor[failState](), 16)
 	compareStruct(t, spec, "standing_key4", reflect.TypeFor[standingKey4](), 8)
 	compareStruct(t, spec, "standing_key6", reflect.TypeFor[standingKey6](), 20)

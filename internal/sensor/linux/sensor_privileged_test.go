@@ -115,6 +115,10 @@ func helper(mode string) error {
 	switch mode {
 	case "connect":
 		return connectClient()
+	case "varlinkserver":
+		return varlinkServer()
+	case "varlinkclient":
+		return varlinkClient()
 	case "flood":
 		return flood()
 	case "thread":
