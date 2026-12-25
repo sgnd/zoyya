@@ -969,8 +969,10 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	confirm() {
 		if [ "$want_kind" = polkit ]; then confirm_in_pty @code @walk "$zbin" "$@"; else confirm_in_pty @code "" "$zbin" "$@"; fi
 	}
-	# silent-deny tightens: root sets it without the person check.
-	expect 0 zoyya config set mode silent-deny -o text
+	# silent-deny cuts the network for every program: an agent is refused, a person sets it.
+	expect 6 env ZOYYA_AGENT=1 zoyya config set mode silent-deny -o text
+	has NEEDS_PERSON
+	expect 0 confirm config set mode silent-deny -o text
 	expect 0 zoyya status -o text
 	has "mode     silent-deny (if zoyyad stops, only DNS and localhost pass"
 	if reach; then fail "silent-deny let a connection no rule allows pass"; else ok "silent-deny blocks a connection no rule allows"; fi
@@ -1009,6 +1011,25 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	check "the rollback is a row by daemon" [ "$(json "any(r['command']=='block-all rollback' for r in e['data']['entries'])")" = True ]
 	expect 0 zoyya status -o text
 	has ROLLBACK_TIMEOUT
+
+	say "A crash loop up to systemd's start limit in block-all leaves the machine reachable"
+	expect 0 confirm config set mode block-all -o text
+	for _ in 1 2 3 4 5 6 7; do
+		p=$(mainpid)
+		if [ "$p" != 0 ]; then kill -KILL "$p"; fi
+		sleep 1
+	done
+	until_ok 20 sh -c "systemctl is-failed --quiet $unit || ! systemctl is-active --quiet $unit"
+	expect 0 systemctl show -p NRestarts -p ActiveState -p Result "$unit"
+	sleep 4
+	until_ok 5 reach
+	ok "with zoyyad stopped by the start limit, the fail state of the mode that comes back holds: open"
+	expect 0 systemctl reset-failed "$unit"
+	expect 0 systemctl start "$unit"
+	until_ok 30 active
+	until_ok 30 zoyya status
+	expect 0 confirm config set mode silent-allow -o text
+	until_ok 5 reach
 
 	say "A confirmed block-all stays; a person ends it at the console"
 	expect 0 confirm config set mode block-all -o text

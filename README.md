@@ -75,9 +75,14 @@ The mode decides what happens to a connection no rule decides. Set it with `sudo
 | `block-all` | is blocked | is blocked too | closed: only DNS and localhost pass |
 | `ask` | Coming soon | | |
 
-Two switches let their traffic through in every mode, before any rule, and are all that passes while a strict mode is closed: `allow-dns` (on by default) lets name lookups to port 53 of this computer's resolvers, the ones `/etc/resolv.conf` names, pass; `allow-localhost` (on by default) lets connections to this computer itself pass. Turning one off tightens, so an AI agent may do it; turning one on needs a person.
+Two switches let their traffic through in every mode, before any rule, and are all that passes while a strict mode is closed:
 
-`block-all` cuts the network, so it always needs a person, and it does not stay by itself: `sudo zoyya config set mode block-all` turns it on, and unless the same command runs again within 60 seconds to confirm it, the mode before comes back and the audit gets a row by `daemon` (`ROLLBACK_TIMEOUT` in `status`). A hand edit of `rules.toml` to `block-all` waits the same way. `sudo zoyya config set mode silent-allow` (or any other mode) at the console ends it at once; it talks to `zoyyad` over its local socket, so it works with the network cut.
+- `allow-dns` (on by default) lets any TCP or UDP traffic of any program to port 53 of the resolvers `/etc/resolv.conf` names (and the upstream servers systemd-resolved lists) pass. On a network that hands out its resolver (DHCP), the network chooses that address. Traffic over port 53 is not checked to be DNS.
+- `allow-localhost` (on by default) lets any connection of any program to a loopback address (127.0.0.0/8, ::1) pass. A local program that an allow rule lets out, a proxy for one, can then carry traffic for a program that is denied.
+
+Every mode change, and turning either switch on or off, needs a person: a strict mode or a switch turned off stops traffic for every program, as a deny rule for every program does.
+
+`block-all` does not stay by itself: `sudo zoyya config set mode block-all` turns it on, and unless the same command runs again within 60 seconds to confirm it, the mode before comes back and the audit gets a row by `daemon` (`ROLLBACK_TIMEOUT` in `status`). A hand edit of `rules.toml` to `block-all` waits the same way. `sudo zoyya config set mode silent-allow` (or any other mode) at the console ends it at once; it talks to `zoyyad` over its local socket, so it works with the network cut.
 
 What happens when `zoyyad` is gone:
 
