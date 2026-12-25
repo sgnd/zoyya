@@ -119,26 +119,47 @@ func TestTheFullActionFollowsAModeChange(t *testing.T) {
 	}
 }
 
-// A switch the queue refuses ends the queue: fatal gets the error, and the
-// loop stops, so the table goes and the fail map holds the mode.
-func TestARefusedSwitchEndsTheQueue(t *testing.T) {
-	refused := errors.New("refused")
-	var got error
+// A switch the socket cannot send keeps the queue and tries again on the
+// next tick: ending the queue would remove its table while zoyyad still
+// beats, and every flow would pass. Each failure goes to failed.
+func TestAFailedSwitchIsTriedAgain(t *testing.T) {
+	var mu sync.Mutex
+	tries, fails := 0, 0
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		followFullAction(context.Background(), time.Millisecond, sensor.FailState{},
+		followFullAction(ctx, time.Millisecond, sensor.FailState{},
 			func() sensor.FailState { return sensor.FailState{Closed: true} },
-			func(sensor.FailState) error { return refused },
-			func(err error) { got = err })
+			func(sensor.FailState) error {
+				mu.Lock()
+				defer mu.Unlock()
+				tries++
+				if tries < 3 {
+					return errors.New("no buffer")
+				}
+				return nil
+			},
+			func(error) { mu.Lock(); fails++; mu.Unlock() })
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the loop goes on after a refused switch")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		n := tries
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d tries, want 3", n)
+		}
 	}
-	if !errors.Is(got, refused) {
-		t.Fatalf("fatal got %v, want the refusal", got)
+	time.Sleep(20 * time.Millisecond) // applied now: no more tries
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if tries != 3 || fails != 2 {
+		t.Fatalf("%d tries and %d failures, want 3 and 2", tries, fails)
 	}
 }
 

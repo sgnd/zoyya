@@ -91,11 +91,13 @@ const fullActionEvery = 500 * time.Millisecond
 // followFullAction keeps the kernel's action on a full queue at the fail
 // action of the mode in force (current), from applied (what the queue was
 // opened with), reading it every interval until ctx ends. It sends a
-// switch only when passesWhenFull changes. A switch that set refuses ends
-// the loop and goes to fatal, which ends the queue: the table goes, and
-// the fail map holds the mode.
+// switch only when passesWhenFull changes. A switch set cannot send goes
+// to failed and is tried again on the next tick: the queue stays, since a
+// queue that ends takes its table with it while zoyyad still beats, and
+// every flow would then pass. A switch the kernel refuses comes back to
+// the queue's reader.
 func followFullAction(ctx context.Context, every time.Duration, applied sensor.FailState,
-	current func() sensor.FailState, set func(sensor.FailState) error, fatal func(error)) {
+	current func() sensor.FailState, set func(sensor.FailState) error, failed func(error)) {
 	tk := time.NewTicker(every)
 	defer tk.Stop()
 	for {
@@ -109,8 +111,8 @@ func followFullAction(ctx context.Context, every time.Duration, applied sensor.F
 			continue
 		}
 		if err := set(f); err != nil {
-			fatal(fmt.Errorf("setting the action of a full queue: %w", err))
-			return
+			failed(fmt.Errorf("setting the action of a full queue: %w", err))
+			continue
 		}
 		applied = f
 	}

@@ -173,7 +173,8 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		go func() {
 			defer close(watched)
 			followFullAction(watchCtx, fullActionEvery, full, s.failState,
-				func(f sensor.FailState) error { return setFullAction(nf, o.num, f) }, fatal)
+				func(f sensor.FailState) error { return setFullAction(nf, o.num, f) },
+				func(error) { stats.count(&stats.switchFailed) })
 		}()
 		defer func() { endWatch(); <-watched }()
 	}

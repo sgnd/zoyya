@@ -1038,7 +1038,10 @@ if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
 	check "a confirmed block-all no longer waits and fails closed" \
 		[ "$(json "e['data']['mode']=='block-all' and e['data']['fail_action']=='closed' and 'waits' not in e['data']")" = True ]
 	sleep 65
-	if reach; then fail "a confirmed block-all went back by itself"; else ok "a confirmed block-all stays"; fi
+	if reach; then
+		zoyya doctor -o text | grep -F 'sensor: queue' || true # what the queue did, for the log
+		fail "a confirmed block-all went back by itself"
+	else ok "a confirmed block-all stays"; fi
 	# The console way out without zoyyad: remove the pins.
 	expect 0 systemctl stop "$unit"
 	until_ok 8 refused_now
