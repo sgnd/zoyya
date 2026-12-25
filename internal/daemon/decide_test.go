@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -63,5 +64,24 @@ func TestDecideWithoutRulesAccepts(t *testing.T) {
 	o := &Observer{}
 	if got := o.Decide(sensor.Event{IP: netip.MustParseAddr("192.0.2.1"), Port: 443, Protocol: 6}); got != sensor.Accept {
 		t.Fatalf("Decide = %v, want accept", got)
+	}
+}
+
+// Decide does not wait on the observer's lock past its bound: with the
+// lock held elsewhere it still answers in time, by the rules, and counts
+// every name as not confirmed (which only tightens).
+func TestDecideDoesNotWaitOnABusyObserver(t *testing.T) {
+	o := &Observer{Rules: rulesFrom(t, "[[rule]]\nip = \"192.0.2.66\"\naction = \"deny\"\n"),
+		Lookups: names.NewPool(tableResolver{})}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	start := time.Now()
+	got := o.Decide(sensor.Event{IP: netip.MustParseAddr("192.0.2.66"), Port: 443, Protocol: 6, NamesWhole: true,
+		Names: []sensor.Name{{Host: "a.example", Own: true}}})
+	if took := time.Since(start); took > 4*decideLockWait {
+		t.Fatalf("Decide took %v with the lock held", took)
+	}
+	if got != sensor.Drop {
+		t.Fatalf("Decide = %v, want the deny rule's drop", got)
 	}
 }
