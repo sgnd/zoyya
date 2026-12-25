@@ -1,4 +1,4 @@
-# Hosts a build of zoyya is expected to reach (evidence.yml). One host name
+# Hosts a build of Zoyya is expected to reach (evidence.yml). One host name
 # per line; a leading "*." stands for any subdomain, a "#" for one or more
 # digits. A comment line
 # above a host says why it is expected. A host outside this list is shown as

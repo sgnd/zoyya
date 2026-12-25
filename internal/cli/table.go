@@ -52,7 +52,7 @@ type row struct {
 
 var rows = []row{
 	// Built-ins: about zoyya or the whole machine.
-	{"status", v010, "", "Show the state of zoyya now", nil,
+	{"status", v010, "", "Show the state of Zoyya now", nil,
 		[]string{"zoyya status", "zoyya status -o json"}},
 	{"config show", v010, "", "Show every setting and its value", nil,
 		[]string{"zoyya config show", "zoyya config show -o json"}},
@@ -66,7 +66,7 @@ var rows = []row{
 		[]string{"zoyya export rules-backup.toml", "zoyya export rules-backup.toml --only rules --kind user"}},
 	{"import", v030, "FILE", "Add the rules of a file (person only)", []string{"format", "only"},
 		[]string{"zoyya import rules-backup.toml", "zoyya import list.lsrules --format lsrules --dry-run", "zoyya import lulu-rules.json --format lulu"}},
-	{"update", v040, "", "Update zoyya to the newest version", nil,
+	{"update", v040, "", "Update Zoyya to the newest version", nil,
 		[]string{"zoyya update", "zoyya update --dry-run"}},
 	{"version", v010, "", "Show the zoyya version", nil,
 		[]string{"zoyya version", "zoyya version -o json"}},
@@ -84,10 +84,10 @@ var rows = []row{
 		[]string{"zoyya service start", "zoyya service start --dry-run"}},
 	{"service stop", v010, "", "Stop the service (person only)", nil,
 		[]string{"zoyya service stop", "zoyya service stop --dry-run"}},
-	{"service read", v010, "", "Show the log of zoyya itself", []string{"debug", "follow", "since", "until"},
+	{"service read", v010, "", "Show the log of Zoyya itself", []string{"debug", "follow", "since", "until"},
 		[]string{"zoyya service read", "zoyya service read --debug dns --since 1h"}},
 
-	{"connection list", v010, "", "List the connections zoyya has seen",
+	{"connection list", v010, "", "List the connections Zoyya has seen",
 		[]string{"follow", "group", "find", "direction", "denied", "since", "until", "focus", "hide-self"},
 		[]string{"zoyya connection list", "zoyya connection list --follow", "zoyya connection list --group program --since 1h --limit 20",
 			"zoyya connection list --group server --since 5m  # counts the repeats --follow does not print again"}},
@@ -187,9 +187,9 @@ var rows = []row{
 		[]string{"zoyya dns list", "zoyya dns list --since 1h --find example.com"}},
 
 	// About zoyya.
-	{"agent skill install", v040, "[AGENT]", "Write the zoyya skill for an AI agent", nil,
+	{"agent skill install", v040, "[AGENT]", "Write the Zoyya skill for an AI agent", nil,
 		[]string{"zoyya agent skill install", "zoyya agent skill install --dry-run"}},
-	{"agent skill uninstall", v040, "[AGENT]", "Remove the zoyya skill of an AI agent", nil,
+	{"agent skill uninstall", v040, "[AGENT]", "Remove the Zoyya skill of an AI agent", nil,
 		[]string{"zoyya agent skill uninstall", "zoyya agent skill uninstall --dry-run"}},
 	{"agent mcp start", v060, "", "Start the local MCP server", nil,
 		[]string{"zoyya agent mcp start", "zoyya agent mcp start --dry-run"}},
@@ -210,9 +210,9 @@ var rows = []row{
 // by its path; the empty path is zoyya.
 var groupShort = map[string]string{
 	"":                   "A per-program firewall and network monitor",
-	"config":             "Settings of zoyya: show, get, set",
+	"config":             "Settings of Zoyya: show, get, set",
 	"service":            "The service on this computer: install, start, stop, read log",
-	"connection":         "Connections zoyya has seen: list, show, record traffic",
+	"connection":         "Connections Zoyya has seen: list, show, record traffic",
 	"connection traffic": "Bytes sent and received: list per time unit",
 	"connection capture": "Packet recordings: start, stop, list, remove",
 	"request":            "Questions that wait for an answer: list, allow, deny",
@@ -223,7 +223,7 @@ var groupShort = map[string]string{
 	"hostlist":           "Lists of blocked or allowed hosts: add, list, update, remove",
 	"dns":                "Encrypted DNS: the resolvers and the lookups",
 	"agent":              "AI agent support: install the skill, run the MCP server",
-	"agent skill":        "The zoyya skill for AI agents: install, uninstall",
+	"agent skill":        "The Zoyya skill for AI agents: install, uninstall",
 	"agent mcp":          "The local MCP server: start, stop",
 	"audit":              "The record of every change: list, show, export, check",
 }
@@ -235,8 +235,8 @@ var topGroups = []struct {
 	names []string
 }{
 	{"Built-in", []string{"status", "config", "run", "export", "import", "update", "version", "schema"}},
-	{"zoyya's own", []string{"service", "connection", "request", "rule", "profile", "hostlist", "dns"}},
-	{"About zoyya", []string{"agent", "audit", "doctor"}},
+	{"Zoyya's own", []string{"service", "connection", "request", "rule", "profile", "hostlist", "dns"}},
+	{"About Zoyya", []string{"agent", "audit", "doctor"}},
 }
 
 // startHere are the five commands of the first use, in order, as a person

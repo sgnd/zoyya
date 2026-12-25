@@ -389,7 +389,7 @@ func TestConfigSetWithoutAValuePrintsTheChoices(t *testing.T) {
 	d := down(errors.New("must not be called"))
 	r := runWith(t, d, true, caller.Person, "config", "set", "mode")
 	want := "" +
-		"mode: What zoyya does with a connection that no rule decides\n" +
+		"mode: What Zoyya does with a connection that no rule decides\n" +
 		"  silent-allow  let it pass and log it\n" +
 		"  silent-deny   block it and log it; while zoyyad is gone only DNS and localhost pass (allow-dns, allow-localhost)\n" +
 		"  ask           hold it and ask you (Coming soon; until then every connection passes)\n" +

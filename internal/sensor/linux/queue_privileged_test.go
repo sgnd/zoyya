@@ -918,13 +918,13 @@ type holdDecider struct {
 	once    sync.Once
 }
 
-func (h *holdDecider) Decide(sensor.Event) sensor.Verdict {
+func (h *holdDecider) Decide(sensor.Event) sensor.Decision {
 	first := false
 	h.once.Do(func() { first = true; close(h.asked) })
 	if first {
 		<-h.release
 	}
-	return sensor.Drop
+	return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
 }
 
 // A connect whose SYN the queue held when it ended does not get through
@@ -1165,15 +1165,15 @@ type dropProgram struct {
 	asked int
 }
 
-func (d *dropProgram) Decide(ev sensor.Event) sensor.Verdict {
+func (d *dropProgram) Decide(ev sensor.Event) sensor.Decision {
 	d.mu.Lock()
 	d.asked++
 	path := d.path
 	d.mu.Unlock()
 	if ev.Program.Path == path {
-		return sensor.Drop
+		return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
 	}
-	return sensor.Accept
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
 }
 
 // A flow the decider drops does not go out: the helper's TCP connect

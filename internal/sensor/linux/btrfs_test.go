@@ -20,9 +20,9 @@ func TestBtrfsCheck(t *testing.T) {
 		{"neither", false, false, false, sensor.OK, "is on btrfs"},
 		{"neither, types described", false, false, true, sensor.OK, "is on btrfs"},
 		{"the root, described", true, false, true, sensor.OK, "the root file system is btrfs: programs on btrfs are proven"},
-		{"a program, described", false, true, true, sensor.OK, "a program zoyya saw runs from btrfs: programs on btrfs are proven"},
+		{"a program, described", false, true, true, sensor.OK, "a program Zoyya saw runs from btrfs: programs on btrfs are proven"},
 		{"the root, not described", true, false, false, sensor.Fail, "the root file system is btrfs, and the kernel does not describe"},
-		{"a program, not described", false, true, false, sensor.Fail, "a program zoyya saw runs from btrfs, and the kernel does not describe"},
+		{"a program, not described", false, true, false, sensor.Fail, "a program Zoyya saw runs from btrfs, and the kernel does not describe"},
 		{"both, described", true, true, true, sensor.OK, "the root file system is btrfs: programs"},
 	}
 	for _, tt := range tests {

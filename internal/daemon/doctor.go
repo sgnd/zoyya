@@ -50,7 +50,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 func (s *Server) sensorChecks() []api.Check {
 	if s.cfg.Sensor == nil {
 		return []api.Check{{Name: "sensor", Status: api.CheckNotInstalled,
-			Message: "the platform sensor is not installed yet: zoyya cannot see or hold connections until it is"}}
+			Message: "the platform sensor is not installed yet: Zoyya cannot see or hold connections until it is"}}
 	}
 	var checks []api.Check
 	for _, c := range s.cfg.Sensor.Checks() {
@@ -65,7 +65,7 @@ func (s *Server) sensorChecks() []api.Check {
 		}
 		fix := c.Fix
 		if fix == "" {
-			fix = "zoyya sees no connection on this system until this is put right"
+			fix = "Zoyya sees no connection on this system until this is put right"
 		}
 		checks = append(checks, fail(name, c.Message, fix))
 	}
@@ -259,7 +259,7 @@ func (s *Server) checkPerson(ctx context.Context) api.Check {
 		return pass(name, "terminal only, "+msg+" ("+p.Problem+")")
 	}
 	return fail(name, "none: "+p.Problem+", so no person-tier change can be confirmed",
-		"on Linux, install polkit 125 or newer, or run zoyya from a terminal; zoyyad asks there")
+		"on Linux, install polkit 125 or newer, or run Zoyya from a terminal; zoyyad asks there")
 }
 
 func (s *Server) checkLastGood() api.Check {

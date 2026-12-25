@@ -19,10 +19,10 @@ func btrfsCheck(root, program, described bool) sensor.Check {
 	case root:
 		where = "the root file system is btrfs"
 	case program:
-		where = "a program zoyya saw runs from btrfs"
+		where = "a program Zoyya saw runs from btrfs"
 	default:
 		return sensor.Check{Name: name, Status: sensor.OK,
-			Message: "neither the root file system nor a program zoyya saw so far is on btrfs"}
+			Message: "neither the root file system nor a program Zoyya saw so far is on btrfs"}
 	}
 	if described {
 		return sensor.Check{Name: name, Status: sensor.OK,

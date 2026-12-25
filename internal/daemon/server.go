@@ -434,6 +434,14 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 			return req.Command, nil, out.Errf(out.RuleChanged, "run it again",
 				"the state changed while %s waited for its approval; nothing was changed", req.Command)
 		}
+		// The flag is asked for again: the state may now need --yes where
+		// the first judgement did not, and a person's yes does not stand in
+		// for it.
+		if n.Yes != 0 {
+			if oe := approved(k, n.Yes, req, n.Command); oe != nil {
+				return req.Command, nil, oe
+			}
+		}
 		call.Plan = n.Plan
 	}
 	if h == nil {
@@ -471,7 +479,7 @@ func (s *Server) judge(ctx context.Context, k tier.Key, ev Evaluator, c Call) (N
 		return n, nil
 	}
 	s.cfg.Log.Error("zoyyad refused a change its evaluator judged wrong", "command", c.Request.Command, "why", why)
-	return Need{}, out.Errf(out.TierMissing, "this is a bug in zoyya: report it, no flag lifts this stop",
+	return Need{}, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it, no flag lifts this stop",
 		"%s does not run: %s", c.Request.Command, why)
 }
 

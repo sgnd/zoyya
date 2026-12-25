@@ -94,8 +94,8 @@ var helperNames = map[asm.BuiltinFunc]string{
 
 // kernelFix is the fix of a missing kernel feature. It names the feature
 // floor of the sensor; the message names the feature.
-const kernelFix = "zoyya's sensor needs Linux 5.9 or later with kernel BTF, cgroup v2 and this feature; " +
-	"until it has them, zoyya sees no connection on this system"
+const kernelFix = "Zoyya's sensor needs Linux 5.9 or later with kernel BTF, cgroup v2 and this feature; " +
+	"until it has them, Zoyya sees no connection on this system"
 
 // probe checks every feature, in a fixed order, and returns one check per
 // feature and the names of the missing ones.

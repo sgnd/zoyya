@@ -254,7 +254,7 @@ func TestNewerFormatIsRefused(t *testing.T) {
 			f.put(file, "format = 2\n")
 			snap := f.open().Current()
 			st := state(t, snap, file)
-			if st.From != FromDefault || !problemsHave(st, "format 2") || !problemsHave(st, "update zoyya") {
+			if st.From != FromDefault || !problemsHave(st, "format 2") || !problemsHave(st, "update Zoyya") {
 				t.Fatalf("state %+v", st)
 			}
 		})

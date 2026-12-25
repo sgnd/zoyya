@@ -83,7 +83,7 @@ const StartTimeout = 60 * time.Second
 func Unit(path string) string {
 	return strings.Join([]string{
 		"[Unit]",
-		"Description=zoyya daemon: per-program firewall and network monitor",
+		"Description=Zoyya daemon: per-program firewall and network monitor",
 		"Documentation=https://github.com/sgnd/zoyya",
 		"DefaultDependencies=no",
 		"Wants=network-pre.target",

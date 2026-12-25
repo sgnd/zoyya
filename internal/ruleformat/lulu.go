@@ -55,7 +55,7 @@ func luluRule(program string, raw map[string]json.RawMessage) (map[string]string
 	// Keys that narrow a rule in a way zoyya does not read: the rule is
 	// skipped, not widened.
 	if v, ok := raw["expiration"]; ok && !isUnset(v) {
-		return nil, "it ends at a time; zoyya does not read it"
+		return nil, "it ends at a time; Zoyya does not read it"
 	}
 	if v, ok := raw["scope"]; ok && !isUnset(v) {
 		return nil, "scope " + shown(v) + " is not known"

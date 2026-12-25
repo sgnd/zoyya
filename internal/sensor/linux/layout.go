@@ -283,12 +283,12 @@ func programsCheck(cgroup string, p *pinFolders) sensor.Check {
 func retireCheck(removed []string, err error) sensor.Check {
 	const name = "older programs"
 	if err != nil {
-		return sensor.Check{Name: name, Message: "older programs of zoyya stay attached beside the new ones: " + err.Error(),
+		return sensor.Check{Name: name, Message: "older programs of Zoyya stay attached beside the new ones: " + err.Error(),
 			Fix: "restart zoyyad; it removes them again"}
 	}
-	msg := "no older programs of zoyya were attached"
+	msg := "no older programs of Zoyya were attached"
 	if len(removed) > 0 {
-		msg = fmt.Sprintf("the older programs of zoyya were detached (%d folder(s) of pins removed)", len(removed))
+		msg = fmt.Sprintf("the older programs of Zoyya were detached (%d folder(s) of pins removed)", len(removed))
 	}
 	return sensor.Check{Name: name, Status: sensor.OK, Message: msg}
 }

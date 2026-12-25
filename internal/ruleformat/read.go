@@ -85,7 +85,7 @@ func Read(format string, data []byte, now time.Time) (Result, error) {
 		return Result{}, fmt.Errorf("the file gives more than %d rules: %w", rules.MaxRules, ErrTooLarge)
 	}
 	if len(b.res.Rules) == 0 {
-		return Result{}, fmt.Errorf("the file gives no rule zoyya can take: %w", ErrFormat)
+		return Result{}, fmt.Errorf("the file gives no rule Zoyya can take: %w", ErrFormat)
 	}
 	return b.res, nil
 }

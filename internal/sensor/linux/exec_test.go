@@ -265,7 +265,7 @@ func TestExecCheck(t *testing.T) {
 		status      sensor.Status
 		msg         string
 	}{
-		{"none", 0, 0, 0, nil, sensor.OK, "every process zoyya saw start has an exec record"},
+		{"none", 0, 0, 0, nil, sensor.OK, "every process Zoyya saw start has an exec record"},
 		{"a full map", 3, 0, 0, nil, sensor.Fail,
 			"3 process(es) started without an exec record: the exec map of 131072 processes, or its table of accounts, was full; their connections show as unknown"},
 		{"an account past its share", 0, 5, 1000, nil, sensor.Fail,

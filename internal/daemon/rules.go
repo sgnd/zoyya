@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
@@ -453,7 +455,7 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 	p, ok := c.Plan.(rulePlan)
 	w, isWriter := s.cfg.Store.(ConfigWriter)
 	if !ok || !isWriter {
-		return nil, out.Errf(out.TierMissing, "this is a bug in zoyya: report it", "the rule command has no plan")
+		return nil, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it", "the rule command has no plan")
 	}
 	if p.ch.Same {
 		return p.result(), nil
@@ -492,7 +494,7 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 // createLoosens reports whether a new rule can let a connection pass that
 // passes no more, or can stop most connections: an allow, or a deny or ask
 // for every program whose destination is not narrow (rules.NarrowDestination:
-// one host, a domain below a top-level domain, an IPv4 /24 or IPv6 /64 at
+// one host, a domain below a public suffix, an IPv4 /24 or IPv6 /64 at
 // most), which a person decides.
 func createLoosens(r rules.Rule) bool {
 	if r.Action == rules.ActionAllow {
@@ -502,7 +504,37 @@ func createLoosens(r rules.Rule) bool {
 		return false
 	}
 	anyProgram := (r.Program == "" || r.Program == "*") && r.Group == ""
-	return anyProgram && !rules.NarrowDestination(r)
+	return anyProgram && (!rules.NarrowDestination(r) || onPublicSuffix(r))
+}
+
+// onPublicSuffix reports whether the host of r, or the plain labels of its
+// glob after the last wildcard, is a public suffix (co.uk, github.io): a
+// registry of many owners, from the public suffix list. It lives here, not
+// in rules.NarrowDestination, so the list is linked into zoyyad only, which
+// has it already (internal/store), and not into the zoyya command.
+func onPublicSuffix(r rules.Rule) bool {
+	if r.IP != "" || r.Host == "" {
+		return false
+	}
+	labels := strings.Split(strings.ToLower(r.Host), ".")
+	switch r.Match {
+	case rules.MatchExact:
+		if len(labels) == 1 {
+			return false // one machine name
+		}
+	case rules.MatchDomain, rules.MatchGlob:
+		all := labels
+		for i, l := range all {
+			if strings.ContainsAny(l, "*?") {
+				labels = all[i+1:] // the plain labels after the last wildcard
+			}
+		}
+	default:
+		return false
+	}
+	name := strings.Join(labels, ".")
+	ps, _ := publicsuffix.PublicSuffix(name)
+	return name != "" && ps == name
 }
 
 // newRuleID is a fresh id for a rule, unique in set: "r-" and 8 hex digits.
