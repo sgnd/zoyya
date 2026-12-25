@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"maps"
 	"runtime"
@@ -124,7 +122,7 @@ func (s *Server) ruleShow(ctx context.Context, c Call) (any, *out.Error) {
 	why := "it is on and applies in every profile"
 	switch {
 	case ref.Rule.Off:
-		why = "it is switched off; switch it on with `sudo zoyya rule edit " + strconv.Itoa(ref.Number) + " --off=false`"
+		why = "it is switched off; switch it on with `sudo zoyya rule edit " + ruleName(ref) + " --off=false`"
 	case ended(ref.Rule, now):
 		why = "its end time " + ref.Rule.Expires.String() + " has passed, so it no longer applies"
 	case ref.Rule.Expires.Kind == rules.ExpiresAt:
@@ -262,7 +260,7 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		return Need{}, out.Usage("--expires: the end time has passed").WithHint("give a span such as 5m, or a time to come")
 	}
 	next := snap.Local()
-	if r.ID, err = newRuleID(next); err != nil {
+	if r.ID, err = rules.NewID(next); err != nil {
 		return Need{}, out.Errf(out.ServiceDenied, "run it again", "zoyyad could not name the rule")
 	}
 	next.Rules = append(next.Rules, r)
@@ -337,13 +335,13 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			t = tier.TierPerson
 		}
 	}
-	num := strconv.Itoa(ref.Number)
+	num, name := strconv.Itoa(ref.Number), ruleName(ref)
 	changed := editFlags(a.Fields, r)
 	undo := editFlags(a.Fields, ref.Rule)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
-		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + ruleName(ref) + " " + flagText(undo)}}
-	return s.ruleNeed(yes, snap, "rule edit", t, num+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
-		ch, append([]store.Arg{{Name: "name", Value: num}}, fieldArgs(changed)...), data), nil
+		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + name + " " + flagText(undo)}}
+	return s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
+		ch, append([]store.Arg{{Name: "name", Value: name}}, fieldArgs(changed)...), data), nil
 }
 
 // editFlags are the flags of an edit, with the values r holds: the new
@@ -422,7 +420,7 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	var text []string
 	for _, n := range nums {
 		ref := byNumber[n]
-		names = append(names, strconv.Itoa(n))
+		names = append(names, ruleName(ref))
 		text = append(text, "rule "+strconv.Itoa(n)+" ("+flagText(rules.FieldValues(ref.Rule))+")")
 		data.Rules = append(data.Rules, ruleData(ref, s.now))
 		data.Undo = append(data.Undo, "sudo zoyya rule create "+flagText(rules.FieldValues(ref.Rule)))
@@ -537,23 +535,10 @@ func onPublicSuffix(r rules.Rule) bool {
 	return name != "" && ps == name
 }
 
-// newRuleID is a fresh id for a rule, unique in set: "r-" and 8 hex digits.
-func newRuleID(set rules.Set) (string, error) {
-	for range 8 {
-		var b [4]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return "", err
-		}
-		id := "r-" + hex.EncodeToString(b[:])
-		if !slices.ContainsFunc(set.Rules, func(r rules.Rule) bool { return r.ID == id }) {
-			return id, nil
-		}
-	}
-	return "", errors.New("no free rule id")
-}
-
-// ruleName is how an undo names a rule: its id, which does not move, or
-// its number when it has none.
+// ruleName is how a command and an undo name a rule: its id, which does
+// not move when a rule above it is removed. Every local rule has one once
+// zoyyad read the file; the number stands in only for a rule whose id
+// could not be drawn.
 func ruleName(ref rules.RuleRef) string {
 	if ref.Rule.ID != "" {
 		return ref.Rule.ID

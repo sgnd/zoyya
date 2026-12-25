@@ -140,6 +140,7 @@ func problemsHave(fs FileState, sub string) bool {
 const denyCurl = `mode = "silent-deny"
 
 [[rule]]
+id = "deny-curl"
 program = "/usr/bin/curl"
 action = "deny"
 `
@@ -147,10 +148,12 @@ action = "deny"
 const allowCurl = `mode = "silent-deny"
 
 [[rule]]
+id = "deny-curl"
 program = "/usr/bin/curl"
 action = "deny"
 
 [[rule]]
+id = "allow-curl"
 program = "/usr/bin/curl"
 host = "example.com"
 action = "allow"
