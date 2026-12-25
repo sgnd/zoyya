@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
 )
@@ -25,7 +26,10 @@ type StatusData struct {
 	// FailAction is what the sensor does when zoyyad does not answer in this
 	// mode: "open" lets unknown connections pass, "closed" blocks them.
 	FailAction string `json:"fail_action,omitempty"`
-	Profile    string `json:"profile,omitempty"`
+	// Waits is set while block-all waits for its confirmation; FailAction
+	// is then the one of the mode that comes back.
+	Waits   *ModeWait `json:"waits,omitempty"`
+	Profile string    `json:"profile,omitempty"`
 	// NotInForce names the settings the files set that this release does
 	// not apply: a mode or a key that is Coming soon.
 	NotInForce []string `json:"not_in_force,omitempty"`
@@ -42,6 +46,14 @@ type StatusData struct {
 	Names *NamesData `json:"names,omitempty"`
 	// Person is the person check of this machine.
 	Person *PersonData `json:"person,omitempty"`
+}
+
+// ModeWait is a block-all that waits for its confirmation: the mode that
+// comes back, and when, unless `config set mode block-all` runs again
+// before.
+type ModeWait struct {
+	To string    `json:"to"`
+	At time.Time `json:"at"`
 }
 
 // PersonData is what `status` says of the person check: its kind, what it
@@ -99,6 +111,9 @@ type ConfigSetData struct {
 	// written and nothing was recorded.
 	Changed bool `json:"changed"`
 	DryRun  bool `json:"dry_run,omitempty"`
+	// Waits is set when the change turned block-all on: it waits for its
+	// confirmation, the same set again.
+	Waits *ModeWait `json:"waits,omitempty"`
 }
 
 // ServiceData is the answer of `service stop` and `service uninstall`, also

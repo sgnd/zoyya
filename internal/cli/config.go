@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
@@ -140,7 +141,17 @@ func setText(d api.ConfigSetData, need []string) string {
 	case !d.Changed:
 		return fmt.Sprintf("%s is %s already: nothing was changed\n", key, now)
 	}
-	return fmt.Sprintf("%s: %s -> %s\n", key, old, now)
+	text := fmt.Sprintf("%s: %s -> %s\n", key, old, now)
+	if d.Waits != nil {
+		text += waitText(*d.Waits) + "\n"
+	}
+	return text
+}
+
+// waitText says that block-all goes back by itself, and how to keep it.
+func waitText(w api.ModeWait) string {
+	return fmt.Sprintf("block-all goes back to %s at %s (60 seconds) unless you confirm it: sudo zoyya config set mode block-all",
+		plain(w.To), w.At.Local().Format(time.TimeOnly))
 }
 
 func plainJoin(items []string) string {

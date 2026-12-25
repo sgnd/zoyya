@@ -94,10 +94,16 @@ func TestSpoiledSettingsCopyStartsFromTheStrictestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := f.open().Current()
-	for _, k := range []string{"allow-platform", "allow-installed", "allow-dns", "allow-localhost",
+	for _, k := range []string{"allow-platform", "allow-installed",
 		"allow-simulators", "agent-read", "show-other-users"} {
 		if v, _ := snap.Settings().Get(k); v.Text != "off" {
 			t.Errorf("%s is %q; want off while the earlier state is unknown", k, v.Text)
+		}
+	}
+	// The fail allow list stays on: turning it off is a person's change.
+	for _, k := range []string{"allow-dns", "allow-localhost"} {
+		if v, _ := snap.Settings().Get(k); v.Text != "on" {
+			t.Errorf("%s is %q; want on while the earlier state is unknown", k, v.Text)
 		}
 	}
 	if v, _ := snap.Settings().Get("retention"); v.Text != "60d" {
@@ -156,8 +162,10 @@ func TestHandEditToBlockAllRollsBackWhenNotConfirmed(t *testing.T) {
 		t.Fatal("the rollback still waits after it ran")
 	}
 	st := state(t, snap, RulesFile)
-	if !problemsHave(st, "ROLLBACK_TIMEOUT") || len(st.Held) != 1 || !strings.Contains(st.Held[0], "block-all") {
-		t.Fatalf("state %+v", st)
+	// The file is written back with the mode in force, so nothing waits for
+	// an import and the next change is not refused.
+	if !problemsHave(st, "ROLLBACK_TIMEOUT") || len(st.Held) != 0 || !strings.Contains(f.read(RulesFile), "silent-deny") {
+		t.Fatalf("state %+v, file %q", st, f.read(RulesFile))
 	}
 }
 

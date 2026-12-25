@@ -22,16 +22,22 @@ const routeTimeout = 500 * time.Millisecond
 // its address is, and which addresses serve a mounted network file system.
 // Safe for use by several goroutines at once.
 type Facts struct {
-	servers fileServers
-	once    sync.Once
-	host    uint64 // the cookie of the host network namespace; 0: not known
-	seq     atomic.Uint32
+	servers   fileServers
+	resolvers resolverSet
+	once      sync.Once
+	host      uint64 // the cookie of the host network namespace; 0: not known
+	seq       atomic.Uint32
 }
 
 // NewFacts reads the host as it is when asked.
 func NewFacts() *Facts {
-	return &Facts{servers: fileServers{read: readMountTable, now: time.Now}}
+	return &Facts{servers: fileServers{read: readMountTable, now: time.Now},
+		resolvers: resolverSet{read: func() []netip.Addr { return readResolvers(resolverFiles) }, now: time.Now}}
 }
+
+// Resolver tells whether ip is a resolver the machine is configured to
+// use, as the files name them, read again at most every resolversEvery.
+func (f *Facts) Resolver(ip netip.Addr) bool { return f.resolvers.Has(ip) }
 
 func readMountTable() ([]byte, error) { return os.ReadFile(mountTable) }
 

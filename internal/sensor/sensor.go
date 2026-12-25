@@ -12,8 +12,6 @@ import (
 	"context"
 	"net/netip"
 	"time"
-
-	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // Event is one outgoing connect, or one send with an address on a UDP
@@ -194,11 +192,25 @@ type Armer interface {
 	Armed() <-chan struct{}
 }
 
-// Moder is a sink that tells the mode in force, read from the rules file
-// with its trust check. A sensor whose sink is a Moder writes that mode's
-// fail action; without one, the fail action of silent-allow.
-type Moder interface {
-	Mode() rules.Mode
+// FailState is the fail state of the mode in force: what the kernel does
+// with a connection while zoyyad does not answer.
+type FailState struct {
+	// Closed: the mode fails closed (silent-deny, block-all): only the fail
+	// allow list passes. Else every connection passes, but the standing
+	// deny map's.
+	Closed bool
+	// AllowDNS: the fail allow list holds port 53 of the resolvers the
+	// machine is configured to use (allow-dns).
+	AllowDNS bool
+	// AllowLocalhost: the fail allow list holds loopback (allow-localhost).
+	AllowLocalhost bool
+}
+
+// FailPolicy is a sink that tells the fail state of the mode in force,
+// read from the files with their trust check. A sensor whose sink is a
+// FailPolicy holds that fail state; without one, the open one.
+type FailPolicy interface {
+	FailState() FailState
 }
 
 // Fake is a sensor that reports the events it is given, then waits for ctx.

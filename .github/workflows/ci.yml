@@ -310,7 +310,7 @@ jobs:
         run: |
           opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
           scp "${opts[@]}" -P 2222 dist/*.rpm packaging/rehearse.sh rehearsal@127.0.0.1:
-          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo bash rehearse.sh rpm . 0.0.0~ci1 0.0.0~ci2' 2>&1 | tee walk-rpm.log
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo ZOYYA_REHEARSE_STRICT=1 bash rehearse.sh rpm . 0.0.0~ci1 0.0.0~ci2' 2>&1 | tee walk-rpm.log
       - name: The VM's console
         if: failure()
         run: tail -n 200 vm-console.log

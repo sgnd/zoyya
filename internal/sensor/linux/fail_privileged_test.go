@@ -8,15 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,7 +67,8 @@ func why(err error) string {
 
 // probeFlows tries one flow of each kind the connect and send programs
 // judge: a TCP connect and a UDP send with an address, over IPv4 and IPv6,
-// to the fail addresses, and a TCP connect to loopback over each.
+// to the fail addresses, a UDP send to port 53 of each, and a TCP connect
+// to loopback over each.
 func probeFlows() map[string]string {
 	out := map[string]string{}
 	for _, c := range []struct{ name, network, host string }{
@@ -81,6 +86,17 @@ func probeFlows() map[string]string {
 		}
 		out[c.name] = why(err)
 		_ = ln.Close()
+	}
+	// A UDP send needs no listener: the hook judges it at the send.
+	for _, c := range []struct{ name, network, host string }{{"udp4 dns", "udp4", failDest4}, {"udp6 dns", "udp6", failDest6}} {
+		conn, err := net.ListenPacket(c.network, net.JoinHostPort(c.host, "0"))
+		if err != nil {
+			out[c.name] = "listen: " + err.Error()
+			continue
+		}
+		_, err = conn.WriteTo([]byte("x"), &net.UDPAddr{IP: net.ParseIP(c.host), Port: 53})
+		out[c.name] = why(err)
+		_ = conn.Close()
 	}
 	for _, c := range []struct{ name, network, host string }{{"udp4 send", "udp4", failDest4}, {"udp6 send", "udp6", failDest6}} {
 		to, err := net.ListenPacket(c.network, net.JoinHostPort(c.host, "0"))
@@ -159,8 +175,8 @@ func failFlows(t *testing.T, cg *os.File) map[string]string {
 // allOK fails the test unless every flow of got passed.
 func allOK(t *testing.T, when string, got map[string]string) {
 	t.Helper()
-	if len(got) != 6 {
-		t.Fatalf("%s: %d kinds of flow probed, want 6: %v", when, len(got), got)
+	if len(got) != 8 {
+		t.Fatalf("%s: %d kinds of flow probed, want 8: %v", when, len(got), got)
 	}
 	for k, v := range got {
 		if v != "ok" {
@@ -238,58 +254,185 @@ func TestFailOpenNeverDenies(t *testing.T) {
 	}
 }
 
-// End-to-end check 5, the closed part, for the hook. No build writes
-// FAIL_CLOSED yet; the test writes it into the pinned map as a later
-// build would, to prove the deny path: flows pass while the heartbeat is
-// fresh, are refused with EPERM from 3 seconds after it, and loopback
-// passes throughout. A start of this build puts fail-open back before it
-// attaches anything, so the flows pass again.
+// End-to-end check 5, the closed part, for the hook: the map written by
+// hand, to pin the deny path itself. Flows pass while the heartbeat is
+// fresh and are refused with EPERM from 3 seconds after it; an allow list
+// of 0 lets nothing pass, not even loopback. A start in an open mode puts
+// fail-open back before it attaches anything, so the flows pass again.
 func TestFailClosedRefusesFlowsThreeSecondsAfterTheLastBeat(t *testing.T) {
 	path, cg := testCgroup(t)
 	pins := pinRoot(t)
 	startPinned(t, New(Options{Cgroup: path, Pins: pins}))()
 	m := pinnedFail(t, pins)
-	const failClosed = 1 // FAIL_CLOSED of bpf/sensor.c; this build has no name for it
 	last := monotonic(t)
 	if err := m.Put(uint32(0), failState{Heartbeat: last, Action: failClosed}); err != nil {
 		t.Fatal(err)
 	}
 	allOK(t, "fail-closed, heartbeat fresh", failFlows(t, cg))
-	var got map[string]string
+	got := waitRefused(t, cg, last)
+	for k, v := range got {
+		if v != "EPERM" {
+			t.Errorf("fail-closed, empty allow list, heartbeat stale: %s: %s, want EPERM", k, v)
+		}
+	}
+
+	startPinned(t, New(Options{Cgroup: path, Pins: pins}))
+	if f := readFail(t, m); f.Action != failOpen {
+		t.Fatalf("after a start in an open mode the fail map holds %+v, want fail-open", f)
+	}
+	allOK(t, "after a start in an open mode", failFlows(t, cg))
+}
+
+// waitRefused probes until the TCP connect over IPv4 is refused, at most
+// failAfter plus 2 seconds after last, and not before failAfter.
+func waitRefused(t *testing.T, cg *os.File, last uint64) map[string]string {
+	t.Helper()
 	for {
-		got = failFlows(t, cg)
+		got := failFlows(t, cg)
 		if got["tcp4"] != "ok" {
-			break
+			if took := time.Duration(monotonic(t) - last); took < failAfter {
+				t.Fatalf("refused %v after the last beat, before %v", took, failAfter)
+			}
+			return got
 		}
 		if time.Duration(monotonic(t)-last) > failAfter+2*time.Second {
 			t.Fatalf("flows still pass %v after the last beat", time.Duration(monotonic(t)-last))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if took := time.Duration(monotonic(t) - last); took < failAfter {
-		t.Fatalf("refused %v after the last beat, before %v", took, failAfter)
+}
+
+// policySink is a sink that tells a fail state the test sets.
+type policySink struct {
+	discard
+	mu sync.Mutex
+	f  sensor.FailState
+}
+
+func (p *policySink) set(f sensor.FailState) {
+	p.mu.Lock()
+	p.f = f
+	p.mu.Unlock()
+}
+
+func (p *policySink) FailState() sensor.FailState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.f
+}
+
+// wantFlows fails the test unless each flow went as want says: "ok" for
+// the names in pass, EPERM for every other.
+func wantFlows(t *testing.T, when string, got map[string]string, pass ...string) {
+	t.Helper()
+	if len(got) != 8 {
+		t.Fatalf("%s: %d kinds of flow probed, want 8: %v", when, len(got), got)
 	}
 	for k, v := range got {
 		want := "EPERM"
-		if strings.HasSuffix(k, "loopback") {
+		if slices.Contains(pass, k) {
 			want = "ok"
 		}
 		if v != want {
-			t.Errorf("fail-closed, heartbeat stale: %s: %s, want %s", k, v, want)
+			t.Errorf("%s: %s: %s, want %s", when, k, v, want)
 		}
 	}
+}
 
-	startPinned(t, New(Options{Cgroup: path, Pins: pins}))
-	if f := readFail(t, m); f.Action != failOpen {
-		t.Fatalf("after a start of this build the fail map holds %+v, want fail-open", f)
+// A strict mode, written by zoyyad itself, closes once zoyyad is gone (a
+// crash or a stop: the pinned links stay), and its fail allow list is
+// exactly the switches that are on: loopback for allow-localhost, port 53
+// of the machine's resolvers (here failDest4) for allow-dns, and nothing
+// else, not port 53 of another address. Each case then restarts zoyyad in
+// an open mode, which opens the network again before the first beat.
+func TestAStrictModeFailsClosedToItsAllowList(t *testing.T) {
+	loop := []string{"tcp4 loopback", "tcp6 loopback"}
+	for _, tt := range []struct {
+		name string
+		f    sensor.FailState
+		pass []string
+	}{
+		{"both switches on", sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true}, append([]string{"udp4 dns"}, loop...)},
+		{"allow-dns only", sensor.FailState{Closed: true, AllowDNS: true}, []string{"udp4 dns"}},
+		{"allow-localhost only", sensor.FailState{Closed: true, AllowLocalhost: true}, loop},
+		{"no switch", sensor.FailState{Closed: true}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			pins := pinRoot(t)
+			p := &policySink{}
+			p.set(tt.f)
+			s := New(Options{Cgroup: path, Pins: pins, Resolvers: []netip.Addr{netip.MustParseAddr(failDest4)}})
+			stop := startPinnedWith(t, s, p)
+			m := pinnedFail(t, pins)
+			if f := readFail(t, m); f.Action != failClosed {
+				t.Fatalf("the start wrote %+v, want fail-closed", f)
+			}
+			allOK(t, "strict mode, zoyyad runs", failFlows(t, cg))
+			stop() // a crash leaves the same pins: Run ends, the links stay
+			last := readFail(t, m).Heartbeat
+			wantFlows(t, "strict mode, zoyyad gone", waitRefused(t, cg, last), tt.pass...)
+
+			startPinned(t, New(Options{Cgroup: path, Pins: pins})) // restart in silent-allow
+			allOK(t, "restarted in an open mode", failFlows(t, cg))
+		})
 	}
-	allOK(t, "after a start of this build", failFlows(t, cg))
+}
+
+// The fail state follows the mode zoyyad has at its last beat: block-all
+// that rolls back to silent-allow opens the fail state at the next beat,
+// so a crash after the rollback leaves the network open; a restart in a
+// strict mode closes it again at its start.
+func TestTheFailStateFollowsARollbackAndARestart(t *testing.T) {
+	path, cg := testCgroup(t)
+	pins := pinRoot(t)
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true, AllowDNS: true, AllowLocalhost: true})
+	s := New(Options{Cgroup: path, Pins: pins, Resolvers: []netip.Addr{netip.MustParseAddr(failDest4)}})
+	stop := startPinnedWith(t, s, p)
+	m := pinnedFail(t, pins)
+	p.set(sensor.FailState{}) // the rollback
+	if err := s.Beat(); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFail(t, m); f.Action != failOpen {
+		t.Fatalf("after the rollback's beat: %+v, want fail-open", f)
+	}
+	stop()
+	time.Sleep(failAfter + time.Second)
+	allOK(t, "rolled back, then gone", failFlows(t, cg))
+
+	p2 := &policySink{}
+	p2.set(sensor.FailState{Closed: true})
+	stop = startPinnedWith(t, New(Options{Cgroup: path, Pins: pins}), p2)
+	if f := readFail(t, m); f.Action != failClosed {
+		t.Fatalf("a restart in a strict mode wrote %+v, want fail-closed", f)
+	}
+	stop()
+	wantFlows(t, "restarted strict, then gone", waitRefused(t, cg, readFail(t, m).Heartbeat))
+}
+
+// The way out at the console when zoyyad cannot run: removing the pin
+// folder detaches every program, and a closed network opens at once.
+func TestRemovingThePinsOpensAClosedNetwork(t *testing.T) {
+	path, cg := testCgroup(t)
+	pins := pinRoot(t)
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true})
+	stop := startPinnedWith(t, New(Options{Cgroup: path, Pins: pins}), p)
+	m := pinnedFail(t, pins)
+	stop()
+	wantFlows(t, "strict, gone", waitRefused(t, cg, readFail(t, m).Heartbeat))
+	_ = m.Close()
+	if err := os.RemoveAll(filepath.Join(pins, newPinFolders(pins, layoutVersion).layout)); err != nil {
+		t.Fatal(err)
+	}
+	allOK(t, "after the pins were removed", failFlows(t, cg))
 }
 
 // End-to-end check 7, the open part, for the hook: a client connects again
 // and again while zoyyad restarts, upgrades within its layout, and moves to
-// another layout; not one connect fails. The closed part waits for the
-// step that writes fail-closed.
+// another layout; not one connect fails.
 func TestNoConnectFailsAcrossAnUpgrade(t *testing.T) {
 	path, cg := testCgroup(t)
 	pins := pinRoot(t)

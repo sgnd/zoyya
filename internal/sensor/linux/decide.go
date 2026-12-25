@@ -12,11 +12,11 @@ import (
 // the join proved them (or found a kernel thread's connect, which the
 // connection builder may name the kernel); any other join is an unknown
 // program whose host names are not known. A flow with no decider, past the
-// decision deadline, or with headers that could not be read passes: the
-// mode in force lets an undecided flow pass.
-func verdictOf(d sensor.Decider, f flow, res joinResult, took time.Duration) sensor.Verdict {
+// decision deadline, or with headers that could not be read gets undec,
+// the verdict of the mode in force on a flow nothing decided.
+func verdictOf(d sensor.Decider, f flow, res joinResult, took time.Duration, undec sensor.Verdict) sensor.Verdict {
 	if d == nil || took > decisionDeadline || res.Why == joinNoPacket {
-		return sensor.Accept
+		return undec
 	}
 	var ev sensor.Event
 	if res.Known() || res.Why == joinKernelThread {

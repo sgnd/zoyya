@@ -155,9 +155,10 @@ var confirmRows = map[Key][]Confirm{
 		// The same directions as the config store's (internal/config, tightens):
 		// a test there fails for a key this row does not name.
 		{TierPerson, "", "the change is not one known to tighten (only these are: an agent-read or show-other-users switch turned off, " +
-			"a longer retention); so mode silent-allow, profile, agent-read on, show-other-users on and a shorter retention need the person, " +
-			"and so will mode block-all, make-rules on or off, an allow-* switch turned on, ask-scope, unknown-network and dns.* once they are built. " +
-			"Until then every mode but silent-allow, and those keys, answer NOT_BUILT: Coming soon"},
+			"a longer retention); so every mode change, mode block-all's confirmation, profile, agent-read on, show-other-users on, " +
+			"allow-dns or allow-localhost turned on or off " +
+			"and a shorter retention need the person, and so will make-rules on or off, the other allow-* switches turned on, ask-scope, " +
+			"unknown-network and dns.* once they are built. Until then mode ask, and those keys, answer NOT_BUILT: Coming soon"},
 	},
 	{Verb: "run"}: {
 		{TierPerson, "", "hosts are named with --allow, which the command may reach where a rule denies or asks"},

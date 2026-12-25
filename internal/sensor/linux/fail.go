@@ -3,8 +3,8 @@ package linux
 import (
 	"time"
 
-	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
+	"github.com/sgnd/zoyya/internal/service"
 )
 
 // failMapName is the map of the fail state: the fail action of the mode
@@ -16,34 +16,61 @@ const failMapName = "fail_map"
 const failAfter = 3 * time.Second
 
 // failAction is the fail action of the mode, as the fail map holds it.
-//
-// This build has only failOpen, so no code of zoyyad can write the action
-// under which the programs deny (FAIL_CLOSED, 1): the fail-closed modes
-// come with the fail allow list, in a later step. failOpen is 0, the value
-// of an entry nobody wrote.
+// failOpen is 0, the value of an entry nobody wrote.
 type failAction uint32
 
-const failOpen failAction = 0
+const (
+	failOpen   failAction = 0 // FAIL_OPEN
+	failClosed failAction = 1 // FAIL_CLOSED
+)
+
+// The bits of the fail allow list (FAIL_ALLOW_* of bpf/sensor.c): what
+// passes while the fail state is closed. 0 lets nothing pass.
+const (
+	allowLocalhost uint32 = 1 // loopback
+	allowDNS       uint32 = 2 // port 53 of a resolver in failDNSMapName
+)
+
+// failDNSMapName holds the resolvers whose port 53 the fail allow list
+// lets through (bpf/sensor.c, fail_dns).
+const failDNSMapName = "fail_dns"
+
+// maxFailResolvers is FAIL_DNS_KEYS of bpf/sensor.c.
+const maxFailResolvers = 64
 
 // failState mirrors struct fail_state of bpf/sensor.c, the one entry of the
 // fail map.
 type failState struct {
 	Heartbeat uint64 // CLOCK_MONOTONIC ns of the decision loop's last pass; 0: never
 	Action    failAction
-	Pad       uint32
+	Allow     uint32 // allowLocalhost, allowDNS
 }
 
-// failActionOf is the fail action of mode m. This build fails open in
-// every mode: the fail-closed action of the strict modes comes with the
-// fail allow list (allow-dns, allow-localhost), without which a crash or a
-// failed boot would cut every flow, DNS too.
-func failActionOf(rules.Mode) failAction { return failOpen }
-
 // beatState is the entry a pass of the decision loop writes at now, ns of
-// CLOCK_MONOTONIC: the heartbeat and the fail action a of the mode in
-// force.
-func beatState(now uint64, a failAction) failState {
-	return failState{Heartbeat: now, Action: a}
+// CLOCK_MONOTONIC: the heartbeat and the fail state f of the mode in
+// force. A state that fails open needs no allow list, so it writes none.
+func beatState(now uint64, f sensor.FailState) failState {
+	if !f.Closed {
+		return failState{Heartbeat: now, Action: failOpen}
+	}
+	var allow uint32
+	if f.AllowLocalhost {
+		allow |= allowLocalhost
+	}
+	if f.AllowDNS {
+		allow |= allowDNS
+	}
+	return failState{Heartbeat: now, Action: failClosed, Allow: allow}
+}
+
+// undecided is the verdict on a queued flow nothing decided (no decider,
+// past the deadline, an unreadable packet, a panic, a full backlog): the
+// fail action of f.
+func undecided(f sensor.FailState) sensor.Verdict {
+	if f.Closed {
+		return sensor.Drop
+	}
+	return sensor.Accept
 }
 
 // failGapChecks are the doctor lines of the places where the fail state on
@@ -55,11 +82,16 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		return sensor.Check{Name: "fail state: " + name, Status: sensor.OK, Message: msg}
 	}
 	return []sensor.Check{
-		gap("this release", "zoyya fails open in every mode while zoyyad is gone: "+
-			"the strict modes close only with the allow list of DNS and localhost, which comes later"),
+		gap("strict modes", "silent-deny and block-all fail closed while zoyyad is gone: "+
+			"3 seconds after its last heartbeat only the allow list of DNS and localhost passes, as allow-dns and allow-localhost say"),
+		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
+			" (detaches every program), or reboot; then fix or remove zoyyad"),
+		gap("queue full", "a connection the kernel cannot queue passes, in every mode, but only while zoyyad runs and its reader is stalled; "+
+			"one zoyyad cannot hold is dropped in silent-deny and block-all"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
-		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode"),
+		gap("failed start", "when zoyyad fails to start at boot, the network stays open in every mode; "+
+			"a crash loop after it ran keeps a strict mode closed"),
 		gap("crash", "connections waiting for a decision when zoyyad ends are dropped, also in modes that fail open; "+
 			"the program's own retry then passes"),
 		gap("hang", "a hung zoyyad holds waiting connections until the systemd watchdog restarts it ("+watchdog.String()+")"),

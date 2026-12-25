@@ -372,8 +372,8 @@ var tightens = map[string]func(old, next Value) bool{
 	"ask-scope":        never,
 	"allow-platform":   turnedOff,
 	"allow-installed":  turnedOff,
-	"allow-dns":        turnedOff,
-	"allow-localhost":  turnedOff,
+	"allow-dns":        never, // off cuts every lookup: as a wide deny, a person's
+	"allow-localhost":  never, // off cuts every local connection: a person's
 	"allow-simulators": turnedOff,
 	"make-rules":       never,
 	"unknown-network":  never,

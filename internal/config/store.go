@@ -102,6 +102,16 @@ func (s *Snapshot) Rollback() (to rules.Mode, deadline time.Time, pending bool) 
 	return to, s.rollback.deadline, true
 }
 
+// FailMode is the mode whose fail action holds while zoyyad is gone: the
+// mode in force, or, while block-all waits for its confirmation, the mode
+// that comes back.
+func (s *Snapshot) FailMode() rules.Mode {
+	if to, _, pending := s.Rollback(); pending {
+		return to
+	}
+	return s.Mode()
+}
+
 // ConfirmMode confirms a block-all that waits for it: it stays, and becomes
 // the last good copy. The caller checks the person tier first, and calls it
 // inside store.Change, so the audit row is written before the change.
@@ -127,12 +137,28 @@ func (s *Store) expireRollback() bool {
 	s.rollback = nil
 	s.rules.applied.Mode = to
 	st := s.rules.state.clone()
-	st.Held = append(st.Held, "mode block-all (not confirmed within 60 seconds)")
-	st.Import = s.importHint(RulesFile, st.Held)
 	st.Problems = append(st.Problems, string(out.RollbackTimeout)+": block-all was not confirmed within 60 seconds; the mode before it is back")
 	st.Problems = append(st.Problems, keepLastGood(s, &s.rules, rulesFormat)...)
 	s.rules.state = st
 	return true
+}
+
+// writeBack writes the content in force into rules.toml after a rollback,
+// once its audit row is written (by a command or by hand, block-all came
+// from the file; a crash in the wait cannot tell which), so the
+// file names the mode in force and no part of it waits for an import. The
+// state keeps its problems. The caller holds s.mu.
+func (s *Store) writeBack() {
+	problems := s.rules.state.Problems
+	data, err := rules.Marshal(s.rules.applied)
+	if err == nil {
+		_, err = commit(s, &s.rules, rulesFormat, data, "")
+	}
+	if err != nil {
+		problems = append(problems, "rules.toml still names block-all: "+err.Error())
+	}
+	s.rules.state.Problems = append(problems, s.rules.state.Problems...)
+	s.rules.state.Problems = slices.Compact(s.rules.state.Problems)
 }
 
 // startRollback makes a hand edit that switched the mode to block-all wait
@@ -464,10 +490,16 @@ func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswe
 	s.keeping = map[string]bool{}
 	prev, prevRollback := s.rules.clone(), s.rollback
 	if s.expireRollback() {
+		recorded := true
 		recordFile(ctx, s, &s.rules, rulesFormat, ByDaemon, CommandRollback, prev.applied, func() {
 			// The mode does not come back yet; the next look tries again.
-			s.rules, s.rollback = prev, prevRollback
+			s.rules, s.rollback, recorded = prev, prevRollback, false
 		})
+		// A file with parts held for an import is left as it is: writing
+		// it back would erase them.
+		if recorded && len(s.rules.state.Held) == 0 {
+			s.writeBack()
+		}
 	}
 
 	before := s.rules.applied
@@ -784,9 +816,15 @@ func (s *Store) WriteRules(_ context.Context, set rules.Set, base string) (*Snap
 	// Only a write that sets another mode ends a block-all that waits for its
 	// confirmation. A rule write that keeps block-all does not confirm it:
 	// otherwise any change-tier write in the window would lock the network.
+	// A write that turns block-all on waits for its confirmation, as a hand
+	// edit does: the mode before comes back after RollbackAfter. The wait
+	// starts before the write, so the copy kept is the mode to go back to.
 	rb := s.rollback
-	if set.Mode != rules.ModeBlockAll {
+	switch {
+	case set.Mode != rules.ModeBlockAll:
 		s.rollback = nil
+	case s.rollback == nil && s.rules.applied.Mode != rules.ModeBlockAll:
+		s.rollback = &rollback{to: s.rules.applied.Mode, deadline: s.now().Add(RollbackAfter)}
 	}
 	snap, err := commit(s, &s.rules, rulesFormat, data, base)
 	if err != nil {

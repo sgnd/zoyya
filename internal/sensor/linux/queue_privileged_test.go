@@ -420,12 +420,18 @@ func queueSensor(t *testing.T, path string, c *flowsClient, own string) (*Sensor
 // deciderSensor is queueSensor with d deciding each flow.
 func deciderSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider) (*Sensor, *joins, func() error) {
 	t.Helper()
+	return sinkSensor(t, path, c, own, d, discard{})
+}
+
+// sinkSensor is deciderSensor with sink as Run's sink.
+func sinkSensor(t *testing.T, path string, c *flowsClient, own string, d sensor.Decider, sink sensor.Sink) (*Sensor, *joins, func() error) {
+	t.Helper()
 	j := &joins{got: map[netip.AddrPort][]joinResult{}}
 	rel := strings.TrimPrefix(own, rootCgroup)
 	s := New(Options{Cgroup: path, Queue: true, queue: queueOptions{netns: int(c.netns.Fd()), own: rel, joined: j.add, decider: d}})
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- s.Run(ctx, discard{}) }()
+	go func() { errc <- s.Run(ctx, sink) }()
 	var once sync.Once
 	var runErr error
 	stop := func() error {
@@ -824,5 +830,43 @@ func TestAFloodOfOneAccountLeavesOthersDecided(t *testing.T) {
 	t.Logf("doctor: %s", msg)
 	if !strings.Contains(msg, "held its share of the queue") {
 		t.Fatalf("the flood never passed its share: %q", msg)
+	}
+}
+
+// In a mode that fails closed, a queued flow nothing decides is dropped:
+// here no decider runs, so every flow is undecided. Once the mode fails
+// open, the same flow passes.
+func TestAnUndecidedFlowIsDroppedInAStrictMode(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	p := &policySink{}
+	p.set(sensor.FailState{Closed: true})
+	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), nil, p)
+	// The decision loop's heartbeat, so the drop is the queue's, never the
+	// hook's fail state.
+	done := make(chan struct{})
+	beats := make(chan struct{})
+	go func() {
+		defer close(beats)
+		tk := time.NewTicker(200 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				_ = s.Beat()
+			}
+		}
+	}()
+	t.Cleanup(func() { close(done); <-beats })
+	if r := c.try("tcp4"); r.Err == "" {
+		t.Fatalf("an undecided connect to %s passed in a strict mode", r.Dst)
+	} else if strings.Contains(r.Err, "not permitted") {
+		t.Fatalf("the hook refused the connect (%s), not the queue", r.Err)
+	}
+	p.set(sensor.FailState{})
+	if r := c.try("tcp4"); r.Err != "" {
+		t.Fatalf("an undecided connect in an open mode: %s", r.Err)
 	}
 }

@@ -108,6 +108,8 @@ func standingProbe() error {
 		return err
 	}
 	probe := probeFlows()
+	delete(probe, "udp4 dns") // the fail allow list's probes: the standing map judges them as any send
+	delete(probe, "udp6 dns")
 	probe["ping4 send"], probe["ping4 connect"] = pingProbe(unix.AF_INET, netip.MustParseAddr(failDest4))
 	probe["ping6 send"], probe["ping6 connect"] = pingProbe(unix.AF_INET6, netip.MustParseAddr(failDest6))
 	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Probe: probe})

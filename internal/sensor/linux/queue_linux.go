@@ -222,8 +222,8 @@ func ownCgroup(own string) (uint32, uint64, error) {
 
 // take is the queue's callback: it hands the packet to its account's lane.
 // A packet of an account that holds its share is dropped; with the whole
-// backlog full, or while stopping, the packet passes at once. It never
-// blocks the reader.
+// backlog full, or while stopping, the packet gets the fail action of the
+// mode at once (undecided). It never blocks the reader.
 func (q *queue) take(a nfqueue.Attribute) int {
 	if a.PacketID == nil {
 		return 0
@@ -237,18 +237,20 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	}
 	q.lastPkt.Store(j.at.UnixNano())
 	q.inflight.Add(1)
-	switch q.jobs.push(j) {
+	r := q.jobs.push(j)
+	switch r {
 	case pushed:
 		return 0
 	case overShare:
 		q.stats.count(&q.stats.overShare)
-		q.verdict(j.id, sensor.Drop)
 	case fullLanes:
 		q.stats.count(&q.stats.busy)
-		q.accept(j.id)
-	default:
-		q.accept(j.id)
 	}
+	f := sensor.FailState{}
+	if q.s != nil {
+		f = q.s.failState()
+	}
+	q.verdict(j.id, overflowVerdict(r, f))
 	q.inflight.Add(-1)
 	return 0
 }
@@ -266,14 +268,16 @@ func (q *queue) drain() {
 
 // decide joins one packet, decides it, and sends its verdict. The verdict
 // is sent in a defer, so a join or a decision that fails, or panics, still
-// answers: accept, as the mode in force does for an undecided flow.
+// answers: the fail action of the mode in force, as for any flow nothing
+// decided.
 func (q *queue) decide(src joinSource, j job) {
 	res := joinResult{Why: joinNoPacket}
 	var f flow
-	v, late := sensor.Accept, false
+	undec := q.undecided()
+	v, late := undec, false
 	defer func() {
 		if recover() != nil {
-			res, v = joinResult{Why: joinFailed}, sensor.Accept
+			res, v = joinResult{Why: joinFailed}, undec
 		}
 		q.verdict(j.id, v)
 		took := time.Since(j.at)
@@ -291,13 +295,19 @@ func (q *queue) decide(src joinSource, j job) {
 		if late && lateDrops(j) { // late because its own account floods
 			v = sensor.Drop
 		} else {
-			v = verdictOf(q.o.decider, f, res, joined)
+			v = verdictOf(q.o.decider, f, res, joined, undec)
 		}
 	}
 }
 
-// accept sends the verdict accept for id.
-func (q *queue) accept(id uint32) { q.verdict(id, sensor.Accept) }
+// undecided is the verdict on a flow nothing decided: the fail action of
+// the mode in force (no sensor, as in a test: accept).
+func (q *queue) undecided() sensor.Verdict {
+	if q.s == nil {
+		return sensor.Accept
+	}
+	return undecided(q.s.failState())
+}
 
 // verdict sends v for id, and once more if the first write fails. A drop
 // that the kernel never takes leaves the packet held until the queue

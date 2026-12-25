@@ -115,11 +115,10 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	case err != nil:
 		return Need{}, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`", "zoyyad could not plan the change")
 	case ch.Key == "mode" && config.ModeRelease(rules.Mode(ch.New.Text)) != "":
-		// The sensor of this release holds and blocks nothing: a mode that
-		// would hold back or ask is refused, also the one the file names
-		// already, so nobody is told it is in force. It is refused here, so
-		// a dry run says so and no person is asked first. ch.New.Text is a
-		// mode ParseMode accepted.
+		// A mode this release does not build (ask) is refused, also the one
+		// the file names already, so nobody is told it is in force. It is
+		// refused here, so a dry run says so and no person is asked first.
+		// ch.New.Text is a mode ParseMode accepted.
 		m := ch.New.Text
 		return Need{}, out.Errf(out.NotBuilt,
 			"until then every connection passes and is logged: see them with `zoyya connection list`",
@@ -141,6 +140,9 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			Key: ch.Key, OldValue: settingValue(ch.Key, ch.Old), Value: settingValue(ch.Key, ch.New),
 			Changed: !ch.Same, DryRun: true,
 		},
+	}
+	if ch.Confirm {
+		need.Text = "confirm mode block-all: it stays, and no longer goes back by itself"
 	}
 	if ch.Loosens && !ch.Same {
 		need.Tier = tier.TierPerson
@@ -217,6 +219,9 @@ func (s *Server) configSet(ctx context.Context, c Call) (any, *out.Error) {
 			"the change was applied and the row with its outcome was not written: the audit row of the change stays pending"}}, nil
 	case err != nil:
 		return nil, logRefused()
+	}
+	if ch.Key == "mode" && !ch.Confirm {
+		data.Waits = modeWait(snap)
 	}
 	return data, nil
 }

@@ -29,8 +29,8 @@ func TestPlanChangeLoosensExactlyWhenNotKnownToTighten(t *testing.T) {
 		same    bool
 	}{
 		{"mode: silent-allow to ask tightens", "", "", "mode", "ask", false, false},
-		{"mode: silent-allow to silent-deny tightens", "", "", "mode", "silent-deny", false, false},
-		{"mode: ask to silent-deny tightens", "mode = \"ask\"\n", "", "mode", "silent-deny", false, false},
+		{"mode: silent-allow to silent-deny cuts the network: person", "", "", "mode", "silent-deny", true, false},
+		{"mode: ask to silent-deny cuts the network: person", "mode = \"ask\"\n", "", "mode", "silent-deny", true, false},
 		{"mode: silent-deny to ask loosens", "mode = \"silent-deny\"\n", "", "mode", "ask", true, false},
 		{"mode: silent-deny to silent-allow loosens", "mode = \"silent-deny\"\n", "", "mode", "silent-allow", true, false},
 		{"mode: block-all to silent-deny loosens", "mode = \"block-all\"\n", "", "mode", "silent-deny", true, false},
@@ -39,7 +39,8 @@ func TestPlanChangeLoosensExactlyWhenNotKnownToTighten(t *testing.T) {
 		{"mode: the default written out is no change", "", "", "mode", "silent-allow", false, true},
 		{"mode: a file without a mode runs silent-allow", "", "", "mode", "ask", false, false},
 
-		{"allow-dns off tightens", "", "", "allow-dns", "off", false, false},
+		{"allow-dns off cuts lookups: person", "", "", "allow-dns", "off", true, false},
+		{"allow-localhost off cuts local connections: person", "", "", "allow-localhost", "off", true, false},
 		{"allow-dns on again is no change", "", "", "allow-dns", "on", false, true},
 		{"allow-platform on loosens", "", "", "allow-platform", "on", true, false},
 		{"allow-localhost on after off loosens", "", "allow-localhost = \"off\"\n", "allow-localhost", "on", true, false},
@@ -278,20 +279,19 @@ func TestHelpCoversModeAndEveryKey(t *testing.T) {
 	}
 }
 
-// The sensor of this release holds and blocks nothing: silent-allow is in
-// force whatever mode the files name, every other mode names the release
-// that brings it, and its help says so instead of offering it.
-func TestOnlySilentAllowIsInForceUntilBlockingShips(t *testing.T) {
+// A mode that is not built (ask) names the release that brings it, and
+// silent-allow is in force meanwhile; its help says Coming soon instead of
+// offering it. A built mode's help never does.
+func TestOnlyAskWaitsForItsRelease(t *testing.T) {
 	for m, release := range map[rules.Mode]string{
-		rules.ModeSilentAllow: "", "": "",
-		rules.ModeSilentDeny: "v0.3.0", rules.ModeBlockAll: "v0.3.0", rules.ModeAsk: "v0.3.0",
+		rules.ModeSilentAllow: "", "": "", rules.ModeSilentDeny: "", rules.ModeBlockAll: "", rules.ModeAsk: "v0.4.0",
 	} {
 		if got := ModeRelease(m); got != release {
 			t.Errorf("release of %q: %q; want %q", m, got, release)
 		}
-		want := rules.ModeSilentAllow
-		if m == "" {
-			want = ""
+		want := m
+		if release != "" {
+			want = rules.ModeSilentAllow
 		}
 		if got := ModeInForce(m); got != want {
 			t.Errorf("in force when the files name %q: %q; want %q", m, got, want)

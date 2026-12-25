@@ -39,10 +39,11 @@
 // iterator's return 0, the value the kernel ignores there. A connect or
 // send program returns the verdict of the fail map (fail_verdict): 1
 // unless the map says FAIL_CLOSED and the daemon's heartbeat in it is
-// older than 3 seconds, and then 0 (deny) for every destination but
-// loopback. FAIL_OPEN is 0, the value of an entry nobody wrote, so a map
-// zoyyad never wrote, a map it writes FAIL_OPEN to, and a lookup that
-// fails all allow. On top, a connect or send program returns 0 for a
+// older than 3 seconds, and then 0 (deny) for every destination but the
+// fail allow list: loopback while FAIL_ALLOW_LOCALHOST is set, and port 53
+// of a resolver in fail_dns while FAIL_ALLOW_DNS is set. FAIL_OPEN is 0,
+// the value of an entry nobody wrote, so a map zoyyad never wrote, a map
+// it writes FAIL_OPEN to, and a lookup that fails all allow. On top, a connect or send program returns 0 for a
 // destination the standing deny map denies, and the egress program drops
 // an ICMP packet to one (icmp_verdict). A standing deny map nobody wrote
 // is empty and denies nothing.
@@ -504,8 +505,13 @@ struct {
 struct fail_state {
 	__u64 heartbeat; // CLOCK_MONOTONIC ns of the decision loop's last pass; 0: never
 	__u32 action;    // FAIL_OPEN or FAIL_CLOSED
-	__u32 pad;
+	__u32 allow;     // FAIL_ALLOW_LOCALHOST, FAIL_ALLOW_DNS: the fail allow list
 };
+
+// The bits of fail_state.allow: what passes while the fail state is
+// closed. 0, the value of an entry nobody wrote, lets nothing pass.
+#define FAIL_ALLOW_LOCALHOST 1 // loopback (allow-localhost)
+#define FAIL_ALLOW_DNS 2       // port 53 of a resolver in fail_dns (allow-dns)
 
 // fail_map holds the fail action of the mode and the heartbeat of zoyyad's
 // decision loop. It is pinned, so it outlives zoyyad with the links: a
@@ -739,6 +745,20 @@ struct {
 	struct dns_resolver *key;
 	__u8 *value;
 } dns_resolvers SEC(".maps");
+
+// FAIL_DNS_KEYS is how many resolvers fail_dns holds.
+#define FAIL_DNS_KEYS 64
+
+// fail_dns holds the resolvers the machine is configured to use, as
+// zoyyad wrote them. While the fail state is closed and FAIL_ALLOW_DNS is
+// set, a connect or send to port 53 of one of them passes. It is pinned,
+// so it holds while zoyyad is gone. A map nobody wrote is empty.
+struct {
+	int (*type)[BPF_MAP_TYPE_HASH];
+	int (*max_entries)[FAIL_DNS_KEYS];
+	struct dns_resolver *key;
+	__u8 *value;
+} fail_dns SEC(".maps");
 
 // dns_filter is 1 while dns_resolvers holds every resolver zoyyad takes
 // answers from; 0 (at load, and while zoyyad rewrites the map) lets every
@@ -1350,26 +1370,11 @@ static __always_inline void output_conn(struct conn_event *ev)
 	}
 }
 
-// fail_verdict is the verdict of the fail map for a connect or send whose
-// destination is loopback or not: 0 (deny) only when the map says
-// FAIL_CLOSED, the heartbeat was written, and it is older than FAIL_AFTER;
-// 1 (allow) otherwise, also when the lookup fails. Loopback is the fail
-// allow list of this step: it always passes. A heartbeat ahead of the
-// clock counts as fresh.
-static __always_inline int fail_verdict(int loopback)
+// host_port turns the port of a sock_addr context, in network byte order
+// in the low 16 bits, into host byte order. The object is little-endian.
+static __always_inline __u16 host_port(__u32 p)
 {
-	__u32 zero = 0;
-	struct fail_state *f = bpf_map_lookup_elem(&fail_map, &zero);
-	__u64 beat, now;
-	int verdict = 1;
-
-	if (f && f->action == FAIL_CLOSED && !loopback) {
-		beat = f->heartbeat;
-		now = bpf_ktime_get_ns();
-		if (beat != 0 && now > beat && now - beat > FAIL_AFTER)
-			verdict = 0;
-	}
-	return verdict;
+	return ((p & 0xff) << 8) | ((p >> 8) & 0xff);
 }
 
 // loopback4 tells whether addr, in network byte order, is in 127.0.0.0/8.
@@ -1389,6 +1394,77 @@ static __always_inline int loopback6(struct bpf_sock_addr *ctx)
 
 	return a0 == 0 && a1 == 0 &&
 	       ((a2 == 0 && a3 == 0x01000000) || (a2 == 0xffff0000 && (a3 & 0xff) == 127));
+}
+
+// fail_dns_key_of fills k with the destination of ctx: an IPv4-mapped
+// IPv6 address as IPv4, as zoyyad writes the resolvers. v6 is a constant
+// of the program (connect6, sendmsg6), so each program reads only the
+// address fields the verifier lets its attach type read.
+static __always_inline void fail_dns_key_of(struct bpf_sock_addr *ctx, int v6, struct dns_resolver *k)
+{
+	__u32 a0, a1, a2, a3;
+
+	if (!v6) {
+		k->family = 2;
+		*(__u32 *)&k->addr[0] = ctx->user_ip4;
+	} else {
+		a0 = ctx->user_ip6[0];
+		a1 = ctx->user_ip6[1];
+		a2 = ctx->user_ip6[2];
+		a3 = ctx->user_ip6[3];
+		if (a0 == 0 && a1 == 0 && a2 == 0xffff0000) {
+			k->family = 2;
+			*(__u32 *)&k->addr[0] = a3;
+		} else {
+			k->family = 10;
+			*(__u32 *)&k->addr[0] = a0;
+			*(__u32 *)&k->addr[4] = a1;
+			*(__u32 *)&k->addr[8] = a2;
+			*(__u32 *)&k->addr[12] = a3;
+		}
+	}
+}
+
+// fail_allowed tells whether the destination of ctx is on the fail allow
+// list of f: loopback while FAIL_ALLOW_LOCALHOST is set, port 53 of a
+// resolver in fail_dns while FAIL_ALLOW_DNS is set.
+static __always_inline int fail_allowed(struct bpf_sock_addr *ctx, int v6, struct fail_state *f)
+{
+	struct dns_resolver k = {};
+	int loopback, ok = 0;
+
+	if (!v6)
+		loopback = loopback4(ctx->user_ip4);
+	else
+		loopback = loopback6(ctx);
+	if (loopback && (f->allow & FAIL_ALLOW_LOCALHOST))
+		ok = 1;
+	if (!ok && (f->allow & FAIL_ALLOW_DNS) && host_port(ctx->user_port) == 53) {
+		fail_dns_key_of(ctx, v6, &k);
+		ok = bpf_map_lookup_elem(&fail_dns, &k) != 0;
+	}
+	return ok;
+}
+
+// fail_verdict is the verdict of the fail map for a connect or send of
+// ctx, an IPv6 one when v6: 0 (deny) only when the map says FAIL_CLOSED, the heartbeat was
+// written, it is older than FAIL_AFTER, and the destination is not on the
+// fail allow list (fail_allowed); 1 (allow) otherwise, also when the
+// lookup fails. A heartbeat ahead of the clock counts as fresh.
+static __always_inline int fail_verdict(struct bpf_sock_addr *ctx, int v6)
+{
+	__u32 zero = 0;
+	struct fail_state *f = bpf_map_lookup_elem(&fail_map, &zero);
+	__u64 beat, now;
+	int verdict = 1;
+
+	if (f && f->action == FAIL_CLOSED) {
+		beat = f->heartbeat;
+		now = bpf_ktime_get_ns();
+		if (beat != 0 && now > beat && now - beat > FAIL_AFTER && !fail_allowed(ctx, v6, f))
+			verdict = 0;
+	}
+	return verdict;
 }
 
 // port_bit tells whether bitmap holds port, in host byte order. clang
@@ -1427,13 +1503,6 @@ static __always_inline int standing_denies(void *m, void *key, __u8 proto, __u16
 			deny = 1;
 	}
 	return deny;
-}
-
-// host_port turns the port of a sock_addr context, in network byte order
-// in the low 16 bits, into host byte order. The object is little-endian.
-static __always_inline __u16 host_port(__u32 p)
-{
-	return ((p & 0xff) << 8) | ((p >> 8) & 0xff);
 }
 
 // standing4_denies tells whether the standing deny map denies a connect or
@@ -1478,7 +1547,7 @@ SEC("cgroup/connect4")
 int zoyya_connect4(struct bpf_sock_addr *ctx)
 {
 	struct sock_entry s = {};
-	int verdict = fail_verdict(loopback4(ctx->user_ip4));
+	int verdict = fail_verdict(ctx, 0);
 
 	if (standing4_denies(ctx))
 		verdict = 0;
@@ -1493,7 +1562,7 @@ SEC("cgroup/connect6")
 int zoyya_connect6(struct bpf_sock_addr *ctx)
 {
 	struct sock_entry s = {};
-	int verdict = fail_verdict(loopback6(ctx));
+	int verdict = fail_verdict(ctx, 1);
 
 	if (standing6_denies(ctx))
 		verdict = 0;
@@ -1523,7 +1592,7 @@ SEC("cgroup/sendmsg4")
 int zoyya_sendmsg4(struct bpf_sock_addr *ctx)
 {
 	struct conn_event ev = {};
-	int verdict = fail_verdict(loopback4(ctx->user_ip4));
+	int verdict = fail_verdict(ctx, 0);
 
 	if (standing4_denies(ctx))
 		verdict = 0;
@@ -1536,7 +1605,7 @@ SEC("cgroup/sendmsg6")
 int zoyya_sendmsg6(struct bpf_sock_addr *ctx)
 {
 	struct conn_event ev = {};
-	int verdict = fail_verdict(loopback6(ctx));
+	int verdict = fail_verdict(ctx, 1);
 
 	if (standing6_denies(ctx))
 		verdict = 0;

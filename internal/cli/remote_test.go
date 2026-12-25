@@ -391,9 +391,9 @@ func TestConfigSetWithoutAValuePrintsTheChoices(t *testing.T) {
 	want := "" +
 		"mode: What zoyya does with a connection that no rule decides\n" +
 		"  silent-allow  let it pass and log it\n" +
-		"  silent-deny   block it and log it (Coming soon; until then every connection passes)\n" +
+		"  silent-deny   block it and log it; while zoyyad is gone only DNS and localhost pass (allow-dns, allow-localhost)\n" +
 		"  ask           hold it and ask you (Coming soon; until then every connection passes)\n" +
-		"  block-all     block everything except the allow lists; goes back after 60 seconds unless you confirm (Coming soon; until then every connection passes)\n" +
+		"  block-all     block everything but DNS and localhost (allow-dns, allow-localhost); goes back to the mode before after 60 seconds unless you set block-all again to confirm\n" +
 		"after install: silent-allow\n"
 	if r.code != 0 || r.stdout != want || len(d.reqs) != 0 {
 		t.Fatalf("exit %d, %d requests\n%s", r.code, len(d.reqs), r.stdout)

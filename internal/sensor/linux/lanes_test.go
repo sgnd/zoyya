@@ -2,6 +2,8 @@ package linux
 
 import (
 	"testing"
+
+	"github.com/sgnd/zoyya/internal/sensor"
 )
 
 func pushN(t *testing.T, l *lanes, acct uint64, n int) {
@@ -106,5 +108,33 @@ func TestFullLanes(t *testing.T) {
 func TestLateFlowsOfAFloodingAccountDrop(t *testing.T) {
 	if !lateDrops(job{ahead: laneLate}) || lateDrops(job{ahead: laneLate - 1}) {
 		t.Fatal("late rule")
+	}
+}
+
+// A packet the lanes cannot hold: past its account's share it is dropped
+// in every mode; with the whole backlog full, or while the queue stops, it
+// gets the fail action of the mode, so a strict mode drops it too and a
+// flood cannot push a flow past the queue.
+func TestAPacketTheLanesCannotHoldGetsTheFailAction(t *testing.T) {
+	closed, open := sensor.FailState{Closed: true}, sensor.FailState{}
+	for _, tt := range []struct {
+		r    pushResult
+		f    sensor.FailState
+		want sensor.Verdict
+	}{
+		{overShare, open, sensor.Drop}, {overShare, closed, sensor.Drop},
+		{fullLanes, open, sensor.Accept}, {fullLanes, closed, sensor.Drop},
+		{closedLanes, open, sensor.Accept}, {closedLanes, closed, sensor.Drop},
+	} {
+		if got := overflowVerdict(tt.r, tt.f); got != tt.want {
+			t.Errorf("%v, closed %v: %v, want %v", tt.r, tt.f.Closed, got, tt.want)
+		}
+	}
+	// One account alone never fills the backlog: its share is far below it.
+	l := newLanes()
+	for i := range queueBacklog {
+		if r := l.push(job{id: uint32(i), acct: 1000}); r == fullLanes {
+			t.Fatalf("one account filled the backlog at packet %d", i)
+		}
 	}
 }

@@ -474,7 +474,7 @@ for check in "sensor: programs" "sensor: pin folder" "state folder" "audit chain
 done
 
 say "Boot order: ready only once the fail state is in force (end-to-end check 9)"
-for gap in "this release" boot "failed start" crash hang containers; do
+for gap in "strict modes" "way out" "queue full" boot "failed start" crash hang containers; do
 	check="sensor: fail state: $gap"
 	if [ "$(json "[c['status'] for c in e['data']['checks'] if c['name']=='$check']")" = "['ok']" ]; then ok "doctor: $check is named"; else fail "doctor: $check is missing"; fi
 done
@@ -662,8 +662,8 @@ if pgrep -f 'zoyya connection list --follow' >/dev/null; then fail "a follower r
 say "A tightening change, kept across the upgrade"
 expect 0 zoyya config set retention 60d -o text
 
-say "The modes that hold back or ask are not built: refused, and the mode in force stays"
-for m in silent-deny block-all ask; do
+say "The mode that asks is not built: refused, and the mode in force stays"
+for m in ask; do
 	expect 1 zoyya config set mode "$m" -o text
 	has "NOT_BUILT"
 	expect 1 zoyya config set mode "$m" --dry-run -o text
@@ -942,6 +942,119 @@ kill -STOP "$pid"
 until_ok 60 sh -c "[ \"\$(systemctl show -p MainPID --value $unit)\" != $pid ] && systemctl is-active --quiet $unit"
 if [ "$(restarts)" -gt "$n" ]; then ok "NRestarts grew after the watchdog"; else fail "NRestarts did not grow after the watchdog"; fi
 pid=$(mainpid)
+
+# The strict modes cut the machine's new outgoing connections, so they run
+# only where the walk owns the whole machine: the VM (ZOYYA_REHEARSE_STRICT=1).
+# On the GitHub runner they would cut the runner's own connections.
+if [ "${ZOYYA_REHEARSE_STRICT:-}" = 1 ]; then
+	say "Strict modes: silent-deny closes, its allow list passes, and every closed state has a way back"
+	# A destination that is not loopback, on this machine: 192.0.2.1 on lo.
+	expect 0 ip addr add 192.0.2.1/32 dev lo
+	python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("192.0.2.1", 8443)); s.listen(64); [s.accept()[0].close() for _ in iter(int, 1)]' &
+	strict_listener=$!
+	reach() { timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>/dev/null; }
+	# The probes read the connect's message; pipefail would take the failed
+	# connect for the result, so the message is read into a variable first.
+	connect_says() { timeout 3 bash -c "exec 3<>/dev/tcp/$1" 2>&1 || true; }
+	refused_now() { local m; m=$(connect_says 192.0.2.1/8443); grep -q "Operation not permitted" <<<"$m"; }
+	# loopback: a closed port answers at once, refused by the peer, not by the hook.
+	loopback() { local m; m=$(connect_says 127.0.0.1/9); grep -q "Connection refused" <<<"$m"; }
+	# say_connects prints how each probe went, for the log.
+	say_connects() {
+		echo "192.0.2.1: $(timeout 3 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8443' 2>&1 | tail -1)"
+		echo "127.0.0.1: $(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 | tail -1)"
+		nft list tables 2>&1 | head -5 || true
+	}
+	until_ok 5 reach
+	confirm() {
+		if [ "$want_kind" = polkit ]; then confirm_in_pty @code @walk "$zbin" "$@"; else confirm_in_pty @code "" "$zbin" "$@"; fi
+	}
+	# silent-deny cuts the network for every program: an agent is refused, a person sets it.
+	expect 6 env ZOYYA_AGENT=1 zoyya config set mode silent-deny -o text
+	has NEEDS_PERSON
+	expect 0 confirm config set mode silent-deny -o text
+	expect 0 zoyya status -o text
+	has "mode     silent-deny (if zoyyad stops, only DNS and localhost pass"
+	if reach; then fail "silent-deny let a connection no rule allows pass"; else ok "silent-deny blocks a connection no rule allows"; fi
+	expect 0 getent ahosts fedoraproject.org
+	ok "a name lookup passes in silent-deny (allow-dns)"
+	# zoyyad gone in silent-deny: after 3 seconds the kernel refuses at once.
+	expect 0 systemctl stop "$unit"
+	sleep 4
+	until_ok 5 refused_now
+	say_connects
+	expect 0 getent ahosts fedoraproject.org
+	ok "a name lookup passes while zoyyad is gone in silent-deny"
+	if loopback; then ok "loopback passes while zoyyad is gone"; else fail "loopback is refused while zoyyad is gone"; fi
+	expect 0 systemctl start "$unit"
+	until_ok 30 active
+	# The way back by command: a person sets silent-allow.
+	expect 0 confirm config set mode silent-allow -o text
+	until_ok 5 reach
+
+	say "block-all goes back by itself after 60 seconds unless it is confirmed"
+	expect 0 confirm config set mode block-all -o text
+	has "60 seconds"
+	expect 0 zoyya status -o json
+	check "status says block-all waits and the fail action is the one that comes back" \
+		[ "$(json "e['data']['mode']=='block-all' and e['data']['fail_action']=='open' and e['data']['waits']['to']=='silent-allow'")" = True ]
+	if reach; then fail "block-all let a connection pass"; else ok "block-all blocks"; fi
+	# A crash while it waits: the wait starts again, and the network does not stay closed.
+	kill -KILL "$(mainpid)"
+	until_ok 20 active
+	until_ok 30 zoyya status
+	expect 0 zoyya status -o json
+	check "after a crash block-all waits again" [ "$(json "e['data']['waits']['to']=='silent-allow'")" = True ]
+	until_ok 75 sh -c "zoyya status -o json | grep -q '\"mode\": *\"silent-allow\"'"
+	until_ok 5 reach
+	expect 0 zoyya audit list --who daemon --limit 0 -o json
+	check "the rollback is a row by daemon" [ "$(json "any(r['command']=='block-all rollback' for r in e['data']['entries'])")" = True ]
+	expect 0 zoyya status -o text
+	has ROLLBACK_TIMEOUT
+
+	say "A crash loop up to systemd's start limit in block-all leaves the machine reachable"
+	expect 0 confirm config set mode block-all -o text
+	for _ in 1 2 3 4 5 6 7; do
+		p=$(mainpid)
+		if [ "$p" != 0 ]; then kill -KILL "$p"; fi
+		sleep 1
+	done
+	until_ok 20 sh -c "systemctl is-failed --quiet $unit || ! systemctl is-active --quiet $unit"
+	expect 0 systemctl show -p NRestarts -p ActiveState -p Result "$unit"
+	sleep 4
+	until_ok 5 reach
+	ok "with zoyyad stopped by the start limit, the fail state of the mode that comes back holds: open"
+	expect 0 systemctl reset-failed "$unit"
+	expect 0 systemctl start "$unit"
+	until_ok 30 active
+	until_ok 30 zoyya status
+	expect 0 confirm config set mode silent-allow -o text
+	until_ok 5 reach
+
+	say "A confirmed block-all stays; a person ends it at the console"
+	expect 0 confirm config set mode block-all -o text
+	expect 0 confirm config set mode block-all -o text
+	expect 0 zoyya status -o json
+	check "a confirmed block-all no longer waits and fails closed" \
+		[ "$(json "e['data']['mode']=='block-all' and e['data']['fail_action']=='closed' and 'waits' not in e['data']")" = True ]
+	sleep 65
+	if reach; then fail "a confirmed block-all went back by itself"; else ok "a confirmed block-all stays"; fi
+	# The console way out without zoyyad: remove the pins.
+	expect 0 systemctl stop "$unit"
+	until_ok 8 refused_now
+	say_connects
+	expect 0 rm -r /sys/fs/bpf/zoyya
+	until_ok 5 reach
+	ok "removing the pin folder opened the network with zoyyad gone"
+	expect 0 systemctl start "$unit"
+	until_ok 30 active
+	expect 0 confirm config set mode silent-allow -o text
+	until_ok 5 reach
+	kill "$strict_listener" 2>/dev/null
+	wait "$strict_listener" 2>/dev/null
+	expect 0 ip addr del 192.0.2.1/32 dev lo
+	pid=$(mainpid)
+fi
 
 say "A clean exit is not restarted: SIGTERM ends zoyyad with status 0, and it stays stopped"
 n=$(restarts)
