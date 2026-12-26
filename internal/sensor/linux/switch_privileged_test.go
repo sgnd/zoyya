@@ -3,19 +3,62 @@
 package linux
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
-// stallDecider holds each flow for a second before it lets it pass, so a
-// queue of one packet stays full while the test connects.
-type stallDecider struct{}
+// stallDecider holds each flow until the round ends, so a queue of one
+// packet stays full while the test connects. Each flow it is asked about
+// is told on seen.
+type stallDecider struct {
+	mu      sync.Mutex
+	release chan struct{}
+	seen    chan struct{}
+}
 
-func (stallDecider) Decide(sensor.Event) sensor.Decision {
-	time.Sleep(time.Second)
+func newStall() *stallDecider {
+	return &stallDecider{release: make(chan struct{}), seen: make(chan struct{}, 64)}
+}
+
+func (d *stallDecider) Decide(sensor.Event) sensor.Decision {
+	d.mu.Lock()
+	rel := d.release
+	d.mu.Unlock()
+	select {
+	case d.seen <- struct{}{}:
+	default:
+	}
+	select {
+	case <-rel:
+	case <-time.After(10 * time.Second):
+	}
 	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
+}
+
+// endRound lets every held flow go and starts a new hold.
+func (d *stallDecider) endRound() {
+	d.mu.Lock()
+	close(d.release)
+	d.release = make(chan struct{})
+	d.mu.Unlock()
+	for len(d.seen) > 0 {
+		<-d.seen
+	}
+}
+
+// fill sends one UDP flow and waits until the decider holds it: only then
+// is the queue of one packet full.
+func fill(t *testing.T, c *flowsClient, d *stallDecider, round int) {
+	t.Helper()
+	c.try("udp4c")
+	select {
+	case <-d.seen:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("round %d: the UDP flow never reached the queue, so it is not full", round)
+	}
 }
 
 // intoStrict switches p into the closed fail state f the way zoyyad does:
@@ -43,21 +86,25 @@ func TestAFullQueueDropsFromTheFirstInstantOfAStrictMode(t *testing.T) {
 	c := startFlows(t, cg)
 	p := &policySink{}
 	p.set(sensor.FailState{})
-	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), stallDecider{}, p, func(o *queueOptions) { o.length = 1 })
-	for round := range 3 {
+	d := newStall()
+	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), d, p, func(o *queueOptions) { o.length = 1 })
+	t.Cleanup(d.endRound)
+	for round := 1; round <= 3; round++ {
 		time.Sleep(2 * fullActionEvery) // the open mode is in the kernel
 		intoStrict(s, p, sensor.FailState{Closed: true})
-		c.try("udp4c") // takes the one place, held by the decider
+		fill(t, c, d, round)
 		if r := c.try("tcp4"); r.Err == "" {
-			t.Fatalf("round %d: a connect to %s passed a full queue right after the switch into block-all", round+1, r.Dst)
+			t.Fatalf("round %d: a connect to %s passed a full queue right after the switch into block-all", round, r.Dst)
 		}
 		// Way back: the open mode reaches the queue, and a full queue
 		// passes again.
+		d.endRound()
 		p.set(sensor.FailState{})
-		time.Sleep(2*fullActionEvery + 2*time.Second) // the held flows are answered
-		c.try("udp4c")
+		time.Sleep(2 * fullActionEvery)
+		fill(t, c, d, round)
 		if r := c.try("tcp4"); r.Err != "" {
-			t.Fatalf("round %d: a full queue after the way back to silent-allow: %s", round+1, r.Err)
+			t.Fatalf("round %d: a full queue after the way back to silent-allow: %s", round, r.Err)
 		}
+		d.endRound()
 	}
 }
