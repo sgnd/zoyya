@@ -71,11 +71,13 @@
 // a regular expression. A glob is matched against the whole name, blind to
 // case: * is any run of characters within one label and ? is any one
 // character, neither crossing a dot, so example.* matches example.com and not
-// example.attacker.net. A glob ranks as a glob and a regular expression as a
-// regular expression, except a pattern that matches every name (a regular
-// expression such as .+): it ranks as any host, below every address range,
-// so a deny on a range beats it. A pattern counts as matching every name when
-// it matches each of a fixed set of unrelated probe names.
+// example.attacker.net. A glob ranks as a glob, except one that matches each
+// of a fixed set of unrelated probe names: it ranks as any host, below every
+// address range, so a deny on a range beats it. A regular expression ranks as
+// a regular expression only when it names a domain: the whole pattern is fixed
+// text (localhost), or it ends with fixed text that holds a dot and a label
+// after it (.+\.example\.com, .+\.com). Any other regular expression, also one
+// that misses a few names ([a-z0-9.-]{2,}), ranks as any host.
 // Write a pattern as narrow as you mean it.
 //
 // Regular expressions are RE2, which runs in time linear in the host, are

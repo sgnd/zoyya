@@ -1,5 +1,10 @@
 package rules
 
+import (
+	"regexp/syntax"
+	"strings"
+)
+
 // globMatch reports whether s matches pattern, where * is any run of bytes
 // within one label (no dot) and ? is any one byte but a dot. Nothing else is
 // special. Since neither crosses a dot, each dot of the pattern meets the dot
@@ -62,4 +67,65 @@ func matchesEveryName(match func(string) bool) bool {
 		}
 	}
 	return true
+}
+
+// regexNamesDomain reports whether a regular expression names a domain: the
+// whole pattern is fixed text, or every name it matches ends with fixed text
+// that holds a dot and then a letter or digit (.+\.example\.com, .+\.com).
+// Any other expression, however narrow it looks ([a-z0-9.-]{2,} misses only
+// one-character names), ranks as any host. The check reads the parsed
+// expression, not sample names, so a pattern cannot pass it by matching
+// nearly everything. The pattern was already checked by compileRegex.
+func regexNamesDomain(pattern string) bool {
+	tree, err := syntax.Parse(pattern, syntax.Perl|syntax.FoldCase)
+	if err != nil {
+		return false
+	}
+	tree = tree.Simplify()
+	for tree.Op == syntax.OpCapture {
+		tree = tree.Sub[0]
+	}
+	subs := []*syntax.Regexp{tree}
+	if tree.Op == syntax.OpConcat {
+		subs = tree.Sub
+	}
+	for len(subs) > 0 && isAnchor(subs[len(subs)-1].Op) {
+		subs = subs[:len(subs)-1]
+	}
+	for len(subs) > 0 && isAnchor(subs[0].Op) {
+		subs = subs[1:]
+	}
+	var suffix []rune
+	whole := true
+	for i := len(subs) - 1; i >= 0; i-- {
+		if subs[i].Op != syntax.OpLiteral {
+			whole = false
+			break
+		}
+		suffix = append(append([]rune{}, subs[i].Rune...), suffix...)
+	}
+	if len(suffix) == 0 {
+		return false
+	}
+	if whole {
+		return true
+	}
+	dot := strings.IndexRune(string(suffix), '.')
+	if dot < 0 {
+		return false
+	}
+	for _, r := range string(suffix)[dot+1:] {
+		if r != '.' && r != '-' {
+			return true
+		}
+	}
+	return false
+}
+
+func isAnchor(op syntax.Op) bool {
+	switch op {
+	case syntax.OpBeginText, syntax.OpEndText, syntax.OpBeginLine, syntax.OpEndLine, syntax.OpEmptyMatch:
+		return true
+	}
+	return false
 }

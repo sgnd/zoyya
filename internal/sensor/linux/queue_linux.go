@@ -340,13 +340,19 @@ func (q *queue) readError(err error, fatal func(error)) int {
 // drops every new flow but the allow list until a queue runs again.
 func (q *queue) endTable(byError bool) error {
 	if q.s != nil {
-		enabled := unitEnabled
+		enabled := func() bool { return unitEnabled(q.s.logf) }
 		if q.o.enabled != nil {
 			enabled = q.o.enabled
 		}
-		if f := q.s.failState(); keepTable(f, byError, enabled()) {
+		switch endActionFor(q.s.failState(), byError, enabled) {
+		case endKeep:
 			q.s.logf("zoyyad: queue: its table stays and holds the strict mode: new flows but the allow list are dropped until a queue runs")
 			return nil
+		case endOpenThenRemove:
+			q.s.logf("zoyyad: queue: the unit is disabled, so the strict mode opens: the fail map first, then the table")
+			if err := q.s.writeOpen(); err != nil {
+				q.s.logf("zoyyad: queue: opening the fail map: %v", err)
+			}
 		}
 	}
 	_, err := service.RemoveQueueTable(q.o.netns)

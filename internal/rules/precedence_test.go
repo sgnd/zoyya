@@ -63,7 +63,7 @@ func TestPrecedencePairs(t *testing.T) {
 		{"domain over glob", "host = \"*.example.*\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"example.com\"\naction = \"allow\"", nil, true},
 		{"more literal glob over less", "host = \"*.com\"\nmatch = \"glob\"\naction = \"allow\"", "host = \"a.*.com\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
 		{"glob over regex", "host = \"a.*\"\nmatch = \"regex\"\naction = \"allow\"", "host = \"a.*.*\"\nmatch = \"glob\"\naction = \"allow\"", nil, true},
-		{"regex over dns servers", "net = \"dns\"\naction = \"allow\"", "host = \"[a-z.]+\"\nmatch = \"regex\"\naction = \"allow\"", func(c *Connection) { c.DNS = true }, true},
+		{"regex over dns servers", "net = \"dns\"\naction = \"allow\"", "host = \".+\\\\.example\\\\.com\"\nmatch = \"regex\"\naction = \"allow\"", func(c *Connection) { c.DNS = true }, true},
 		{"dns servers over broadcast", "net = \"broadcast\"\naction = \"allow\"", "net = \"dns\"\naction = \"allow\"", func(c *Connection) { c.DNS = true; c.IP = netip.MustParseAddr("255.255.255.255") }, true},
 		{"multicast over bonjour", "net = \"bonjour\"\naction = \"allow\"", "net = \"multicast\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("224.0.0.251") }, true},
 		{"local network over any destination", "action = \"allow\"", "net = \"local\"\naction = \"allow\"", func(c *Connection) { c.IP = netip.MustParseAddr("10.0.0.5"); c.Locality = LocalityLocal }, true},
@@ -268,6 +268,43 @@ func TestMatchAllPatternRanksBelowRange(t *testing.T) {
 	for _, narrow := range []string{"host = \"?.example.com\"\nmatch = \"glob\"", "host = \".+\\\\.example\\\\.com\"\nmatch = \"regex\""} {
 		if got := winner(t, rulesFile(deny, narrow+"\naction = \"allow\""), baseConn()); got != 2 {
 			t.Errorf("%q: winner = %d, want 2: a named pattern ranks above a range", narrow, got)
+		}
+	}
+}
+
+// A regular expression ranks as a regular expression only when every name it
+// matches ends with a fixed text that holds a dot and a label after it, or the
+// whole pattern is fixed text. One that matches nearly every name ranks as any
+// host, so a deny on an address range beats it.
+func TestRegexRanksByFixedSuffix(t *testing.T) {
+	deny := "ip = \"203.0.113.0/24\"\naction = \"deny\""
+	wide := []string{
+		`[a-z0-9.-]{2,}`,
+		`(?:[^.]+\\.)*[^.]+`,
+		`.+\\..+`,
+		`foo\\.com|.+`,
+		`.+\\.?`,
+		`[a-z.]+\\.[a-z]+`,
+	}
+	for _, re := range wide {
+		src := rulesFile("host = \""+re+"\"\nmatch = \"regex\"\naction = \"allow\"", deny)
+		if got := winner(t, src, baseConn()); got != 2 {
+			t.Errorf("%s: winner = %d, want 2: the range deny must win", re, got)
+		}
+	}
+	named := map[string]string{
+		`api[0-9]+\\.example\\.com`: "api7.example.com",
+		`.+\\.example\\.com`:        "a.example.com",
+		`(?:a|b)\\.example\\.com`:   "b.example.com",
+		`localhost`:                 "localhost",
+		`.+\\.com`:                  "a.example.com",
+	}
+	for re, host := range named {
+		src := rulesFile(deny, "host = \""+re+"\"\nmatch = \"regex\"\naction = \"allow\"")
+		c := baseConn()
+		c.Host = host
+		if got := winner(t, src, c); got != 2 {
+			t.Errorf("%s: winner = %d, want 2: a regex with a fixed domain ranks above a range", re, got)
 		}
 	}
 }

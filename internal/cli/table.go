@@ -33,7 +33,6 @@ func (l Leaf) HasFlag(name string) bool { return slices.Contains(l.Flags, name) 
 const (
 	v010 = "v0.1.0"
 	v030 = "v0.3.0"
-	v040 = "v0.4.0"
 	v050 = "v0.5.0"
 	v060 = "v0.6.0"
 )
@@ -60,13 +59,13 @@ var rows = []row{
 		[]string{"zoyya config get mode", "zoyya config get retention"}},
 	{"config set", v010, "KEY [VALUE]", "Change one setting", nil,
 		[]string{"zoyya config set agent-read off", "zoyya config set retention 30d --dry-run", "zoyya config set mode  # print the choices"}},
-	{"run", v040, "-- COMMAND...", "Run a command that may reach only the hosts you name", []string{"allow"},
+	{"run", v050, "-- COMMAND...", "Run a command that may reach only the hosts you name", []string{"allow"},
 		[]string{"zoyya run --allow github.com -- npm install", "zoyya run --allow example.com,*.github.com --dry-run -- curl example.com"}},
 	{"export", v030, "FILE", "Write your rules to a new file", []string{"only", "kind"},
 		[]string{"zoyya export rules-backup.toml", "zoyya export rules-backup.toml --only rules --kind user"}},
 	{"import", v030, "FILE", "Add the rules of a file (person only)", []string{"format", "only"},
 		[]string{"zoyya import rules-backup.toml", "zoyya import list.lsrules --format lsrules --dry-run", "zoyya import lulu-rules.json --format lulu"}},
-	{"update", v040, "", "Update Zoyya to the newest version", nil,
+	{"update", v050, "", "Update Zoyya to the newest version", nil,
 		[]string{"zoyya update", "zoyya update --dry-run"}},
 	{"version", v010, "", "Show the zoyya version", nil,
 		[]string{"zoyya version", "zoyya version -o json"}},
@@ -93,7 +92,7 @@ var rows = []row{
 			"zoyya connection list --group server --since 5m  # counts the repeats --follow does not print again"}},
 	{"connection show", v010, "NAME", "Show everything about one connection or program", nil,
 		[]string{"zoyya connection show 12", "zoyya connection show Spotify"}},
-	{"connection traffic list", v040, "", "List the bytes sent and received per time unit",
+	{"connection traffic list", v050, "", "List the bytes sent and received per time unit",
 		[]string{"group", "since", "until"},
 		[]string{"zoyya connection traffic list --group program", "zoyya connection traffic list --since 7d --limit 10"}},
 	{"connection capture start", v060, "PROGRAM", "Record the traffic of one program to a file", []string{"via"},
@@ -105,13 +104,13 @@ var rows = []row{
 	{"connection capture remove", v060, "NAME", "Remove a recording file", nil,
 		[]string{"zoyya connection capture remove Spotify", "zoyya connection capture remove Spotify --dry-run"}},
 
-	{"request list", v040, "", "List the questions that wait for an answer", nil,
+	{"request list", v050, "", "List the questions that wait for an answer", nil,
 		[]string{"zoyya request list", "zoyya request list --limit 5"}},
-	{"request allow", v040, "REQUEST", "Allow a waiting question (person only)", []string{"scope", "expires", "children", "profile"},
+	{"request allow", v050, "REQUEST", "Allow a waiting question (person only)", []string{"scope", "expires", "children", "profile"},
 		[]string{"zoyya request allow 1 --scope domain", "zoyya request allow 2 --expires 5m --dry-run"}},
-	{"request deny", v040, "REQUEST", "Deny a waiting question (person only)", []string{"scope", "expires", "children", "profile"},
+	{"request deny", v050, "REQUEST", "Deny a waiting question (person only)", []string{"scope", "expires", "children", "profile"},
 		[]string{"zoyya request deny 1 --scope host", "zoyya request deny 2 --expires 1h --dry-run"}},
-	{"request shell", v040, "", "Answer waiting questions on an interactive screen (person only)", nil,
+	{"request shell", v050, "", "Answer waiting questions on an interactive screen (person only)", nil,
 		[]string{"zoyya request shell", "zoyya request shell -o text"}},
 
 	{"rule create", v030, "", "Create a rule for a program, a host or a port", append([]string{"connection"}, tier.RuleFields()...),
@@ -187,9 +186,9 @@ var rows = []row{
 		[]string{"zoyya dns list", "zoyya dns list --since 1h --find example.com"}},
 
 	// About zoyya.
-	{"agent skill install", v040, "[AGENT]", "Write the Zoyya skill for an AI agent", nil,
+	{"agent skill install", v050, "[AGENT]", "Write the Zoyya skill for an AI agent", nil,
 		[]string{"zoyya agent skill install", "zoyya agent skill install --dry-run"}},
-	{"agent skill uninstall", v040, "[AGENT]", "Remove the Zoyya skill of an AI agent", nil,
+	{"agent skill uninstall", v050, "[AGENT]", "Remove the Zoyya skill of an AI agent", nil,
 		[]string{"zoyya agent skill uninstall", "zoyya agent skill uninstall --dry-run"}},
 	{"agent mcp start", v060, "", "Start the local MCP server", nil,
 		[]string{"zoyya agent mcp start", "zoyya agent mcp start --dry-run"}},
@@ -198,7 +197,7 @@ var rows = []row{
 
 	{"audit list", v010, "", "List the changes to rules, lists and settings", []string{"since", "until", "who"},
 		[]string{"zoyya audit list", "zoyya audit list --who agent --since 7d"}},
-	{"audit show", v040, "NAME", "Show one change in full", nil,
+	{"audit show", v050, "NAME", "Show one change in full", nil,
 		[]string{"zoyya audit show 40", "zoyya audit show 40 -o json"}},
 	{"audit export", v060, "FILE", "Write the record of changes to a file", []string{"since", "until"},
 		[]string{"zoyya audit export audit.json", "zoyya audit export audit.json --since 7d"}},
