@@ -66,14 +66,14 @@ func TestRuleCreateRefusesABareProgramName(t *testing.T) {
 		fields map[string]string
 		hint   string
 	}{
-		{map[string]string{"program": "curl", "action": "deny"}, "command -v curl"},
-		{map[string]string{"program": "python3", "action": "deny"}, "command -v python3"},
+		{map[string]string{"program": "curl", "action": "deny"}, `readlink -f "$(command -v curl)"`},
+		{map[string]string{"program": "python3", "action": "deny"}, `readlink -f "$(command -v python3)"`},
 		{map[string]string{"program": filepath.Join(bin, "python3"), "action": "deny"}, "--program " + filepath.Join(bin, "python3.12")},
-		{map[string]string{"program": "wget", "action": "deny"}, "command -v wget"},
-		{map[string]string{"program": filepath.Join(bin, "curl"), "via": "python3", "action": "deny"}, "--via; `command -v python3`"},
+		{map[string]string{"program": "wget", "action": "deny"}, `readlink -f "$(command -v wget)"`},
+		{map[string]string{"program": filepath.Join(bin, "curl"), "via": "python3", "action": "deny"}, "--via, links followed; `readlink -f \"$(command -v python3)\"`"},
 	} {
 		resp := h.mustCall(createReq(false, c.fields))
-		wantCode(t, resp, out.CodeUsage)
+		wantCode(t, resp, out.RuleInvalid)
 		if !strings.Contains(resp.Error.Hint, c.hint) {
 			t.Errorf("%v: hint %q, want it to name %q", c.fields, resp.Error.Hint, c.hint)
 		}
@@ -95,7 +95,7 @@ func TestRuleEditChecksOnlyTheProgramItSets(t *testing.T) {
 	f := newFx(t, fxOpts{rules: "[[rule]]\nprogram = \"curl\"\naction = \"deny\"\n"})
 	h := start(t, f.config(func(c *Config) { c.ProgramPath = look }), nil)
 	wantCode(t, h.mustCall(editReq(false, "1", map[string]string{"note": "old"})), "")
-	wantCode(t, h.mustCall(editReq(false, "1", map[string]string{"program": "curl"})), out.CodeUsage)
+	wantCode(t, h.mustCall(editReq(false, "1", map[string]string{"program": "curl"})), out.RuleInvalid)
 }
 
 // doctor fails a line naming each rule stored with a program name and no
@@ -139,9 +139,7 @@ func TestRuleCreateRefusesAProgramThatIsNotAnAbsolutePath(t *testing.T) {
 		for _, field := range []string{"program", "via"} {
 			fields := map[string]string{"program": filepath.Join(bin, "curl"), "action": "deny"}
 			fields[field] = v
-			if resp := h.mustCall(createReq(false, fields)); resp.OK {
-				t.Errorf("--%s %s was taken", field, v)
-			}
+			wantCode(t, h.mustCall(createReq(false, fields)), out.RuleInvalid)
 		}
 	}
 	if got := f.read(config.RulesFile); got != twoRules {
@@ -160,7 +158,7 @@ func TestTheProgramPathIsReadOnlyAfterThePermissionCheck(t *testing.T) {
 		c.ProgramPath = func(v string) string { looked++; return look(v) }
 	}), nil)
 	resp := h.mustCall(createReq(false, map[string]string{"program": filepath.Join(bin, "python3"), "action": "deny"}))
-	if resp.OK || resp.Error == nil || resp.Error.Code == string(out.CodeUsage) {
+	if resp.OK || resp.Error == nil || resp.Error.Code == string(out.RuleInvalid) {
 		t.Fatalf("answer %+v", resp.Error)
 	}
 	if strings.Contains(resp.Error.Message+resp.Error.Hint, "python3.12") || looked != 0 {
@@ -178,7 +176,7 @@ func TestImportRefusesAProgramThatMatchesNothing(t *testing.T) {
 		resp := h.mustCall(importReq(false,
 			imp(map[string]string{"host": "a.example", "action": "deny"}),
 			imp(map[string]string{"program": v, "action": "deny"})))
-		wantCode(t, resp, out.CodeUsage)
+		wantCode(t, resp, out.RuleInvalid)
 		if !strings.HasPrefix(resp.Error.Message, "rule 2 of the file: ") {
 			t.Errorf("%s: message %q", v, resp.Error.Message)
 		}
