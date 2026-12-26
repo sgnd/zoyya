@@ -2,6 +2,12 @@
 
 All notable changes to Zoyya are listed here.
 
+## Unreleased
+
+### 🐛 Fixed
+
+- **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old.
+
 ## v0.4.1
 
 A security fix for strict mode. Everyone on v0.4.0 should update.

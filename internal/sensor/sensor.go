@@ -220,6 +220,10 @@ const NamesCompleteCheck = "complete host names"
 // its drop state, and status then says the service is degraded.
 const QueueCheckName = "queue"
 
+// ProgramsCheckName is the doctor line that fails while the sensor's
+// programs do not run; status then says the service is degraded.
+const ProgramsCheckName = "programs"
+
 // Sensor is the platform's eyes.
 type Sensor interface {
 	// Run sees connections and gives each one to sink until ctx ends. It
