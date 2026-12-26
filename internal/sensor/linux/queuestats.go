@@ -81,19 +81,24 @@ func (s *queueStats) count(field *uint64) {
 	s.mu.Unlock()
 }
 
-// switched notes a switch of the full queue's action: err is why it did
-// not go out, or the kernel's refusal; closed says it was a strict mode's.
-// A strict mode's failure stays until a switch goes out.
+// switched notes a switch of the full queue's action toward a strict
+// mode (closed) or an open one: err is why it did not go out, or the
+// kernel's refusal. Only a strict mode's switch that did not take effect
+// leaves enforcement missing; a switch toward an open mode ends that, also
+// when it failed, since an open mode passes a full queue by design.
 func (s *queueStats) switched(closed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch {
-	case err == nil:
-		s.strictPending = nil
-	case closed:
+	if closed && err != nil {
 		s.strictPending = err
+		return
 	}
+	s.strictPending = nil
 }
+
+// opened notes a queue opened with the flags of the mode in force: its
+// full action matches that mode.
+func (s *queueStats) opened() { s.switched(false, nil) }
 
 func (s *queueStats) stop(err error) {
 	s.mu.Lock()

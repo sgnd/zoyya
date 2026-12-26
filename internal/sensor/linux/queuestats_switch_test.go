@@ -38,3 +38,27 @@ func TestAStrictSwitchNotInForceFailsTheQueueLine(t *testing.T) {
 		t.Fatalf("after the way back to an open mode: %+v", c)
 	}
 }
+
+// A queue opened again (a restart) takes the flags of the mode in force:
+// a strict switch that failed before it no longer leaves the line failing.
+func TestARestartedQueueClearsAStrictSwitchNotInForce(t *testing.T) {
+	var s queueStats
+	s.switched(true, errors.New("netlink send: i/o timeout"))
+	s.opened()
+	if c := s.check(); c.Status != sensor.OK {
+		t.Fatalf("after the queue opened again in the mode in force: %+v", c)
+	}
+}
+
+// A failed switch back to an open mode ends a strict switch that was not
+// in force, and marks nothing itself: an open mode passes a full queue by
+// design.
+func TestAFailedSwitchToAnOpenModeIsNotDegraded(t *testing.T) {
+	cause := errors.New("netlink send: i/o timeout")
+	var s queueStats
+	s.switched(true, cause)
+	s.switched(false, cause)
+	if c := s.check(); c.Status != sensor.OK {
+		t.Fatalf("after a failed switch toward an open mode: %+v", c)
+	}
+}

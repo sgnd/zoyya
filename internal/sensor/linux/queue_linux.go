@@ -130,6 +130,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	}
 	q.nf = nf
 	defer nf.Close()
+	stats.opened()
 
 	var workers sync.WaitGroup
 	srcs := make([]*liveSource, 0, queueWorkers)
