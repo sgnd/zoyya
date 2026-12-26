@@ -2,6 +2,21 @@
 
 All notable changes to Zoyya are listed here.
 
+## v0.4.1
+
+A security fix for strict mode. Everyone on v0.4.0 should update.
+
+Semver level: PATCH.
+
+### 🔒 Security
+
+- **A security fix in the sensor:** a change into `silent-deny` or `block-all` sets the queue before the mode is in force, and `zoyya status` says `degraded` while a strict mode is not in force on the queue. The v0.4.0 known issue of the first half second after such a change is gone.
+
+### Known issues
+
+- When `zoyyad` fails to start at boot, the network comes up open in every mode until `zoyyad` runs, as in v0.4.0.
+- Removing the package on a machine without the `nft` command leaves the queue's table in place until the next reboot, as in v0.4.0.
+
 ## v0.4.0
 
 A security update of the Linux program, with one breaking change to `zoyya schema`. Everyone on v0.3.x should update.

@@ -72,6 +72,8 @@ type queueOptions struct {
 	// inject, when set, ends the queue with the error it gives (a test's
 	// reader error).
 	inject <-chan error
+	// length is the packets the kernel holds; 0: queueLen (a test's).
+	length uint32
 }
 
 type queue struct {
@@ -117,7 +119,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		full = s.failState()
 	}
-	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
+	if o.length == 0 {
+		o.length = queueLen
+	}
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: o.length,
 		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(full),
 		WriteTimeout: verdictTimeout})
 	if err != nil {
@@ -125,6 +130,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	}
 	q.nf = nf
 	defer nf.Close()
+	stats.opened()
 
 	var workers sync.WaitGroup
 	srcs := make([]*liveSource, 0, queueWorkers)
@@ -204,8 +210,11 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		watchCtx, endWatch := context.WithCancel(runCtx)
 		watched := make(chan struct{})
+		now := make(chan closeRequest)
+		s.closeNow.Store(&now)
 		go func() {
 			defer close(watched)
+			defer s.closeNow.CompareAndSwap(&now, nil)
 			current := func() (sensor.FailState, string) {
 				f := s.failState()
 				return f, tableFor(f, s.failResolvers()).key()
@@ -213,12 +222,17 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 			followMode(watchCtx, fullActionEvery, ts.key(), current,
 				func(f sensor.FailState) error {
 					q.switchSent.Store(time.Now().UnixNano())
-					if err := setFullAction(nf, o.num, f); err != nil {
+					err := setFullAction(nf, o.num, f)
+					stats.switched(!passesWhenFull(f), err)
+					if err != nil {
 						return err
 					}
 					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
 				},
-				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) })
+				func(err error) {
+					stats.count(&stats.switchFailed)
+					s.logf("zoyyad: queue: %v; fail state %s; tried again", err, failName(s.failState()))
+				}, func() bool { return q.resend.Swap(false) }, now)
 		}()
 		defer func() { endWatch(); <-watched }()
 	}
@@ -294,6 +308,12 @@ func setFullAction(nf *nfqueue.Nfqueue, num uint16, f sensor.FailState) error {
 	}
 	// struct nfgenmsg: family AF_UNSPEC, version 0, res_id the queue (big endian).
 	data := append([]byte{unix.AF_UNSPEC, 0}, binary.BigEndian.AppendUint16(nil, num)...)
+	// The socket keeps the write deadline of the last verdict, which the
+	// queue sets only for its own writes: once that is past, a send without
+	// a deadline of its own times out at once.
+	if err := nf.Con.SetWriteDeadline(time.Now().Add(verdictTimeout)); err != nil {
+		return err
+	}
 	_, err = nf.Con.Send(netlink.Message{
 		Header: netlink.Header{Type: netlink.HeaderType(nfnlSubsysQueue<<8 | nfqnlMsgConfig), Flags: netlink.Request},
 		Data:   append(data, attrs...),
@@ -326,6 +346,7 @@ func (q *queue) readError(err error, fatal func(error)) int {
 		q.stats.count(&q.stats.switchRefused)
 		q.resend.Store(true)
 		if q.s != nil {
+			q.stats.switched(!passesWhenFull(q.s.failState()), err)
 			q.s.logf("zoyyad: queue: the kernel refused the full queue's action: %v; fail state %s; sent again", err, failName(q.s.failState()))
 		}
 		return 0
@@ -746,4 +767,34 @@ func (l *liveSource) kernelAfter(t uint64) snapshot { return l.q.snaps.after(t, 
 
 func (l *liveSource) connectSince(cookie uint64, dst netip.AddrPort, proto uint8, proc sensor.ProcessKey, t uint64, wait time.Duration) (sensor.Event, bool) {
 	return l.s.sends.connectSince(cookie, dst, proto, proc, t, wait)
+}
+
+// CloseFull sets the queue to drop what it cannot hold before a mode whose
+// fail state f is closed is put in force, so no full queue passes a flow
+// in the first half second of a strict mode. It returns once the switch
+// went out, or after closeWait; release lets the queue follow the mode
+// again and must be called once the mode is in force. An open f, or no
+// queue that follows the mode, does nothing. A switch that fails is tried
+// again by the queue's own loop.
+func (s *Sensor) CloseFull(f sensor.FailState) (release func()) {
+	none := func() {}
+	ch := s.closeNow.Load()
+	if !f.Closed || ch == nil {
+		return none
+	}
+	r := closeRequest{f: f, key: tableFor(f, s.failResolvers()).key(),
+		done: make(chan error, 1), release: make(chan struct{})}
+	t := time.NewTimer(closeWait)
+	defer t.Stop()
+	select {
+	case *ch <- r:
+	case <-t.C:
+		return none
+	}
+	select {
+	case <-r.done:
+	case <-t.C:
+	}
+	var once sync.Once
+	return func() { once.Do(func() { close(r.release) }) }
 }

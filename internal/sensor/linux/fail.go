@@ -105,10 +105,19 @@ func undecided(f sensor.FailState) sensor.Verdict {
 func passesWhenFull(f sensor.FailState) bool { return !f.Closed }
 
 // fullActionEvery is how often the queue reads the mode for the action of
-// a full queue. A mode change reaches the kernel within it: for that long
-// after a change into a strict mode a full queue still passes, and after a
-// change out of one it still drops.
+// a full queue. A change out of a strict mode reaches the kernel within it:
+// for that long a full queue still drops. A change into one does not wait
+// for it: zoyyad closes the queue first (Sensor.CloseFull).
 const fullActionEvery = 500 * time.Millisecond
+
+// closeRequest asks the loop of followMode to set the queue to f now, and
+// to answer on done.
+type closeRequest struct {
+	f       sensor.FailState
+	key     string
+	done    chan error    // buffered: the asker may have gone
+	release chan struct{} // closed once the mode is in force
+}
 
 // followMode keeps the queue at the mode in force: current gives its fail
 // state and the key of its table (tableState.key); from applied (the key
@@ -120,14 +129,38 @@ const fullActionEvery = 500 * time.Millisecond
 // every flow would then pass. A switch the kernel refuses comes back to
 // the queue's reader, which keeps the queue and makes again true: the
 // switch is then sent again on the next tick.
+//
+// A request on now is set at once and answered; the loop then waits for
+// its release (the mode is in force) or closeHold. The key it names is the
+// applied one, so the next tick puts the queue back to the mode in force
+// when that mode did not come.
 func followMode(ctx context.Context, every time.Duration, applied string,
-	current func() (sensor.FailState, string), set func(sensor.FailState) error, failed func(error), again func() bool) {
+	current func() (sensor.FailState, string), set func(sensor.FailState) error, failed func(error), again func() bool,
+	now <-chan closeRequest) {
 	tk := time.NewTicker(every)
 	defer tk.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case r := <-now:
+			err := set(r.f)
+			if err == nil {
+				applied = r.key
+			} else {
+				failed(fmt.Errorf("closing the queue before a strict mode: %w", err))
+			}
+			r.done <- err
+			// Until the mode is in force, the mode read would be the one
+			// before: wait, so the next tick does not open the queue again.
+			hold := time.NewTimer(closeHold)
+			select {
+			case <-r.release:
+			case <-hold.C:
+			case <-ctx.Done():
+			}
+			hold.Stop()
+			continue
 		case <-tk.C:
 		}
 		f, key := current()
@@ -156,7 +189,8 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), and sudo nft delete table inet zoyya when zoyyad stopped in a strict mode left its table, or reboot; then fix or remove zoyyad"),
 		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
-			"also loopback and DNS; it passes in silent-allow; a mode change reaches the queue within half a second; "+
+			"also loopback and DNS; it passes in silent-allow; a change into a strict mode sets the queue before the mode is in force, "+
+			"and a change out of one reaches it within half a second; "+
 			"a queue that ends in a strict mode holds the fail state at once and keeps its table, which drops new flows but the allow list, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts zoyyad"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+
 			"and is ready only once its fail state is in force"),
@@ -168,3 +202,12 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("containers", "connections of a container with its own network namespace are not held for a decision"),
 	}
 }
+
+// closeWait bounds how long CloseFull waits for the queue to take its
+// switch, and closeHold how long the queue then waits for the mode to be
+// in force before it follows the mode again: neither may hold a mode
+// change for long when the queue is stuck.
+const (
+	closeWait = time.Second
+	closeHold = 2 * time.Second
+)

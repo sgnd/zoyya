@@ -124,6 +124,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	if err != nil {
 		return err
 	}
+	closeBeforeStrict(cfg, sen)
 	sctx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() {
@@ -193,19 +194,39 @@ func waitArmed(ctx context.Context, sen sensor.Sensor) {
 // (the mode that comes back while block-all waits for its confirmation);
 // and allow-dns and allow-localhost.
 func policyOf(cfg *config.Store) func() daemon.Policy {
-	return func() daemon.Policy {
-		snap := cfg.Current()
-		on := func(key string) bool {
-			v, ok := snap.Settings().Get(key)
-			return ok && v.Text == "on"
-		}
-		return daemon.Policy{
-			Mode:           config.ModeInForce(snap.Mode()),
-			FailClosed:     config.FailAction(config.ModeInForce(snap.FailMode())) == "closed",
-			AllowDNS:       on("allow-dns"),
-			AllowLocalhost: on("allow-localhost"),
-		}
+	return func() daemon.Policy { return policyIn(cfg.Current()) }
+}
+
+// policyIn is what the mode in force in snap and its switches ask.
+func policyIn(snap *config.Snapshot) daemon.Policy {
+	on := func(key string) bool {
+		v, ok := snap.Settings().Get(key)
+		return ok && v.Text == "on"
 	}
+	return daemon.Policy{
+		Mode:           config.ModeInForce(snap.Mode()),
+		FailClosed:     config.FailAction(config.ModeInForce(snap.FailMode())) == "closed",
+		AllowDNS:       on("allow-dns"),
+		AllowLocalhost: on("allow-localhost"),
+	}
+}
+
+// closeBeforeStrict has sen close its queue before a snapshot whose fail
+// state is closed is put in force over one whose fail state is open, so a
+// full queue passes nothing once a strict mode is reported active. The ways
+// back to an open state are not held: the queue follows them on its own.
+func closeBeforeStrict(cfg *config.Store, sen sensor.Sensor) {
+	c, ok := sen.(sensor.FullCloser)
+	if !ok {
+		return
+	}
+	cfg.OnSwap(func(prev, next *config.Snapshot) func() {
+		if !config.ClosesFail(prev, next) {
+			return nil
+		}
+		p := policyIn(next)
+		return c.CloseFull(sensor.FailState{Closed: true, AllowDNS: p.AllowDNS, AllowLocalhost: p.AllowLocalhost})
+	})
 }
 
 // heartbeat is what the decision loop (Observer.Run) tells after each
