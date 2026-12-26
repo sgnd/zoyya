@@ -379,6 +379,29 @@ type Store struct {
 	manApplied uint64 // the number of the answer in force
 	rollback   *rollback
 	cur        atomic.Pointer[Snapshot]
+	// beforeSwap, when set, runs before a new snapshot is put in force
+	// (OnSwap).
+	beforeSwap func(prev, next *Snapshot) (after func())
+}
+
+// ClosesFail tells whether putting next in force over prev turns the fail
+// action closed: the mode whose fail state holds fails closed in next and
+// did not in prev (or there was no prev). A block-all that waits for its
+// confirmation keeps the fail state of the mode that comes back, so it
+// closes only once confirmed.
+func ClosesFail(prev, next *Snapshot) bool {
+	closed := func(s *Snapshot) bool { return FailAction(ModeInForce(s.FailMode())) == "closed" }
+	return closed(next) && (prev == nil || !closed(prev))
+}
+
+// OnSwap sets f to run before each new snapshot is put in force, under the
+// store's lock: zoyyad closes the queue there before a strict mode is
+// reported active. f returns what runs once the snapshot is in force, or
+// nil. f must not call the store's writers.
+func (s *Store) OnSwap(f func(prev, next *Snapshot) (after func())) {
+	s.mu.Lock()
+	s.beforeSwap = f
+	s.mu.Unlock()
 }
 
 // managedAnswer is one answer of the managed source. seq numbers the
@@ -766,6 +789,11 @@ func (s *Store) publish() {
 	}
 	if prev != nil {
 		snap.gen = prev.gen + 1
+	}
+	if s.beforeSwap != nil {
+		if after := s.beforeSwap(prev, snap); after != nil {
+			defer after()
+		}
 	}
 	s.cur.Store(snap)
 }

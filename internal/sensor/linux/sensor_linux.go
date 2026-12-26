@@ -125,6 +125,9 @@ type Sensor struct {
 	log io.Writer
 	// sends are the recent sends with an address, for the queue's join.
 	sends *sends
+	// closeNow takes the requests of CloseFull while a queue follows the
+	// mode; nil while none does.
+	closeNow atomic.Pointer[chan closeRequest]
 }
 
 // liveMaps are the maps of the object that Checks, Socket, KernelSockets
