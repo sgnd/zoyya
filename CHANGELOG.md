@@ -16,6 +16,10 @@ All notable changes to Zoyya are listed here.
 
 - **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
 
+### 🐛 Fixed
+
+- **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old.
+
 ## v0.4.1
 
 A security fix for strict mode. Everyone on v0.4.0 should update.

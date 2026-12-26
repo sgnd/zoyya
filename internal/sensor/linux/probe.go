@@ -3,9 +3,12 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"strings"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -97,10 +100,23 @@ var helperNames = map[asm.BuiltinFunc]string{
 const kernelFix = "Zoyya's sensor needs Linux 5.9 or later with kernel BTF, cgroup v2 and this feature; " +
 	"until it has them, Zoyya sees no connection on this system"
 
+// capabilityFix is the fix when the kernel refuses zoyyad's probes: the
+// service lacks a capability, the kernel may well have every feature.
+const capabilityFix = "zoyyad needs the capabilities CAP_BPF, CAP_PERFMON and CAP_NET_ADMIN to load its programs; " +
+	"see what its service is given with `systemctl show -p CapabilityBoundingSet zoyyad`, remove any drop-in " +
+	"that narrows it (`systemctl cat zoyyad` names them), then restart zoyyad"
+
 // probe checks every feature, in a fixed order, and returns one check per
-// feature and the names of the missing ones.
-func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []string) {
+// feature and the names of the missing ones. A probe the kernel refuses
+// (EPERM, EACCES) does not tell whether the feature is there: such probes
+// give one "permission" line, after the others, and denied.
+func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []string, denied bool) {
+	refused := 0
 	add := func(name, has, lacks string, err error) {
+		if errors.Is(err, fs.ErrPermission) {
+			refused++
+			return
+		}
 		c := sensor.Check{Name: name, Status: sensor.OK, Message: has}
 		switch {
 		case errors.Is(err, ebpf.ErrNotSupported):
@@ -137,5 +153,35 @@ func probe(k kernelFeatures, cgroup string) (checks []sensor.Check, missing []st
 				"program type "+pt.name+" lacks helper "+h, k.Helper(pt.typ, fn))
 		}
 	}
-	return checks, missing
+	if refused > 0 {
+		checks = append(checks, sensor.Check{Name: "permission", Status: sensor.Fail, Fix: capabilityFix,
+			Message: fmt.Sprintf("zoyyad may not load eBPF programs: %d probe(s) of the sensor were refused (operation not permitted)", refused)})
+	}
+	return checks, missing, refused > 0
+}
+
+// startProbe probes the features for the sensor's start. When the sensor
+// cannot start it returns why, and its checks end with a failed programs
+// line.
+func startProbe(k kernelFeatures, cgroup string) ([]sensor.Check, error) {
+	checks, missing, denied := probe(k, cgroup)
+	var err error
+	switch {
+	case denied:
+		err = out.Errf(out.ServiceDenied, "run `zoyya doctor` to see which capability zoyyad needs",
+			"zoyyad may not load eBPF programs (operation not permitted): its service lacks a capability")
+	case len(missing) > 0:
+		err = out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
+			"the sensor cannot run on this kernel: it lacks %s", strings.Join(missing, ", "))
+	default:
+		return checks, nil
+	}
+	return append(checks, programsDownCheck(err)), err
+}
+
+// programsDownCheck is the failed programs line, with why they do not run.
+func programsDownCheck(err error) sensor.Check {
+	return sensor.Check{Name: sensor.ProgramsCheckName, Status: sensor.Fail,
+		Message: "the sensor's programs do not run: " + err.Error(),
+		Fix:     "put right the cause named here, then restart zoyyad"}
 }

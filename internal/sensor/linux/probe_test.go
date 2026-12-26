@@ -3,10 +3,13 @@ package linux
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/asm"
+	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -84,7 +87,7 @@ var allPresent = []sensor.Check{
 }
 
 func TestProbeListsEveryFeatureInOrder(t *testing.T) {
-	got, missing := probe(fakeKernel{}, "/sys/fs/cgroup")
+	got, missing, _ := probe(fakeKernel{}, "/sys/fs/cgroup")
 	if len(missing) != 0 {
 		t.Fatalf("missing %v", missing)
 	}
@@ -106,7 +109,7 @@ func TestProbeNamesWhatIsMissing(t *testing.T) {
 		"RawTracepoint FnCurrentTaskUnderCgroup": ebpf.ErrNotSupported,
 		"RingBuf":                                errors.New("operation not permitted"),
 	}}
-	got, missing := probe(k, "/sys/fs/cgroup")
+	got, missing, _ := probe(k, "/sys/fs/cgroup")
 	want := []string{"map type ringbuf", "helper bpf_get_current_task in cgroup_sock_addr",
 		"helper bpf_current_task_under_cgroup in raw_tracepoint"}
 	if fmt.Sprint(missing) != fmt.Sprint(want) {
@@ -134,7 +137,7 @@ func TestProbeNamesWhatIsMissing(t *testing.T) {
 // nothing.
 func TestProbeOnAKernelWithoutSockRelease(t *testing.T) {
 	k := fakeKernel{missing: map[string]error{"CGroupSock CgroupInetSockRelease": ebpf.ErrNotSupported}}
-	got, missing := probe(k, "/sys/fs/cgroup")
+	got, missing, _ := probe(k, "/sys/fs/cgroup")
 	if fmt.Sprint(missing) != "[hook cgroup/sock_release]" {
 		t.Fatalf("missing %v", missing)
 	}
@@ -153,7 +156,7 @@ func TestProbeOnAKernelWithoutSockRelease(t *testing.T) {
 // whose programs outlive zoyyad; the probe names the missing links, so the
 // sensor attaches nothing and doctor says why.
 func TestProbeOnAKernelWithoutCgroupLinks(t *testing.T) {
-	got, missing := probe(fakeKernel{missing: map[string]error{"cgroup link": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
+	got, missing, _ := probe(fakeKernel{missing: map[string]error{"cgroup link": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
 	if fmt.Sprint(missing) != "[cgroup links]" {
 		t.Fatalf("missing %v", missing)
 	}
@@ -184,8 +187,71 @@ func TestProbeMarks(t *testing.T) {
 	if err == nil || errors.Is(err, errNoMarks) || err.Error() != "the probe for bpf_sk_storage_get in cgroup_sock_addr failed: operation not permitted" {
 		t.Fatalf("a probe that failed: %v", err)
 	}
-	_, missing := probe(fakeKernel{missing: map[string]error{"CGroupSockAddr FnSkStorageGet": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
+	_, missing, _ := probe(fakeKernel{missing: map[string]error{"CGroupSockAddr FnSkStorageGet": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
 	if len(missing) != 0 {
 		t.Fatalf("the sensor would not run without marks: missing %v", missing)
+	}
+}
+
+// A probe the kernel refuses (EPERM, EACCES) says nothing about the
+// kernel: zoyyad lacks a capability. Those features are not missing, and
+// the many refusals give one line whose fix names the capabilities.
+func TestProbeTellsARefusalFromAMissingFeature(t *testing.T) {
+	k := fakeKernel{missing: map[string]error{
+		"CGroupSockAddr":                  fmt.Errorf("load program: %w", syscall.EPERM),
+		"CGroupSock FnGetSocketCookie":    syscall.EACCES,
+		"RawTracepoint FnProbeReadKernel": fmt.Errorf("probe: %w", syscall.EPERM),
+	}}
+	got, missing, denied := probe(k, "/sys/fs/cgroup")
+	if len(missing) != 0 {
+		t.Fatalf("missing %v: a refused probe is not a missing feature", missing)
+	}
+	if !denied {
+		t.Fatal("not denied")
+	}
+	var fails []sensor.Check
+	for _, c := range got {
+		if c.Status != sensor.OK {
+			fails = append(fails, c)
+		}
+	}
+	if len(fails) != 1 {
+		t.Fatalf("%d failed lines, want one: %+v", len(fails), fails)
+	}
+	c := fails[0]
+	if c.Name != "permission" || c.Fix == kernelFix || strings.Contains(c.Fix, "Linux") ||
+		!strings.Contains(c.Fix, "CAP_BPF") || !strings.Contains(c.Message, "not permitted") ||
+		!strings.Contains(c.Message, "3 ") || strings.Contains(c.Message, "lacks") {
+		t.Errorf("%+v", c)
+	}
+}
+
+// When the probe stops the sensor, the sensor's programs line fails too,
+// and the error does not blame the kernel for a refusal.
+func TestAFailedProbeRecordsTheProgramsLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code out.Code
+	}{
+		{"missing", ebpf.ErrNotSupported, out.PlatformUnsupported},
+		{"refused", syscall.EPERM, out.ServiceDenied},
+	} {
+		checks, err := startProbe(fakeKernel{missing: map[string]error{"CGroupSockAddr": tc.err}}, "/sys/fs/cgroup")
+		var oe *out.Error
+		if !errors.As(err, &oe) || oe.Code != string(tc.code) {
+			t.Fatalf("%s: err %v, want %s", tc.name, err, tc.code)
+		}
+		if tc.name == "refused" && strings.Contains(err.Error(), "kernel") {
+			t.Errorf("%s: %v blames the kernel", tc.name, err)
+		}
+		last := checks[len(checks)-1]
+		if last.Name != sensor.ProgramsCheckName || last.Status != sensor.Fail {
+			t.Errorf("%s: last line %+v, want a failed programs line", tc.name, last)
+		}
+	}
+	checks, err := startProbe(fakeKernel{}, "/sys/fs/cgroup")
+	if err != nil || len(checks) != len(allPresent) {
+		t.Fatalf("all present: %v, %d checks", err, len(checks))
 	}
 }
