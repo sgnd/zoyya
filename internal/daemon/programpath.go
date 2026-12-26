@@ -66,8 +66,8 @@ func (s *Server) refuseShape(field, v string) *out.Error {
 		return nil
 	}
 	name := strings.TrimRight(filepath.Base(v), "/")
-	return out.Usage("--%s %s: a program is known here by its full path, such as /usr/bin/curl, so this matches no program", field, v).
-		WithHint(fmt.Sprintf("give the full path of the program to --%s; `command -v %s` prints it", field, name))
+	return out.Errf(out.RuleInvalid, "", "--%s %s: a program is known here by its full path, such as /usr/bin/curl, so this matches no program", field, v).
+		WithHint(fmt.Sprintf("give the full path of the program to --%s, links followed; `readlink -f \"$(command -v %s)\"` prints it", field, name))
 }
 
 // refuseLink refuses a full path that is a link, since a connection shows
@@ -79,7 +79,7 @@ func (s *Server) refuseLink(field, v string) *out.Error {
 		return nil
 	}
 	if found := s.cfg.ProgramPath(v); found != "" && found != v {
-		return out.Usage("--%s %s is a link to %s, and a connection shows the program it leads to", field, v, found).
+		return out.Errf(out.RuleInvalid, "", "--%s %s is a link to %s, and a connection shows the program it leads to", field, v, found).
 			WithHint(fmt.Sprintf("give the full path: --%s %s", field, found))
 	}
 	return nil
@@ -147,7 +147,7 @@ func (s *Server) checkBarePrograms(snap *config.Snapshot) api.Check {
 	}
 	fix := "give each the full path of its program"
 	if local != "" {
-		fix += ", as " + local + " does; `command -v <name>` prints it"
+		fix += ", as " + local + " does; `readlink -f \"$(command -v <name>)\"` prints it"
 	}
 	return fail(name, strings.Join(bad, "; ")+" without its full path, so it matches no program: a connection shows the full path", fix)
 }
