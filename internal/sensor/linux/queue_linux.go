@@ -221,7 +221,9 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 			followMode(watchCtx, fullActionEvery, ts.key(), current,
 				func(f sensor.FailState) error {
 					q.switchSent.Store(time.Now().UnixNano())
-					if err := setFullAction(nf, o.num, f); err != nil {
+					err := setFullAction(nf, o.num, f)
+					stats.switched(!passesWhenFull(f), err)
+					if err != nil {
 						return err
 					}
 					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
@@ -343,6 +345,7 @@ func (q *queue) readError(err error, fatal func(error)) int {
 		q.stats.count(&q.stats.switchRefused)
 		q.resend.Store(true)
 		if q.s != nil {
+			q.stats.switched(!passesWhenFull(q.s.failState()), err)
 			q.s.logf("zoyyad: queue: the kernel refused the full queue's action: %v; fail state %s; sent again", err, failName(q.s.failState()))
 		}
 		return 0

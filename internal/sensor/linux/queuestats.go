@@ -43,6 +43,10 @@ type queueStats struct {
 	// switchRefused: switches the kernel refused; it kept the earlier
 	// action, and the switch is sent again.
 	switchRefused uint64
+	// strictPending is why the full queue's action of a strict mode has
+	// not taken effect yet: the full queue still passes. nil once a switch
+	// went out.
+	strictPending error
 	latencies     [latencyKept]time.Duration
 	n             int // latencies written, up to latencyKept
 	next          int
@@ -75,6 +79,20 @@ func (s *queueStats) count(field *uint64) {
 	s.mu.Lock()
 	*field++
 	s.mu.Unlock()
+}
+
+// switched notes a switch of the full queue's action: err is why it did
+// not go out, or the kernel's refusal; closed says it was a strict mode's.
+// A strict mode's failure stays until a switch goes out.
+func (s *queueStats) switched(closed bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case err == nil:
+		s.strictPending = nil
+	case closed:
+		s.strictPending = err
+	}
 }
 
 func (s *queueStats) stop(err error) {
@@ -139,6 +157,11 @@ func (s *queueStats) check() sensor.Check {
 	}
 	if s.switchRefused > 0 {
 		msg += fmt.Sprintf("; the kernel refused the full queue's action %d time(s) and kept the one before; sent again", s.switchRefused)
+	}
+	if s.strictPending != nil {
+		return sensor.Check{Name: queueCheckName, Status: sensor.Fail,
+			Message: "the strict mode is not in force on the queue, so a full queue still passes: " + s.strictPending.Error() +
+				"; tried again every half second; " + msg}
 	}
 	return sensor.Check{Name: queueCheckName, Status: sensor.OK, Message: msg}
 }
