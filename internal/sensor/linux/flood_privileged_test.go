@@ -401,28 +401,45 @@ func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
 	}
 }
 
-// On a kernel that refuses conntrack labels the queue still runs, with
-// one lane for root as v0.4.0 had: root's flows are decided, none is
-// placed by its unit, and doctor names the missing option.
+// On a kernel without conntrack labels, or without conntrack for the
+// queue, the queue still runs, in an open and in a strict mode, with one
+// lane for root as v0.4.0 had: root's flows are decided, none is placed
+// by its unit, and doctor names what the kernel lacks.
 func TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns(t *testing.T) {
-	path, cg := testCgroup(t)
-	c := startFlows(t, cg)
-	d := &slowDecider{asked: map[uint32]int{}}
-	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), d, discard{}, func(o *queueOptions) { o.noLabels = true })
-	svc := unitCgroup(t, path, "svc.service")
-	snd := startSend(t, c, svc, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=10")
-	r := snd.wait(t)
-	time.Sleep(200 * time.Millisecond) // the last verdicts
-	decided := d.count(snd.cmd.Process.Pid)
-	msg := checkOf(s, queueCheckName).Message
-	t.Logf("%d sent, %d decided; doctor: %s", r.Sent, decided, msg)
-	if !strings.Contains(msg, "share one lane of the queue: the kernel lacks CONFIG_NF_CONNTRACK_LABELS") {
-		t.Fatalf("doctor does not name the missing option: %q", msg)
-	}
-	if strings.Contains(msg, "in their unit's lane") {
-		t.Fatalf("root's flows placed by unit without labels: %q", msg)
-	}
-	if decided < r.Sent*9/10 {
-		t.Fatalf("%d of %d root flows decided", decided, r.Sent)
+	for _, tc := range []struct {
+		name   string
+		tweak  func(*queueOptions)
+		lacks  string
+		closed bool
+	}{
+		{"no labels, open", func(o *queueOptions) { o.noLabels = true }, "CONFIG_NF_CONNTRACK_LABELS", false},
+		{"no labels, strict", func(o *queueOptions) { o.noLabels = true }, "CONFIG_NF_CONNTRACK_LABELS", true},
+		{"no conntrack, open", func(o *queueOptions) { o.noConntrack = true }, "conntrack for the queue", false},
+		{"no conntrack, strict", func(o *queueOptions) { o.noConntrack = true }, "conntrack for the queue", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			d := &slowDecider{asked: map[uint32]int{}}
+			p := &policySink{}
+			p.set(sensor.FailState{Closed: tc.closed})
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), d, p, tc.tweak)
+			svc := unitCgroup(t, path, "svc.service")
+			snd := startSend(t, c, svc, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=10")
+			r := snd.wait(t)
+			time.Sleep(200 * time.Millisecond) // the last verdicts
+			decided := d.count(snd.cmd.Process.Pid)
+			msg := checkOf(s, queueCheckName).Message
+			t.Logf("%d sent, %d decided; doctor: %s", r.Sent, decided, msg)
+			if !strings.Contains(msg, "share one lane of the queue: the kernel lacks "+tc.lacks) {
+				t.Fatalf("doctor does not name what the kernel lacks: %q", msg)
+			}
+			if strings.Contains(msg, "in their unit's lane") {
+				t.Fatalf("root's flows placed by unit: %q", msg)
+			}
+			if decided < r.Sent*9/10 {
+				t.Fatalf("%d of %d root flows decided", decided, r.Sent)
+			}
+		})
 	}
 }
