@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"github.com/cilium/ebpf"
@@ -184,4 +185,16 @@ func programsDownCheck(err error) sensor.Check {
 	return sensor.Check{Name: sensor.ProgramsCheckName, Status: sensor.Fail,
 		Message: "the sensor's programs do not run: " + err.Error(),
 		Fix:     "put right the cause named here, then restart zoyyad"}
+}
+
+// mergeChecks adds c to checks. A programs line replaces the one before
+// it, so doctor shows only whether the programs run now.
+func mergeChecks(checks []sensor.Check, c ...sensor.Check) []sensor.Check {
+	for _, n := range c {
+		if n.Name == sensor.ProgramsCheckName {
+			checks = slices.DeleteFunc(checks, func(o sensor.Check) bool { return o.Name == sensor.ProgramsCheckName })
+		}
+		checks = append(checks, n)
+	}
+	return checks
 }

@@ -255,3 +255,21 @@ func TestAFailedProbeRecordsTheProgramsLine(t *testing.T) {
 		t.Fatalf("all present: %v, %d checks", err, len(checks))
 	}
 }
+
+// The programs line says only how the programs are now: a failure after a
+// good start replaces the passing line, and a good start after a failure
+// replaces the failed one. Other lines stay as they were.
+func TestTheProgramsLineIsOnlyTheCurrentOne(t *testing.T) {
+	up := sensor.Check{Name: sensor.ProgramsCheckName, Status: sensor.OK, Message: "up"}
+	down := programsDownCheck(errors.New("gone"))
+	other := sensor.Check{Name: "pin folder", Status: sensor.OK}
+	checks := mergeChecks(nil, other, up)
+	checks = mergeChecks(checks, down)
+	if len(checks) != 2 || checks[0] != other || checks[1] != down {
+		t.Fatalf("after the fall %+v", checks)
+	}
+	checks = mergeChecks(checks, up)
+	if len(checks) != 2 || checks[1] != up {
+		t.Fatalf("after the restart %+v", checks)
+	}
+}
