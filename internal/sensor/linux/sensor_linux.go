@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -230,13 +229,12 @@ func (s *Sensor) Checks() []sensor.Check {
 func (s *Sensor) addChecks(c ...sensor.Check) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.checks = append(s.checks, c...)
+	s.checks = mergeChecks(s.checks, c...)
 }
 
 // failed records why the programs do not run, and returns err.
 func (s *Sensor) failed(err error) error {
-	s.addChecks(sensor.Check{Name: "programs", Message: "the sensor's programs do not run: " + err.Error(),
-		Fix: "put right the cause named here, then restart zoyyad"})
+	s.addChecks(programsDownCheck(err))
 	return err
 }
 
@@ -334,11 +332,10 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 // run is Run's work once the policy is set and the start holds.
 func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	k := runningKernel{}
-	checks, missing := probe(k, s.cgroup)
+	checks, err := startProbe(k, s.cgroup)
 	s.addChecks(checks...)
-	if len(missing) > 0 {
-		return out.Errf(out.PlatformUnsupported, "run `zoyya doctor` to see what the kernel lacks",
-			"the sensor cannot run on this kernel: it lacks %s", strings.Join(missing, ", "))
+	if err != nil {
+		return err
 	}
 	marksErr := probeMarks(k)
 	namesErr := probeNames(k)

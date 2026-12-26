@@ -266,7 +266,7 @@ func TestProbeNames(t *testing.T) {
 		t.Errorf("a failed probe: %v", err)
 	}
 	// The sensor's required features do not include them.
-	checks, missing := probe(fakeKernel{missing: map[string]error{"CGroupSKB": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
+	checks, missing, _ := probe(fakeKernel{missing: map[string]error{"CGroupSKB": ebpf.ErrNotSupported}}, "/sys/fs/cgroup")
 	if len(missing) != 0 {
 		t.Fatalf("missing %v: names are optional", missing)
 	}

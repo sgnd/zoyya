@@ -116,7 +116,7 @@ var rows = []row{
 	{"rule create", v030, "", "Create a rule for a program, a host or a port", append([]string{"connection"}, tier.RuleFields()...),
 		[]string{
 			"zoyya rule create --program Spotify --action deny",
-			"zoyya rule create --program curl --host example.com --action deny --dry-run",
+			"zoyya rule create --program /usr/bin/curl --host example.com --action deny --dry-run",
 			"zoyya rule create --connection 12 --action deny",
 		}},
 	{"rule edit", v030, "NAME", "Change a rule, or switch it off or on", tier.RuleEditFlags(),

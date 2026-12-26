@@ -223,12 +223,13 @@ func modeWait(snap *config.Snapshot) *api.ModeWait {
 	return &api.ModeWait{To: string(to), At: at}
 }
 
-// serviceState is "degraded" while the sensor's queue line fails (a queue
-// that ended holds a strict mode in its drop state), else "running".
+// serviceState is "degraded" while the sensor's programs line fails (the
+// sensor does not run, in any mode) or its queue line fails (a queue that
+// ended holds a strict mode in its drop state), else "running".
 func (s *Server) serviceState() string {
 	if s.cfg.Sensor != nil {
 		for _, c := range s.cfg.Sensor.Checks() {
-			if c.Name == sensor.QueueCheckName && c.Status == sensor.Fail {
+			if (c.Name == sensor.QueueCheckName || c.Name == sensor.ProgramsCheckName) && c.Status == sensor.Fail {
 				return "degraded"
 			}
 		}

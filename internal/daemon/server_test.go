@@ -806,3 +806,22 @@ func TestNewRefusesMaxConnsOne(t *testing.T) {
 		t.Fatalf("New with MaxConns 1: %v, want the MaxConns error", err)
 	}
 }
+
+// A sensor whose programs do not run is down, in every mode: status says
+// the service is degraded, not running.
+func TestSensorProgramsDownMakeTheServiceDegraded(t *testing.T) {
+	for _, tc := range []struct {
+		status sensor.Status
+		want   string
+	}{
+		{sensor.Fail, "degraded"},
+		{sensor.OK, "running"},
+	} {
+		h := start(t, Config{Ancestors: noAgent, Sensor: &sensor.Fake{Found: []sensor.Check{
+			{Name: sensor.ProgramsCheckName, Status: tc.status, Message: "x"},
+		}}}, nil)
+		if sd := statusOf(t, h.mustCall(request("status", false))); sd.Service != tc.want {
+			t.Errorf("programs status %d: service %q, want %q", tc.status, sd.Service, tc.want)
+		}
+	}
+}

@@ -60,7 +60,7 @@ The rules are in `/etc/zoyya/rules.toml`. A rule names a program (`--program`, a
 
 | Command | What it does | Who |
 |---|---|---|
-| `sudo zoyya rule create --program curl --host tracker.example --action deny` | Adds a rule at the end of the file, and prints the command that removes it again, by the rule's id. `--expires 5m` (or `2h`, `1d12h`, or an end time) makes it temporary: the file holds its end time, and it no longer applies after it | root, also an AI agent for a rule that tightens; a person for an allow rule, and for a deny or ask rule for every program whose destination is not narrow (see below) |
+| `sudo zoyya rule create --program /usr/bin/curl --host tracker.example --action deny` | Adds a rule at the end of the file, and prints the command that removes it again, by the rule's id. `--expires 5m` (or `2h`, `1d12h`, or an end time) makes it temporary: the file holds its end time, and it no longer applies after it | root, also an AI agent for a rule that tightens; a person for an allow rule, and for a deny or ask rule for every program whose destination is not narrow (see below) |
 | `sudo zoyya rule edit 3 --port 443` | Changes the fields named, or switches the rule off (`--off`) or on (`--off=false`), and prints the command that puts it back | root, also an AI agent for `--note` and `--protected`; a person for every other field and for `--off` |
 | `sudo zoyya rule remove 3` | Removes one rule or more, and prints the commands that create them again; such a rule comes back at the end of the file, which changes only the order of rules that tie, since the order in which rules win comes from what they match | root, also an AI agent for a rule that allows, hides or notifies; a person for a deny or an ask rule |
 | `zoyya rule list` | Lists the rules in the order in which they win, each with its fields as flags; `--kind user` shows only the rules of this computer, `--find` only those whose fields hold the text | anyone |
@@ -131,8 +131,8 @@ gh attestation verify FILE --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.githu
 ```
 
 ```
-sudo apt install ./zoyya_0.4.1_amd64.deb          # Debian, Ubuntu
-sudo dnf install ./zoyya-0.4.1-1.x86_64.rpm       # Fedora, RHEL and the like
+sudo apt install ./zoyya_0.4.2_amd64.deb          # Debian, Ubuntu
+sudo dnf install ./zoyya-0.4.2-1.x86_64.rpm       # Fedora, RHEL and the like
 sudo zoyya service install
 ```
 

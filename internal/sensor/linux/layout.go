@@ -273,7 +273,7 @@ func programsCheck(cgroup string, p *pinFolders) sensor.Check {
 	} else {
 		msg += "; they are pinned in " + p.maps() + ", so they stay attached while zoyyad restarts"
 	}
-	return sensor.Check{Name: "programs", Status: sensor.OK, Message: msg}
+	return sensor.Check{Name: sensor.ProgramsCheckName, Status: sensor.OK, Message: msg}
 }
 
 // retireCheck is the doctor line of the removal of older pins after a
