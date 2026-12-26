@@ -161,6 +161,33 @@ func (s *Store) writeBack() {
 	s.rules.state.Problems = slices.Compact(s.rules.state.Problems)
 }
 
+// writeIDs writes the rules in force back into rules.toml when they differ
+// from the file only by the ids a hand edit was given (a file from before
+// rules had ids, or a rule added or kept without one), so the ids in the
+// file are the ones commands and undo lines name. The audit row of the edit
+// already names the content with its ids. A file with parts held is left as
+// it is: writing it back would erase them. The caller holds s.mu.
+func (s *Store) writeIDs() {
+	st := s.rules.state
+	if st.From != FromFile || len(st.Held) != 0 {
+		return
+	}
+	data, err := rules.Marshal(s.rules.applied)
+	if err != nil || hashOf(data) == st.Hash {
+		return
+	}
+	if _, err := commit(s, &s.rules, rulesFormat, data, st.Hash); err != nil {
+		st.Problems = append(st.Problems, "rule ids not written into rules.toml: "+err.Error())
+		s.rules.state = st
+		return
+	}
+	for _, p := range st.Problems {
+		if !slices.Contains(s.rules.state.Problems, p) {
+			s.rules.state.Problems = append(s.rules.state.Problems, p)
+		}
+	}
+}
+
 // startRollback makes a hand edit that switched the mode to block-all wait
 // for its confirmation. The caller holds s.mu.
 func (s *Store) startRollback(base rules.Set) {
@@ -310,11 +337,14 @@ type format[T any] struct {
 	// kept turns the content in force into the last good copy, and into the
 	// base a hand edit is judged against; nil keeps it as it is.
 	kept func(s *Store, v T) T
+	// ids names the parts of content read from the file that have no id,
+	// keeping the id a like part of base has; nil names nothing.
+	ids func(base, v T) T
 }
 
 var rulesFormat = format[rules.Set]{
 	name: RulesFile, max: rules.MaxFileBytes,
-	parse: rules.Parse, marshal: rules.Marshal, split: splitEdit,
+	parse: rules.Parse, marshal: rules.Marshal, split: splitEdit, ids: nameRules,
 	// silent-deny and no allow rule: nothing passes that no rule allows.
 	strict: rules.Set{Mode: rules.ModeSilentDeny},
 	kept: func(s *Store, v rules.Set) rules.Set {
@@ -509,6 +539,7 @@ func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswe
 			before = startBase(rulesFormat, base, haveBase)
 		}
 		recordFile(ctx, s, &s.rules, rulesFormat, ByFile, CommandHandEdit, before, nil)
+		s.writeIDs()
 		switch {
 		case s.rollback != nil:
 			s.settleRollback()
@@ -626,6 +657,9 @@ func load[T any](s *Store, t *tracked[T], f format[T], start, force bool) (chang
 	default:
 		t.applied, st.Held = f.split(base, next)
 		st.From = FromFile
+	}
+	if st.From == FromFile && f.ids != nil {
+		t.applied = f.ids(base, t.applied)
 	}
 	if r.absent && err == nil && len(st.Held) == 0 {
 		st.From = FromDefault

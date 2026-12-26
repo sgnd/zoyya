@@ -67,7 +67,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		} else {
 			have[key] = true
 		}
-		if r.ID, err = newRuleID(next); err != nil {
+		if r.ID, err = rules.NewID(next); err != nil {
 			return Need{}, out.Errf(out.ServiceDenied, "run it again", "zoyyad could not name the rule")
 		}
 		next.Rules = append(next.Rules, r)

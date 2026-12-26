@@ -2,6 +2,12 @@
 
 All notable changes to Zoyya are listed here.
 
+## Unreleased
+
+### 🔧 Changed
+
+- **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
+
 ## v0.4.0
 
 A security update of the Linux program, with one breaking change to `zoyya schema`. Everyone on v0.3.x should update.
