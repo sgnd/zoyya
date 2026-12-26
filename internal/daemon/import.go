@@ -44,6 +44,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	data := api.ImportData{RuleWriteData: api.RuleWriteData{Rules: []api.RuleData{}, Undo: []string{}}}
 	var ids, shown []string
+	var programs []programField
 	allows := 0
 	for i, ir := range a.Rules {
 		at := func(oe *out.Error) *out.Error {
@@ -60,6 +61,11 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		if ended(r, now) {
 			return Need{}, at(out.Usage("--expires: the end time has passed").WithHint("leave the rule out of the file"))
 		}
+		pf, oe := s.programChecks("rule "+strconv.Itoa(i+1)+" of the file: ", ir.Fields, r)
+		if oe != nil {
+			return Need{}, oe
+		}
+		programs = append(programs, pf...)
 		r.Off = ir.Off
 		if key := ruleKey(r); have[key] {
 			data.Same++
@@ -105,6 +111,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	plan := need.Plan.(rulePlan)
 	data.RuleWriteData = plan.data
 	plan.answer = data
+	plan.programs = programs
 	need.Plan = plan
 	preview := data
 	preview.DryRun = true

@@ -32,6 +32,9 @@ type rulePlan struct {
 	args    []store.Arg
 	data    api.RuleWriteData
 	answer  any // the answer when it is more than data, as for `import`
+	// programs are checked for links before the write, after the tier
+	// check, since the check reads the host's files.
+	programs []programField
 }
 
 // result is the answer of a plan that was applied or left as it was.
@@ -258,7 +261,8 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	if err != nil {
 		return Need{}, ruleInvalid(err)
 	}
-	if oe := s.refuseRulePrograms(a.Fields, r); oe != nil {
+	programs, oe := s.programChecks("", a.Fields, r)
+	if oe != nil {
 		return Need{}, oe
 	}
 	if ended(r, now) {
@@ -281,8 +285,8 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
 		Undo: []string{"sudo zoyya rule remove " + r.ID}}
-	return s.ruleNeed(0, snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
-		ch, fieldArgs(flags), data), nil
+	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
+		ch, fieldArgs(flags), data), programs), nil
 }
 
 // ruleEditNeed is the evaluator of `rule edit`. A change of a protected
@@ -325,7 +329,8 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	if err != nil {
 		return Need{}, ruleInvalid(err)
 	}
-	if oe := s.refuseRulePrograms(fields, r); oe != nil {
+	programs, oe := s.programChecks("", fields, r)
+	if oe != nil {
 		return Need{}, oe
 	}
 	next := snap.Local()
@@ -348,8 +353,8 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	undo := editFlags(a.Fields, ref.Rule)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
 		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + ruleName(ref) + " " + flagText(undo)}}
-	return s.ruleNeed(yes, snap, "rule edit", t, num+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
-		ch, append([]store.Arg{{Name: "name", Value: num}}, fieldArgs(changed)...), data), nil
+	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, num+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
+		ch, append([]store.Arg{{Name: "name", Value: num}}, fieldArgs(changed)...), data), programs), nil
 }
 
 // editFlags are the flags of an edit, with the values r holds: the new
@@ -455,6 +460,15 @@ func (s *Server) ruleNeed(yes tier.Tier, snap *config.Snapshot, command string, 
 	}
 }
 
+// withPrograms hands the programs of a rule command to its handler's link
+// check.
+func withPrograms(n Need, pf []programField) Need {
+	p := n.Plan.(rulePlan)
+	p.programs = pf
+	n.Plan = p
+	return n
+}
+
 // ruleWrite applies the plan of a rule command. The audit row is written
 // before the file, as for `config set`.
 func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
@@ -462,6 +476,9 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 	w, isWriter := s.cfg.Store.(ConfigWriter)
 	if !ok || !isWriter {
 		return nil, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it", "the rule command has no plan")
+	}
+	if oe := s.refuseLinks(p.programs); oe != nil {
+		return nil, oe
 	}
 	if p.ch.Same {
 		return p.result(), nil
