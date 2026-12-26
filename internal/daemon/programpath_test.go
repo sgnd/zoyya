@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // programHost is a fake host: bin holds curl and python3.12, with python3 a
@@ -64,11 +66,11 @@ func TestRuleCreateRefusesABareProgramName(t *testing.T) {
 		fields map[string]string
 		hint   string
 	}{
-		{map[string]string{"program": "curl", "action": "deny"}, "--program " + filepath.Join(bin, "curl")},
-		{map[string]string{"program": "python3", "action": "deny"}, "--program " + filepath.Join(bin, "python3.12")},
+		{map[string]string{"program": "curl", "action": "deny"}, "command -v curl"},
+		{map[string]string{"program": "python3", "action": "deny"}, "command -v python3"},
 		{map[string]string{"program": filepath.Join(bin, "python3"), "action": "deny"}, "--program " + filepath.Join(bin, "python3.12")},
-		{map[string]string{"program": "wget", "action": "deny"}, "full path"},
-		{map[string]string{"program": filepath.Join(bin, "curl"), "via": "python3", "action": "deny"}, "--via " + filepath.Join(bin, "python3.12")},
+		{map[string]string{"program": "wget", "action": "deny"}, "command -v wget"},
+		{map[string]string{"program": filepath.Join(bin, "curl"), "via": "python3", "action": "deny"}, "--via; `command -v python3`"},
 	} {
 		resp := h.mustCall(createReq(false, c.fields))
 		wantCode(t, resp, out.CodeUsage)
@@ -124,4 +126,82 @@ func doctorCheck(t *testing.T, h *harness, name string) api.Check {
 	}
 	t.Fatalf("no %q line in %+v", name, d.Checks)
 	return api.Check{}
+}
+
+// Only an absolute path, kernel or * can match a program: a relative path,
+// a path from the home folder and a path that ends in a slash are refused,
+// for --program and --via alike.
+func TestRuleCreateRefusesAProgramThatIsNotAnAbsolutePath(t *testing.T) {
+	bin, look := programHost(t)
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(func(c *Config) { c.ProgramPath = look }), nil)
+	for _, v := range []string{"./curl", "bin/curl", "~/bin/curl", filepath.Join(bin, "curl") + "/"} {
+		for _, field := range []string{"program", "via"} {
+			fields := map[string]string{"program": filepath.Join(bin, "curl"), "action": "deny"}
+			fields[field] = v
+			if resp := h.mustCall(createReq(false, fields)); resp.OK {
+				t.Errorf("--%s %s was taken", field, v)
+			}
+		}
+	}
+	if got := f.read(config.RulesFile); got != twoRules {
+		t.Fatalf("rules.toml changed: %q", got)
+	}
+}
+
+// A caller who may not change rules learns nothing about the files of the
+// host from a refusal: the path is looked at only after the tier check.
+func TestTheProgramPathIsReadOnlyAfterThePermissionCheck(t *testing.T) {
+	bin, look := programHost(t)
+	looked := 0
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(func(c *Config) {
+		c.PeerOf = asUID(me() + 1)
+		c.ProgramPath = func(v string) string { looked++; return look(v) }
+	}), nil)
+	resp := h.mustCall(createReq(false, map[string]string{"program": filepath.Join(bin, "python3"), "action": "deny"}))
+	if resp.OK || resp.Error == nil || resp.Error.Code == string(out.CodeUsage) {
+		t.Fatalf("answer %+v", resp.Error)
+	}
+	if strings.Contains(resp.Error.Message+resp.Error.Hint, "python3.12") || looked != 0 {
+		t.Fatalf("a caller without the right learned of the file: %+v, %d look(s)", resp.Error, looked)
+	}
+}
+
+// An import runs the same check, and names the rule of the file.
+func TestImportRefusesAProgramThatMatchesNothing(t *testing.T) {
+	bin, look := programHost(t)
+	yes := &fakePerson{yes: true}
+	f := newFx(t, fxOpts{rules: twoRules})
+	h := start(t, f.config(func(c *Config) { c.Person = yes; c.ProgramPath = look }), nil)
+	for _, v := range []string{"curl", filepath.Join(bin, "python3")} {
+		resp := h.mustCall(importReq(false,
+			imp(map[string]string{"host": "a.example", "action": "deny"}),
+			imp(map[string]string{"program": v, "action": "deny"})))
+		wantCode(t, resp, out.CodeUsage)
+		if !strings.HasPrefix(resp.Error.Message, "rule 2 of the file: ") {
+			t.Errorf("%s: message %q", v, resp.Error.Message)
+		}
+	}
+	if got := f.read(config.RulesFile); got != twoRules {
+		t.Fatalf("rules.toml changed: %q", got)
+	}
+}
+
+// doctor names a managed rule too, and a stored path that ends in a slash.
+func TestDoctorNamesManagedAndTrailingSlashRules(t *testing.T) {
+	_, look := programHost(t)
+	managed, err := rules.ParseAs([]byte("[[rule]]\nprogram = \"curl\"\naction = \"deny\"\n"), rules.OriginManaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &managedPolicy{}
+	policy.set(config.Managed{Rules: managed})
+	f := newFx(t, fxOpts{rules: "[[rule]]\nprogram = \"/usr/bin/curl/\"\naction = \"deny\"\n", managed: policy})
+	h := start(t, f.config(func(c *Config) { c.ProgramPath = look }), nil)
+	c := doctorCheck(t, h, "rules by program")
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, `managed rule 1 names the program "curl"`) ||
+		!strings.Contains(c.Message, `rule 1 names the program "/usr/bin/curl/"`) {
+		t.Fatalf("check %+v", c)
+	}
 }
