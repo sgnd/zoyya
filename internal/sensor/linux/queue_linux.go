@@ -123,7 +123,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(full),
 		WriteTimeout: verdictTimeout})
 	if err != nil {
-		return fmt.Errorf("opening the queue: %w", err)
+		return needConntrack(fmt.Errorf("opening the queue: %w", err), "CONFIG_NETFILTER_NETLINK_GLUE_CT")
 	}
 	q.nf = nf
 	defer nf.Close()
@@ -201,7 +201,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 		ts = tableFor(full, s.failResolvers())
 	}
 	if err := addQueueTable(o.netns, o.num, level, id, ts); err != nil {
-		return err
+		return needConntrack(err, "CONFIG_NF_CONNTRACK_LABELS")
 	}
 	if s != nil {
 		watchCtx, endWatch := context.WithCancel(runCtx)

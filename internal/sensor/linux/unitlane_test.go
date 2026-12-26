@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -134,7 +136,27 @@ func TestLabelCgroupReadsCTALabels(t *testing.T) {
 	if got := labelCgroup(status); got != 0 {
 		t.Fatalf("no labels: cgroup %#x, want 0", got)
 	}
+	mixed := append(append([]byte{}, b...)[:len(b)-1], 1)
+	if got := labelCgroup(mixed); got != 0 {
+		t.Fatalf("labels with other bits set: cgroup %#x, want 0", got)
+	}
 	if got := labelCgroup(b[:len(b)-1]); got != 0 {
 		t.Fatalf("cut labels: cgroup %#x, want 0", got)
+	}
+}
+
+// A kernel that refuses the conntrack the lanes need says so in the error
+// doctor shows; any other error is left as it is.
+func TestAConntrackRefusalNamesWhatTheKernelLacks(t *testing.T) {
+	err := needConntrack(fmt.Errorf("opening the queue: %w", syscall.EOPNOTSUPP), "CONFIG_X")
+	if !strings.Contains(err.Error(), "CONFIG_X") || !errors.Is(err, syscall.EOPNOTSUPP) {
+		t.Fatalf("%v", err)
+	}
+	other := errors.New("other")
+	if got := needConntrack(other, "CONFIG_X"); got != other {
+		t.Fatalf("%v", got)
+	}
+	if needConntrack(nil, "CONFIG_X") != nil {
+		t.Fatal("nil became an error")
 	}
 }

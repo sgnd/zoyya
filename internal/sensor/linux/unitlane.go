@@ -2,10 +2,13 @@ package linux
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"hash/fnv"
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/account"
@@ -37,8 +40,26 @@ const (
 
 // labelCgroup is the cgroup id the queue's table wrote into the first 8
 // bytes of a new flow's conntrack labels (unitLabelExprs), from the
-// packet's conntrack attributes ct; 0 when there is none.
-func labelCgroup(ct []byte) uint64 { return attrUint64(ct, ctaLabels) }
+// packet's conntrack attributes ct; 0 when there is none, or when other
+// bits are set (a rule of the host's own labelled the flow too).
+func labelCgroup(ct []byte) uint64 {
+	l := attrBytes(ct, ctaLabels)
+	if len(l) < 16 || binary.NativeEndian.Uint64(l[8:]) != 0 {
+		return 0
+	}
+	return binary.NativeEndian.Uint64(l)
+}
+
+// needConntrack names what the kernel lacks when it refuses the conntrack
+// the root unit lanes need (EOPNOTSUPP): then the queue or its table does
+// not load, so a strict mode holds and silent-allow passes every flow, and
+// doctor shows this error.
+func needConntrack(err error, need string) error {
+	if errors.Is(err, syscall.EOPNOTSUPP) {
+		return fmt.Errorf("%w: the kernel lacks %s, which the queue's lanes for root's services need", err, need)
+	}
+	return err
+}
 
 // unitPath is the first unitLevel parts of the cgroup path p; false when p
 // is not absolute or not that deep.
@@ -118,22 +139,18 @@ func (u *unitLanes) laneOf(accounts *account.Table, id uint64, now time.Time) ui
 	return unitBit | h.Sum64()&^unitBit
 }
 
-// attrUint64 is the first 8 bytes, in host order, of the first netlink
-// attribute of type typ in b (the nested bit ignored); 0 when there is
-// none or it is cut.
-func attrUint64(b []byte, typ uint16) uint64 {
+// attrBytes is the value of the first netlink attribute of type typ in b
+// (the nested bit ignored); nil when there is none or it is cut.
+func attrBytes(b []byte, typ uint16) []byte {
 	for len(b) >= 4 {
 		n := int(binary.NativeEndian.Uint16(b))
 		if n < 4 || n > len(b) {
-			return 0
+			return nil
 		}
 		if binary.NativeEndian.Uint16(b[2:])&^(1<<15) == typ {
-			if n < 12 {
-				return 0
-			}
-			return binary.NativeEndian.Uint64(b[4:])
+			return b[4:n]
 		}
 		b = b[min((n+3)&^3, len(b)):]
 	}
-	return 0
+	return nil
 }
