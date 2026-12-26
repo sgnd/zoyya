@@ -8,6 +8,10 @@ All notable changes to Zoyya are listed here.
 
 - **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds to a destination it was already denied dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. Its flows to other destinations are still decided, so an allowed host stays reachable. These drops are counted in one row per account every 10 seconds.
 
+### 🔒 Security
+
+- **A security fix in the sensor:** a change into `silent-deny` or `block-all` sets the queue before the mode is in force. The v0.4.0 known issue of the first half second after such a change is gone.
+
 ### 🔧 Changed
 
 - **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
