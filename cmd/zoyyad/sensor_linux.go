@@ -38,3 +38,7 @@ func platformFacts() daemon.Facts { return linux.NewFacts() }
 func platformCallers() callers {
 	return callers{ancestors: caller.AncestorsOf, person: presence.NewLinux(service.Exec{})}
 }
+
+// platformProgramPath reads a rule's program as the sensor sees it: by its
+// full path, with links followed.
+func platformProgramPath() func(string) string { return daemon.SecureProgramPath }

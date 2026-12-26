@@ -371,7 +371,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	// none are.
 	self, _ := os.Executable()
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self,
+		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self, ProgramPath: platformProgramPath(),
 		Ancestors: who.ancestors, Person: who.person})
 	if err != nil {
 		_ = ln.Close()

@@ -256,6 +256,9 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	if err != nil {
 		return Need{}, ruleInvalid(err)
 	}
+	if oe := s.refuseRulePrograms(a.Fields, r); oe != nil {
+		return Need{}, oe
+	}
 	if ended(r, now) {
 		return Need{}, out.Usage("--expires: the end time has passed").WithHint("give a span such as 5m, or a time to come")
 	}
@@ -319,6 +322,9 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	r, err := rules.ApplyFields(r, fields, now)
 	if err != nil {
 		return Need{}, ruleInvalid(err)
+	}
+	if oe := s.refuseRulePrograms(fields, r); oe != nil {
+		return Need{}, oe
 	}
 	next := snap.Local()
 	next.Rules[ref.Number-1] = r

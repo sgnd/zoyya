@@ -38,6 +38,9 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkLastGood(),
 		s.checkPerson(ctx),
 	)
+	if snap := s.configSnapshot(ctx); snap != nil && s.cfg.ProgramPath != nil {
+		checks = append(checks, s.checkBarePrograms(snap))
+	}
 	checks = append(checks, s.sensorChecks()...)
 	if s.cfg.Sensor != nil && s.cfg.Lookups != nil {
 		checks = append(checks, lookupsCheck(s.cfg.Lookups.Counts()))
