@@ -376,6 +376,12 @@ func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
 				f.Sent, f.Refused, d.count(flood.cmd.Process.Pid), q.Sent, q.Refused, decided, msg)
 			// A queue drop does not fail the send (the verdict comes after
 			// it), so the drops are read from doctor.
+			if strings.Contains(msg, "share one lane of the queue") {
+				// A kernel without conntrack labels: root's one lane, as
+				// v0.4.0; TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns
+				// covers it.
+				t.Skipf("the kernel has no lanes for root's services: %s", msg)
+			}
 			if !strings.Contains(msg, "held its share of the queue: ") {
 				t.Fatalf("no flow was dropped past its lane's share: the flood's lane never filled: %q", msg)
 			}
@@ -392,5 +398,31 @@ func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
 				t.Fatalf("the queue placed no root flow by its unit: %q", msg)
 			}
 		})
+	}
+}
+
+// On a kernel that refuses conntrack labels the queue still runs, with
+// one lane for root as v0.4.0 had: root's flows are decided, none is
+// placed by its unit, and doctor names the missing option.
+func TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	d := &slowDecider{asked: map[uint32]int{}}
+	s, _, _ := sinkSensor(t, path, c, otherCgroup(t), d, discard{}, func(o *queueOptions) { o.noLabels = true })
+	svc := unitCgroup(t, path, "svc.service")
+	snd := startSend(t, c, svc, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=10")
+	r := snd.wait(t)
+	time.Sleep(200 * time.Millisecond) // the last verdicts
+	decided := d.count(snd.cmd.Process.Pid)
+	msg := checkOf(s, queueCheckName).Message
+	t.Logf("%d sent, %d decided; doctor: %s", r.Sent, decided, msg)
+	if !strings.Contains(msg, "share one lane of the queue: the kernel lacks CONFIG_NF_CONNTRACK_LABELS") {
+		t.Fatalf("doctor does not name the missing option: %q", msg)
+	}
+	if strings.Contains(msg, "in their unit's lane") {
+		t.Fatalf("root's flows placed by unit without labels: %q", msg)
+	}
+	if decided < r.Sent*9/10 {
+		t.Fatalf("%d of %d root flows decided", decided, r.Sent)
 	}
 }

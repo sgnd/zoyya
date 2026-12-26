@@ -69,6 +69,9 @@ type queueOptions struct {
 	// enabled, when set, tells whether the unit is enabled (a test's);
 	// nil: unitEnabled.
 	enabled func() bool
+	// noLabels, when set, refuses the table with labels as a kernel
+	// without conntrack labels does (a test's).
+	noLabels bool
 	// inject, when set, ends the queue with the error it gives (a test's
 	// reader error).
 	inject <-chan error
@@ -119,11 +122,28 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		full = s.failState()
 	}
-	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
-		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(full),
-		WriteTimeout: verdictTimeout})
+	// Root's lanes by unit need the conntrack with each packet and the
+	// conntrack labels; a kernel that lacks either refuses it
+	// (EOPNOTSUPP), and the queue then runs as v0.4.0 did, with one lane
+	// for root.
+	labels := true
+	open := func(ct bool) (*nfqueue.Nfqueue, error) {
+		flags := queueFlags(full)
+		if !ct {
+			flags &^= nfqueue.NfQaCfgFlagConntrack
+		}
+		return nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: queueLen,
+			MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: flags,
+			WriteTimeout: verdictTimeout})
+	}
+	nf, err := open(labels)
+	if labels && errors.Is(err, unix.EOPNOTSUPP) {
+		labels = false
+		stats.shared("CONFIG_NETFILTER_NETLINK_GLUE_CT")
+		nf, err = open(false)
+	}
 	if err != nil {
-		return needConntrack(fmt.Errorf("opening the queue: %w", err), "CONFIG_NETFILTER_NETLINK_GLUE_CT")
+		return fmt.Errorf("opening the queue: %w", err)
 	}
 	q.nf = nf
 	defer nf.Close()
@@ -200,8 +220,19 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		ts = tableFor(full, s.failResolvers())
 	}
-	if err := addQueueTable(o.netns, o.num, level, id, ts); err != nil {
-		return needConntrack(err, "CONFIG_NF_CONNTRACK_LABELS")
+	ts.labels = labels
+	if o.noLabels {
+		err = unix.EOPNOTSUPP // as a kernel without labels answers
+	} else {
+		err = addQueueTable(o.netns, o.num, level, id, ts)
+	}
+	if ts.labels && errors.Is(err, unix.EOPNOTSUPP) {
+		ts.labels, labels = false, false
+		stats.shared("CONFIG_NF_CONNTRACK_LABELS")
+		err = addQueueTable(o.netns, o.num, level, id, ts)
+	}
+	if err != nil {
+		return err
 	}
 	if s != nil {
 		watchCtx, endWatch := context.WithCancel(runCtx)
@@ -218,7 +249,9 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 					if err := setFullAction(nf, o.num, f); err != nil {
 						return err
 					}
-					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
+					next := tableFor(f, s.failResolvers())
+					next.labels = labels
+					return addQueueTable(o.netns, o.num, level, id, next)
 				},
 				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) })
 		}()

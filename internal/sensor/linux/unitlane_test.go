@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/sgnd/zoyya/internal/sensor"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -145,19 +145,14 @@ func TestLabelCgroupReadsCTALabels(t *testing.T) {
 	}
 }
 
-// A kernel that refuses the conntrack the lanes need says so in the error
-// doctor shows; any other error is left as it is.
-func TestAConntrackRefusalNamesWhatTheKernelLacks(t *testing.T) {
-	err := needConntrack(fmt.Errorf("opening the queue: %w", syscall.EOPNOTSUPP), "CONFIG_X")
-	if !strings.Contains(err.Error(), "CONFIG_X") || !errors.Is(err, syscall.EOPNOTSUPP) {
-		t.Fatalf("%v", err)
-	}
-	other := errors.New("other")
-	if got := needConntrack(other, "CONFIG_X"); got != other {
-		t.Fatalf("%v", got)
-	}
-	if needConntrack(nil, "CONFIG_X") != nil {
-		t.Fatal("nil became an error")
+// Without conntrack labels the queue runs on root's one lane, and doctor
+// names the kernel option it lacks; the queue still runs (OK).
+func TestDoctorNamesTheMissingLabelsAndTheQueueRuns(t *testing.T) {
+	var s queueStats
+	s.shared("CONFIG_NF_CONNTRACK_LABELS")
+	c := s.check()
+	if c.Status != sensor.OK || !strings.Contains(c.Message, "root's services share one lane of the queue: the kernel lacks CONFIG_NF_CONNTRACK_LABELS") {
+		t.Fatalf("%v: %q", c.Status, c.Message)
 	}
 }
 

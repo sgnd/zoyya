@@ -273,7 +273,7 @@ func TestAfterAFailedLoadTheTableFollowsTheMode(t *testing.T) {
 // labels, into a register zeroed first, so the queue can give a root
 // service its own lane; the uid's queue rules write none. In every mode.
 func TestAUnitsQueueRulesLabelTheFlowWithTheUnit(t *testing.T) {
-	for _, ts := range []tableState{{}, {closed: true, localhost: true}} {
+	for _, ts := range []tableState{{labels: true}, {closed: true, localhost: true, labels: true}} {
 		var unitRules, uidRules int
 		for _, r := range queueRules(queueNum, ts, protosOf(), &nftables.Set{Name: "flood_unit"}, &nftables.Set{Name: "flood"}) {
 			if _, ok := r[len(r)-1].(*expr.Queue); !ok {
@@ -307,6 +307,20 @@ func TestAUnitsQueueRulesLabelTheFlowWithTheUnit(t *testing.T) {
 		}
 		if unitRules == 0 || uidRules == 0 {
 			t.Fatalf("%+v: %d unit and %d uid queue rules", ts, unitRules, uidRules)
+		}
+	}
+}
+
+// A table for a kernel without conntrack labels writes none: the queue
+// rules load there, and root's services share one lane.
+func TestATableWithoutLabelsWritesNone(t *testing.T) {
+	for _, ts := range []tableState{{}, {closed: true, localhost: true}} {
+		for _, r := range queueRules(queueNum, ts, protosOf(), &nftables.Set{Name: "flood_unit"}, &nftables.Set{Name: "flood"}) {
+			for _, e := range r {
+				if c, ok := e.(*expr.Ct); ok && c.Key == expr.CtKeyLABELS {
+					t.Fatalf("%+v: a rule writes labels: %#v", ts, r)
+				}
+			}
 		}
 	}
 }

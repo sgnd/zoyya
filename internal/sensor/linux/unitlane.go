@@ -2,13 +2,10 @@ package linux
 
 import (
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"hash/fnv"
 	"path"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sgnd/zoyya/internal/account"
@@ -23,7 +20,9 @@ import (
 // A unit that is a person's slice (/user.slice/user-<uid>.slice) is that
 // person's: a setuid-root helper a person runs lands in the person's
 // lane, not root's. A socket the queue cannot place (gone already, no
-// unit, a cgroup it cannot read) stays in root's lane, as before.
+// unit, a cgroup it cannot read) stays in root's lane, as before. On a
+// kernel without conntrack labels, or without conntrack for the queue, the
+// queue runs with one lane for root, as v0.4.0 did (queueStats.shared).
 const (
 	// unitLevel is the cgroup level of a unit: below the root, a slice and
 	// then its service, scope or user slice (floodLevel is the same).
@@ -48,17 +47,6 @@ func labelCgroup(ct []byte) uint64 {
 		return 0
 	}
 	return binary.NativeEndian.Uint64(l)
-}
-
-// needConntrack names what the kernel lacks when it refuses the conntrack
-// the root unit lanes need (EOPNOTSUPP): then the queue or its table does
-// not load, so a strict mode holds and silent-allow passes every flow, and
-// doctor shows this error.
-func needConntrack(err error, need string) error {
-	if errors.Is(err, syscall.EOPNOTSUPP) {
-		return fmt.Errorf("%w: the kernel lacks %s, which the queue's lanes for root's services need", err, need)
-	}
-	return err
 }
 
 // unitPath is the first unitLevel parts of the cgroup path p; false when p

@@ -102,6 +102,9 @@ type tableState struct {
 	closed    bool
 	localhost bool         // allow-localhost
 	resolvers []netip.Addr // allow-dns: port 53 of these, sorted
+	// labels: the unit's queue rules write the unit into the conntrack
+	// labels (unitLabelExprs); only where the kernel has them.
+	labels bool
 }
 
 // tableFor is the table state of the fail state f with the resolvers of
@@ -150,7 +153,10 @@ func queueRules(num uint16, ts tableState, newProtos func() *nftables.Set, unit,
 		head := func() []expr.Any {
 			e := newFlowExprs(newProtos())
 			if withUnit {
-				e = append(append(e, unitExpr()), unitLabelExprs()...)
+				e = append(e, unitExpr())
+				if ts.labels {
+					e = append(e, unitLabelExprs()...)
+				}
 			}
 			return e
 		}
