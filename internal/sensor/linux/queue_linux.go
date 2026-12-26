@@ -226,7 +226,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 					}
 					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
 				},
-				func(error) { stats.count(&stats.switchFailed) }, func() bool { return q.resend.Swap(false) }, now)
+				func(err error) {
+					stats.count(&stats.switchFailed)
+					s.logf("zoyyad: queue: %v; fail state %s; tried again", err, failName(s.failState()))
+				}, func() bool { return q.resend.Swap(false) }, now)
 		}()
 		defer func() { endWatch(); <-watched }()
 	}
@@ -302,6 +305,12 @@ func setFullAction(nf *nfqueue.Nfqueue, num uint16, f sensor.FailState) error {
 	}
 	// struct nfgenmsg: family AF_UNSPEC, version 0, res_id the queue (big endian).
 	data := append([]byte{unix.AF_UNSPEC, 0}, binary.BigEndian.AppendUint16(nil, num)...)
+	// The socket keeps the write deadline of the last verdict, which the
+	// queue sets only for its own writes: once that is past, a send without
+	// a deadline of its own times out at once.
+	if err := nf.Con.SetWriteDeadline(time.Now().Add(verdictTimeout)); err != nil {
+		return err
+	}
 	_, err = nf.Con.Send(netlink.Message{
 		Header: netlink.Header{Type: netlink.HeaderType(nfnlSubsysQueue<<8 | nfqnlMsgConfig), Flags: netlink.Request},
 		Data:   append(data, attrs...),
