@@ -85,7 +85,7 @@ func TestTheFullActionFollowsAModeChange(t *testing.T) {
 				sent = append(sent, passesWhenFull(f))
 				return nil
 			},
-			func(err error) { t.Errorf("failed: %v", err) }, func() bool { return false })
+			func(err error) { t.Errorf("failed: %v", err) }, func() bool { return false }, nil)
 	}()
 	waitSent := func(n int) {
 		t.Helper()
@@ -142,7 +142,7 @@ func TestARefusedSwitchIsSentAgain(t *testing.T) {
 					refused = false
 				}
 				return r
-			})
+			}, nil)
 	}()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		mu.Lock()
@@ -186,7 +186,7 @@ func TestAFailedSwitchIsTriedAgain(t *testing.T) {
 				}
 				return nil
 			},
-			func(error) { mu.Lock(); fails++; mu.Unlock() }, func() bool { return false })
+			func(error) { mu.Lock(); fails++; mu.Unlock() }, func() bool { return false }, nil)
 	}()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		mu.Lock()
@@ -287,4 +287,140 @@ func modeKey(f sensor.FailState) string { return fmt.Sprint(f) }
 
 func withKey(current func() sensor.FailState) func() (sensor.FailState, string) {
 	return func() (sensor.FailState, string) { f := current(); return f, modeKey(f) }
+}
+
+// followLoop runs followMode with a tick that never comes on its own, on
+// the mode cur gives; it returns the switches sent, the request channel and
+// a stop.
+type followLoop struct {
+	mu   sync.Mutex
+	cur  sensor.FailState
+	sent []bool // passesWhenFull of each switch sent
+	now  chan closeRequest
+	stop func()
+}
+
+func startFollow(t *testing.T, every time.Duration) *followLoop {
+	t.Helper()
+	l := &followLoop{now: make(chan closeRequest)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		followMode(ctx, every, modeKey(sensor.FailState{}),
+			withKey(func() sensor.FailState { l.mu.Lock(); defer l.mu.Unlock(); return l.cur }),
+			func(f sensor.FailState) error {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				l.sent = append(l.sent, passesWhenFull(f))
+				return nil
+			},
+			func(err error) { t.Errorf("failed: %v", err) }, func() bool { return false }, l.now)
+	}()
+	l.stop = func() { cancel(); <-done }
+	t.Cleanup(l.stop)
+	return l
+}
+
+func (l *followLoop) switches() []bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]bool(nil), l.sent...)
+}
+
+func (l *followLoop) ask(f sensor.FailState) closeRequest {
+	r := closeRequest{f: f, key: modeKey(f), done: make(chan error, 1), release: make(chan struct{})}
+	l.now <- r
+	if err := <-r.done; err != nil {
+		panic(err)
+	}
+	return r
+}
+
+func waitSwitches(t *testing.T, l *followLoop, want []bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if got := l.switches(); fmt.Sprint(got) == fmt.Sprint(want) {
+			return
+		}
+	}
+	t.Fatalf("switches %v, want %v", l.switches(), want)
+}
+
+// A close request is sent at once, not on the next tick: a strict mode put
+// in force after it finds the full queue already dropping.
+func TestACloseRequestIsSentBeforeTheNextTick(t *testing.T) {
+	l := startFollow(t, time.Hour)
+	l.ask(sensor.FailState{Closed: true})
+	if got := l.switches(); len(got) != 1 || got[0] {
+		t.Fatalf("switches %v when the request was answered, want [false] (closed)", got)
+	}
+}
+
+// While the mode is not in force yet the loop does not follow the mode
+// before it: a tick in that time would open the queue again.
+func TestAHeldCloseIsNotOpenedByATick(t *testing.T) {
+	l := startFollow(t, time.Millisecond)
+	r := l.ask(sensor.FailState{Closed: true})
+	time.Sleep(30 * time.Millisecond) // many ticks, the mode read still open
+	if got := l.switches(); len(got) != 1 {
+		t.Fatalf("switches %v while the close was held, want only the close", got)
+	}
+	l.mu.Lock()
+	l.cur = sensor.FailState{Closed: true} // the strict mode is in force
+	l.mu.Unlock()
+	close(r.release)
+	time.Sleep(30 * time.Millisecond)
+	if got := l.switches(); len(got) != 1 {
+		t.Fatalf("switches %v after the release, want nothing more: the queue is at the mode", got)
+	}
+}
+
+// Way back: the mode that asked for the close never came (its write failed,
+// or the open mode came back). After the release the queue opens again.
+func TestACloseWhoseModeDidNotComeOpensAgain(t *testing.T) {
+	l := startFollow(t, time.Millisecond)
+	r := l.ask(sensor.FailState{Closed: true})
+	close(r.release) // the mode read is still the open one
+	waitSwitches(t, l, []bool{false, true})
+}
+
+// Way back: a release that never comes holds the queue for closeHold at
+// most; then it follows the mode again, here the open one.
+func TestACloseNeverReleasedFollowsTheModeAfterTheHold(t *testing.T) {
+	l := startFollow(t, time.Millisecond)
+	start := time.Now()
+	l.ask(sensor.FailState{Closed: true})
+	waitSwitches(t, l, []bool{false, true})
+	if d := time.Since(start); d < closeHold {
+		t.Fatalf("opened again after %v, before closeHold (%v)", d, closeHold)
+	}
+}
+
+// Way back: after a strict mode, a change to an open mode is followed on
+// the tick as before; the close path does not hold it.
+func TestAChangeBackToAnOpenModeIsFollowed(t *testing.T) {
+	l := startFollow(t, time.Millisecond)
+	l.mu.Lock()
+	l.cur = sensor.FailState{Closed: true}
+	l.mu.Unlock()
+	r := l.ask(sensor.FailState{Closed: true})
+	close(r.release)
+	l.mu.Lock()
+	l.cur = sensor.FailState{}
+	l.mu.Unlock()
+	waitSwitches(t, l, []bool{false, true})
+}
+
+// A stop while a close is held ends the loop at once.
+func TestAStopEndsAHeldClose(t *testing.T) {
+	l := startFollow(t, time.Hour)
+	l.ask(sensor.FailState{Closed: true})
+	done := make(chan struct{})
+	go func() { l.stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(closeHold / 2):
+		t.Fatal("the loop did not end on the stop while a close was held")
+	}
 }

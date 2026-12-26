@@ -253,6 +253,16 @@ type Armer interface {
 	Armed() <-chan struct{}
 }
 
+// FullCloser is a sensor whose queue passes what it cannot hold in a mode
+// that fails open: before a mode that fails closed is put in force, zoyyad
+// has it drop instead, so the strict mode holds from its first instant.
+type FullCloser interface {
+	// CloseFull switches the queue to the closed fail state f and returns
+	// once that went out (or after a short bound); release is called once
+	// the mode is in force.
+	CloseFull(f FailState) (release func())
+}
+
 // FailState is the fail state of the mode in force: what the kernel does
 // with a connection while zoyyad does not answer.
 type FailState struct {
