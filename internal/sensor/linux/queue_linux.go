@@ -82,7 +82,8 @@ type queue struct {
 	snaps *snapshots
 
 	jobs     *lanes
-	floods   floods // the flows dropped as they came, summed for the log
+	floods   floods    // the flows dropped as they came, summed for the log
+	procs    procLimit // the drops of each process in the window
 	inflight atomic.Int64
 	resend   atomic.Bool // the kernel refused the full queue's switch: send it again
 	// switchSent is when the last switch of the full queue's action went
@@ -502,13 +503,19 @@ func (q *queue) decide(src joinSource, j job) {
 		ev      sensor.Event
 		dec     sensor.Decision
 		decided bool
+		summed  bool
 	)
 	defer func() {
 		if recover() != nil {
-			res, v, decided = joinResult{Why: joinFailed}, undec, false
+			res, v, decided, summed = joinResult{Why: joinFailed}, undec, false, false
 		}
 		q.verdict(j.id, v)
-		q.logDrop(v, ev, dec, decided)
+		if summed {
+			uid := ev.UID
+			q.floods.add(&uid, sensor.DropOverProcess, j.at)
+		} else {
+			q.logDrop(v, ev, dec, decided)
+		}
 		took := time.Since(j.at)
 		q.inflight.Add(-1)
 		q.stats.decided(res, v, took, late)
@@ -524,10 +531,35 @@ func (q *queue) decide(src joinSource, j job) {
 		if late && lateDrops(j) { // late because its own account floods
 			v, ev = sensor.Drop, eventOf(f, res)
 		} else {
-			dec, ev, decided = verdictOf(q.o.decider, f, res, joined, undec)
-			v = dec.Verdict
+			o := q.judge(f, res, joined, undec, time.Now())
+			v, ev, dec, decided, summed = o.v, o.ev, o.dec, o.decided, o.summed
 		}
 	}
+}
+
+// judged is what judge made of one joined flow.
+type judged struct {
+	v       sensor.Verdict
+	ev      sensor.Event
+	dec     sensor.Decision
+	decided bool // the decider made dec
+	summed  bool // dropped past its process's drops: logged in a summary
+}
+
+// judge decides the flow f whose join gave res, joined after it was
+// taken, at now: dropped at once when its process is past procDrops in
+// the window and was already denied f's destination in it, else by
+// verdictOf; a drop of a proven process is counted with its destination.
+func (q *queue) judge(f flow, res joinResult, joined time.Duration, undec sensor.Verdict, now time.Time) judged {
+	k, limited := limitKey(res)
+	if limited && q.procs.over(k, destOf(f), now) {
+		return judged{v: sensor.Drop, ev: eventOf(f, res), summed: true}
+	}
+	dec, ev, decided := verdictOf(q.o.decider, f, res, joined, undec)
+	if limited && dec.Verdict == sensor.Drop {
+		q.procs.dropped(k, destOf(f), now)
+	}
+	return judged{v: dec.Verdict, ev: ev, dec: dec, decided: decided}
 }
 
 // logDrop hands a dropped flow to the drop logger, with the event its

@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -36,8 +37,8 @@ type sendReply struct {
 
 // nsSend joins the network namespace ZOYYA_NETNS, becomes ZOYYA_UID, and
 // sends UDP to a new loopback port each time: as fast as it goes for
-// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms. It
-// counts the sends the table refused (EPERM).
+// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms; with
+// ZOYYA_PORTS, to that many ports in turn. It counts the sends the table refused (EPERM).
 func nsSend() error {
 	// The thread joins the namespace and is never unlocked, so the socket
 	// is made in it.
@@ -66,9 +67,15 @@ func nsSend() error {
 		return err
 	}
 	defer unix.Close(fd)
+	ports := 50000
+	if v := os.Getenv("ZOYYA_PORTS"); v != "" {
+		if ports, err = strconv.Atoi(v); err != nil || ports < 1 {
+			return fmt.Errorf("ZOYYA_PORTS %q", v)
+		}
+	}
 	var r sendReply
 	send := func() {
-		to := &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 10000 + r.Sent%50000}
+		to := &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 10000 + r.Sent%ports}
 		if errors.Is(unix.Sendto(fd, []byte("x"), 0, to), unix.EPERM) {
 			r.Refused++
 		}
@@ -240,5 +247,65 @@ func TestAFloodOfOnePersonsManyUIDsLeavesOthersDecided(t *testing.T) {
 	}
 	if strings.Contains(msg, "(workers busy)") && !strings.Contains(msg, " 0 (workers busy)") {
 		t.Fatalf("the backlog filled during one person's flood: %q", msg)
+	}
+}
+
+// udpDropper drops every UDP flow and passes every other one, counting the
+// flows it was asked about per process.
+type udpDropper struct {
+	mu    sync.Mutex
+	asked map[uint32]int
+}
+
+func (d *udpDropper) Decide(ev sensor.Event) sensor.Decision {
+	d.mu.Lock()
+	d.asked[ev.Process.PID]++
+	d.mu.Unlock()
+	if ev.Protocol == protoUDP {
+		return sensor.Decision{Verdict: sensor.Drop, By: "rule"}
+	}
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
+}
+
+func (d *udpDropper) count(pid int) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked[uint32(pid)]
+}
+
+// A flood of one process to 80 ports the rules drop, sent again and
+// again: each port is decided once, and once the process is past
+// procDrops, a port it was denied is dropped without a decision; another
+// process is still decided, and its connect passes.
+func TestAFloodOfOneProcessIsDroppedPastItsDrops(t *testing.T) {
+	path, cg := testCgroup(t)
+	c := startFlows(t, cg)
+	d := &udpDropper{asked: map[uint32]int{}}
+	s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+	loud := unitCgroup(t, path, "loud.service")
+	flood := startSend(t, c, loud, 0, "ZOYYA_SENDS=300", "ZOYYA_PORTS=80")
+	pid := flood.cmd.Process.Pid
+	f := flood.wait(t)
+	time.Sleep(200 * time.Millisecond) // the last verdicts
+	asked := d.count(pid)
+	if r := c.try("tcp4"); r.Err != "" {
+		t.Fatalf("another process's connect after the flood: %s", r.Err)
+	}
+	t.Logf("flood: %d sent, %d refused before the queue; decided %d; doctor: %s",
+		f.Sent, f.Refused, asked, checkOf(s, queueCheckName).Message)
+	if asked == 0 {
+		t.Fatal("no flow of the flooding process was decided: its process was not proven")
+	}
+	if asked < 80 {
+		t.Fatalf("the flooding process was decided %d times, want each of its 80 ports decided", asked)
+	}
+	if most := 80 + queueWorkers - 1; asked > most {
+		t.Fatalf("the flooding process was decided %d times, want at most %d", asked, most)
+	}
+	if f.Sent-f.Refused <= procDrops+queueWorkers {
+		t.Fatalf("only %d of the flood's flows reached the queue: the limit was not tried", f.Sent-f.Refused)
+	}
+	if d.count(c.pid) == 0 {
+		t.Fatal("the other process's connect was not decided")
 	}
 }

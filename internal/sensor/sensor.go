@@ -166,11 +166,16 @@ const (
 	// DropQueueFull: the queue was full, and the fail action of the mode
 	// in force drops it.
 	DropQueueFull
+	// DropOverProcess: its process was dropped its limit of times in the
+	// window, so it was dropped at once without a decision.
+	DropOverProcess
 )
 
 // DropSummary counts the flows of one account dropped for one cause, at
-// once as they came, between First and Last: they are never joined, so
-// neither their program nor their destination is known.
+// once, between First and Last: as they came, never joined, so neither
+// their program nor their destination is known; or, for DropOverProcess,
+// past their process's limit, summed per account so a flood of one
+// process writes a few rows, not one per packet.
 type DropSummary struct {
 	UID         uint32
 	UIDKnown    bool // false: a kernel socket, or past the summary's bound
