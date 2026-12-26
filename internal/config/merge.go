@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/sgnd/zoyya/internal/rules"
 )
@@ -47,8 +48,11 @@ func safeToRemove(r rules.Rule) bool {
 	return r.Off || r.Action == rules.ActionAllow || r.Action == rules.ActionHide
 }
 
-// ruleKey is the identity of a rule's content: its line in rules.toml.
+// ruleKey is the identity of a rule's content: its line in rules.toml,
+// without its id. An id names a rule and decides nothing, so a hand edit
+// that only drops or changes an id neither tightens nor loosens.
 func ruleKey(r rules.Rule) string {
+	r.ID = ""
 	b, err := rules.Marshal(rules.Set{Rules: []rules.Rule{r}})
 	if err != nil {
 		// A rule of a valid set always writes. Keyed on its fields, an
@@ -105,6 +109,43 @@ func splitEdit(cur, next rules.Set) (rules.Set, []string) {
 		return cur, []string{"the whole edit: its parts that tighten do not make a valid file on their own: " + err.Error()}
 	}
 	return applied, held
+}
+
+// nameRules gives every rule of next that has no id one: the id of a like
+// rule of base (same content, id not yet taken in next), so a hand edit that
+// drops an id keeps it, or else a new one. A rule whose new id cannot be
+// drawn stays without one until the next read.
+func nameRules(base, next rules.Set) rules.Set {
+	taken := map[string]bool{}
+	for _, r := range next.Rules {
+		if r.ID != "" {
+			taken[r.ID] = true
+		}
+	}
+	free := map[string][]string{}
+	for _, r := range base.Rules {
+		if r.ID != "" && !taken[r.ID] {
+			k := ruleKey(r)
+			free[k] = append(free[k], r.ID)
+		}
+	}
+	out := next
+	out.Rules = slices.Clone(next.Rules)
+	for i := range out.Rules {
+		r := &out.Rules[i]
+		if r.ID != "" {
+			continue
+		}
+		k := ruleKey(*r)
+		if ids := free[k]; len(ids) > 0 {
+			r.ID, free[k] = ids[0], ids[1:]
+			continue
+		}
+		if id, err := rules.NewID(out); err == nil {
+			r.ID = id
+		}
+	}
+	return out
 }
 
 func modeName(m rules.Mode) string {

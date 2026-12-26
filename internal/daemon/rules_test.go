@@ -34,10 +34,12 @@ func removeReq(agent bool, names ...string) api.Request {
 }
 
 const twoRules = `[[rule]]
+id = "deny-curl"
 program = "/usr/bin/curl"
 action = "deny"
 
 [[rule]]
+id = "allow-example"
 host = "example.com"
 action = "allow"
 `
@@ -55,7 +57,7 @@ func TestRuleCreateByAnAgentWritesADenyRule(t *testing.T) {
 	// The new rule gets an id, so its undo names it and not a number
 	// that moves when a rule above it is removed.
 	id := d.Rules[0].ID
-	if !regexp.MustCompile(`^r-[0-9a-f]{8}$`).MatchString(id) || len(d.Undo) != 1 || d.Undo[0] != "sudo zoyya rule remove "+id {
+	if !regexp.MustCompile(`^r-[0-9a-f]{16}$`).MatchString(id) || len(d.Undo) != 1 || d.Undo[0] != "sudo zoyya rule remove "+id {
 		t.Fatalf("id %q undo %q", id, d.Undo)
 	}
 	if got := f.read(config.RulesFile); !strings.HasSuffix(got, "[[rule]]\nid = \""+id+"\"\nprogram = \"curl\"\nhost = \"tracker.example\"\naction = \"deny\"\n") {
@@ -222,7 +224,7 @@ func TestRuleEditTiers(t *testing.T) {
 	f := newFx(t, fxOpts{rules: twoRules})
 	h := start(t, f.config(nil), nil)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "1", map[string]string{"note": "a shell tool", "protected": "true"})))
-	if d.Undo[0] != "sudo zoyya rule edit 1 --note '' --protected false" {
+	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note '' --protected false" {
 		t.Fatalf("undo %q", d.Undo)
 	}
 	for _, fields := range []map[string]string{{"host": "example.org"}, {"off": "true"}, {"action": "allow"}} {
@@ -231,7 +233,7 @@ func TestRuleEditTiers(t *testing.T) {
 	before := f.read(config.RulesFile)
 	resp := h.mustCall(editReq(true, "1", map[string]string{"note": "x"}))
 	wantCode(t, resp, out.ProtectedTarget)
-	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit 1 --note x --yes`") {
+	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit deny-curl --note x --yes`") {
 		t.Fatalf("hint %q", resp.Error.Hint)
 	}
 	if f.read(config.RulesFile) != before {
@@ -273,10 +275,34 @@ func TestRuleRemoveTiers(t *testing.T) {
 	if len(d.Rules) != 4 || len(d.Undo) != 4 {
 		t.Fatalf("answer %+v", d)
 	}
-	if got := f.read(config.RulesFile); got != "[[rule]]\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n" {
+	if got := f.read(config.RulesFile); got != "[[rule]]\nid = \"deny-curl\"\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n" {
 		t.Fatalf("rules.toml = %q", got)
 	}
 	wantCode(t, h.mustCall(removeReq(true, "9")), out.RuleNotFound)
+}
+
+// An undo line names the rule by its id: after a rule above it is removed,
+// the undo of an edit still changes the rule that was edited, and the
+// command of the edit names that rule too.
+func TestUndoStaysRightAfterARuleAboveIsRemoved(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "[[rule]]\nid = \"allow-example\"\nhost = \"example.com\"\naction = \"allow\"\n\n" +
+		"[[rule]]\nid = \"deny-curl\"\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n"})
+	h := start(t, f.config(nil), nil)
+	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "2", map[string]string{"note": "kept"})))
+	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note ''" {
+		t.Fatalf("undo %q", d.Undo)
+	}
+	rows := f.rows()
+	if string(rows[len(rows)-2].Args) != `{"name":"deny-curl","note":"kept"}` {
+		t.Fatalf("args %s", rows[len(rows)-2].Args)
+	}
+	wantCode(t, h.mustCall(removeReq(true, "allow-example")), "")
+	// The edited rule is now rule 1; its undo line still finds it.
+	wantCode(t, h.mustCall(editReq(true, "deny-curl", map[string]string{"note": ""})), "")
+	if got := f.read(config.RulesFile); got != "[[rule]]\nid = \"deny-curl\"\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n" {
+		t.Fatalf("rules.toml = %q", got)
+	}
+	wantCode(t, h.mustCall(editReq(true, "allow-example", map[string]string{"note": "x"})), out.RuleNotFound)
 }
 
 // Removing more than three rules needs --yes also when they are deny rules

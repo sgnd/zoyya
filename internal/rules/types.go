@@ -249,7 +249,8 @@ func (p Protocol) matches(n uint8) bool {
 type Rule struct {
 	// ID names the rule for good. A position changes when a rule is removed;
 	// the id does not, so the daemon can keep what it knows about a rule under
-	// it. It is optional in a file, and unique when present.
+	// it. It is optional in a file, and unique when present; zoyyad gives
+	// every local rule without one an id (NewID) and writes it back.
 	ID string
 
 	// Program is a path, a program identifier, or "*" for any program.
