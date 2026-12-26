@@ -229,7 +229,7 @@ func (s *Sensor) Checks() []sensor.Check {
 func (s *Sensor) addChecks(c ...sensor.Check) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.checks = append(s.checks, c...)
+	s.checks = mergeChecks(s.checks, c...)
 }
 
 // failed records why the programs do not run, and returns err.
