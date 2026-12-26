@@ -16,6 +16,22 @@ All notable changes to Zoyya are listed here.
 
 - **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
 
+### 🐛 Fixed
+
+- **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old. This fix shipped in v0.4.2.
+- **A rule's program is checked when the rule is made:** on Linux, `zoyya rule create`, `zoyya rule edit` and `zoyya import` refuse a program or `--via` that is not a full path (a name alone, a relative path, a path that ends in a slash) or that is a link, and say how to find the full path. `zoyya doctor` names each rule stored that way, local or managed, since such a rule matches no program. This fix shipped in v0.4.2.
+- **One `sensor: programs` line:** after the sensor stops following a good start, `zoyya doctor` shows only the failed line, not the passing one before it. This fix shipped in v0.4.2.
+
+## v0.4.2
+
+A rule's program is checked when the rule is made, and status tells you when the sensor is down. Everyone on v0.4.1 should update.
+
+### 🐛 Fixed
+
+- **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old.
+- **A rule's program is checked when the rule is made:** on Linux, `zoyya rule create`, `zoyya rule edit` and `zoyya import` refuse a program or `--via` that is not a full path (a name alone, a relative path, a path that ends in a slash) or that is a link, and say how to find the full path. `zoyya doctor` names each rule stored that way, local or managed, since such a rule matches no program.
+- **One `sensor: programs` line:** after the sensor stops following a good start, `zoyya doctor` shows only the failed line, not the passing one before it.
+
 ## v0.4.1
 
 A security fix for strict mode. Everyone on v0.4.0 should update.

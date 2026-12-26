@@ -16,3 +16,7 @@ func platformFacts() daemon.Facts { return nil }
 // platformCallers is how zoyyad tells who calls on this system: not yet, so
 // every caller is unknown and no person check runs.
 func platformCallers() callers { return callers{} }
+
+// platformProgramPath is how a rule's program is checked here: not at all,
+// since a name is a program identifier on this system.
+func platformProgramPath() func(string) string { return nil }

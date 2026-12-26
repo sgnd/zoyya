@@ -95,6 +95,11 @@ type Config struct {
 	// Self is the path of zoyyad's own program, whose connections
 	// `connection list --hide-self` leaves out. "": none are left out.
 	Self string
+	// ProgramPath is the path the sensor shows for a program name or path,
+	// "" when no program is there (SecureProgramPath on Linux). With it,
+	// rule create and rule edit refuse a program that would match nothing,
+	// and doctor names the rules that do. nil: no such check.
+	ProgramPath func(string) string
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
