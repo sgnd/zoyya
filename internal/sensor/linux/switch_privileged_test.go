@@ -3,6 +3,9 @@
 package linux
 
 import (
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,7 +97,8 @@ func TestAFullQueueDropsFromTheFirstInstantOfAStrictMode(t *testing.T) {
 		intoStrict(s, p, sensor.FailState{Closed: true})
 		fill(t, c, d, round)
 		if r := c.try("tcp4"); r.Err == "" {
-			t.Fatalf("round %d: a connect to %s passed a full queue right after the switch into block-all", round, r.Dst)
+			t.Fatalf("round %d: a connect to %s passed a full queue right after the switch into block-all; queue: %s; %s",
+				round, r.Dst, queueProc(c.pid), checkOf(s, queueCheckName).Message)
 		}
 		// Way back: the open mode reaches the queue, and a full queue
 		// passes again.
@@ -103,8 +107,19 @@ func TestAFullQueueDropsFromTheFirstInstantOfAStrictMode(t *testing.T) {
 		time.Sleep(2 * fullActionEvery)
 		fill(t, c, d, round)
 		if r := c.try("tcp4"); r.Err != "" {
-			t.Fatalf("round %d: a full queue after the way back to silent-allow: %s", round, r.Err)
+			t.Fatalf("round %d: a full queue after the way back to silent-allow: %s; queue: %s", round, r.Err, queueProc(c.pid))
 		}
 		d.endRound()
 	}
+}
+
+// queueProc is the kernel's line of the test's queue (queue number,
+// peer, packets waiting, copy mode, copy range, dropped, user dropped,
+// id sequence), for a failure message.
+func queueProc(pid int) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/net/netfilter/nfnetlink_queue")
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(b))
 }
