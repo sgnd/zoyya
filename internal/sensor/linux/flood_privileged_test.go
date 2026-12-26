@@ -431,7 +431,10 @@ func TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns(t *testing.T) {
 			decided := d.count(snd.cmd.Process.Pid)
 			msg := checkOf(s, queueCheckName).Message
 			t.Logf("%d sent, %d decided; doctor: %s", r.Sent, decided, msg)
-			if !strings.Contains(msg, "share one lane of the queue: the kernel lacks "+tc.lacks) {
+			// On a kernel without conntrack for the queue (the CI kernels)
+			// the labels are never tried: that is the cause there.
+			if !strings.Contains(msg, "share one lane of the queue: the kernel lacks "+tc.lacks) &&
+				!strings.Contains(msg, "share one lane of the queue: the kernel lacks conntrack for the queue") {
 				t.Fatalf("doctor does not name what the kernel lacks: %q", msg)
 			}
 			if strings.Contains(msg, "in their unit's lane") {
