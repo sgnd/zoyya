@@ -52,16 +52,20 @@ func (d *stallDecider) endRound() {
 	}
 }
 
-// fill sends one UDP flow and waits until the decider holds it: only then
-// is the queue of one packet full.
+// fill sends UDP flows until the decider holds one: only then is the
+// queue of one packet full. A flow sent while the table is rewritten can
+// miss the queue, so it tries up to 10 times, 50 ms apart.
 func fill(t *testing.T, c *flowsClient, d *stallDecider, round int) {
 	t.Helper()
-	c.try("udp4c")
-	select {
-	case <-d.seen:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("round %d: the UDP flow never reached the queue, so it is not full", round)
+	for range 10 {
+		c.try("udp4c")
+		select {
+		case <-d.seen:
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
+	t.Fatalf("round %d: no UDP flow reached the queue, so it is not full", round)
 }
 
 // intoStrict switches p into the closed fail state f the way zoyyad does:
