@@ -38,7 +38,8 @@ type sendReply struct {
 
 // nsSend joins the network namespace ZOYYA_NETNS, becomes ZOYYA_UID, and
 // sends UDP to a new loopback port each time: as fast as it goes for
-// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms; with
+// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms (or
+// ZOYYA_GAP_MS); with
 // ZOYYA_PORTS, to that many ports in turn. It counts the sends the table refused (EPERM).
 func nsSend() error {
 	// The thread joins the namespace and is never unlocked, so the socket
@@ -95,9 +96,17 @@ func nsSend() error {
 		if err != nil {
 			return err
 		}
+		gap := 2 * time.Millisecond
+		if v := os.Getenv("ZOYYA_GAP_MS"); v != "" {
+			ms, err := strconv.Atoi(v)
+			if err != nil || ms < 1 {
+				return fmt.Errorf("ZOYYA_GAP_MS %q", v)
+			}
+			gap = time.Duration(ms) * time.Millisecond
+		}
 		for range n {
 			send()
-			time.Sleep(2 * time.Millisecond)
+			time.Sleep(gap)
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(r)
@@ -335,11 +344,16 @@ func (d *slowDecider) count(pid int) int {
 	return d.asked[uint32(pid)]
 }
 
-// One unit floods root's new flows whose decisions are slow, so far more
-// of them reach the queue than it decides: a root service, and a
-// setuid-root helper in a person's slice. Another root service's new
-// flows meanwhile are neither refused nor left undecided: each unit of
-// root has its own lane, so the flood fills only its own.
+// One unit sends root's new flows, one each 2 ms (500 a second, far
+// above what the queue decides when each decision takes 50 ms), so its
+// lane fills: a root service, and a setuid-root helper in a person's
+// slice. The flood is paced, not as fast as it goes: a flood as fast as
+// it goes also floods the sensor's send events, and then every flow's
+// join is unknown, which is not what this test is about. Another root
+// service sends 50 new flows, one each 20 ms, within the share of the
+// workers it gets in turn; they are neither dropped nor left undecided:
+// each unit of root has its own lane, and the queue says it placed root's
+// flows by unit (the labels reached it).
 func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
 	for _, unit := range []string{"loud.service", "user-1000.slice"} {
 		t.Run(unit, func(t *testing.T) {
@@ -349,24 +363,33 @@ func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
 			s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
 			loud := unitCgroup(t, path, unit)
 			quiet := unitCgroup(t, path, "quiet.service")
-			flood := startSend(t, c, loud, 0, "ZOYYA_FLOOD_MS=4000")
+			flood := startSend(t, c, loud, 0, "ZOYYA_SENDS=2000")
 			d.slow.Store(int64(flood.cmd.Process.Pid))
 			time.Sleep(time.Second) // the flood fills its lane
-			qs := startSend(t, c, quiet, 0, "ZOYYA_SENDS=200")
+			qs := startSend(t, c, quiet, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=20")
 			q := qs.wait(t)
 			f := flood.wait(t)
 			time.Sleep(200 * time.Millisecond) // the last verdicts
 			decided := d.count(qs.cmd.Process.Pid)
+			msg := checkOf(s, queueCheckName).Message
 			t.Logf("flood: %d sent, %d refused, %d decided; other service: %d sent, %d refused, %d decided; doctor: %s",
-				f.Sent, f.Refused, d.count(flood.cmd.Process.Pid), q.Sent, q.Refused, decided, checkOf(s, queueCheckName).Message)
-			if f.Sent-f.Refused <= laneShare {
-				t.Fatalf("only %d of the flood's flows reached the queue: its lane never filled", f.Sent-f.Refused)
+				f.Sent, f.Refused, d.count(flood.cmd.Process.Pid), q.Sent, q.Refused, decided, msg)
+			// A queue drop does not fail the send (the verdict comes after
+			// it), so the drops are read from doctor.
+			if !strings.Contains(msg, "held its share of the queue: ") {
+				t.Fatalf("no flow was dropped past its lane's share: the flood's lane never filled: %q", msg)
 			}
 			if q.Refused != 0 {
 				t.Fatalf("%d of %d new flows of another root service refused during the flood", q.Refused, q.Sent)
 			}
-			if decided != q.Sent {
+			// A join can miss a flow for reasons of its own (no socket
+			// seen yet: about 2 of 50 on a 6.8 kernel); with one lane for
+			// root the other service had 3 to 8 of 50 decided.
+			if decided < q.Sent*9/10 {
 				t.Fatalf("%d of %d new flows of another root service decided during the flood", decided, q.Sent)
+			}
+			if !strings.Contains(msg, "root's flows in their unit's lane: ") {
+				t.Fatalf("the queue placed no root flow by its unit: %q", msg)
 			}
 		})
 	}

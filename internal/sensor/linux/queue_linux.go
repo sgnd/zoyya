@@ -456,6 +456,7 @@ func (q *queue) take(a nfqueue.Attribute) int {
 		if *a.UID == 0 && a.Ct != nil {
 			if id := labelCgroup(*a.Ct); id != 0 {
 				j.acct = q.units.lane(q.accounts(), id, j.at)
+				q.stats.count(&q.stats.unitLane)
 			}
 		}
 	}

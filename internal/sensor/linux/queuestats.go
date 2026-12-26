@@ -34,6 +34,7 @@ type queueStats struct {
 	late      uint64                   // flows past the decision deadline, passed undecided
 	busy      uint64                   // the fail action at once: every lane together full
 	overShare uint64                   // dropped at once: the account held its share of the backlog
+	unitLane  uint64                   // root's packets the queue gave their unit's lane (unitLanes)
 	verdicts  uint64                   // verdicts sent
 	refused   uint64                   // verdicts the kernel did not take
 	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): those packets got the fail action of the mode
@@ -130,6 +131,9 @@ func (s *queueStats) check() sensor.Check {
 	}
 	if s.overShare > 0 {
 		msg += fmt.Sprintf("; dropped as their account held its share of the queue: %d", s.overShare)
+	}
+	if s.unitLane > 0 {
+		msg += fmt.Sprintf("; root's flows in their unit's lane: %d", s.unitLane)
 	}
 	if s.busy+s.refused+s.lost > 0 {
 		msg += fmt.Sprintf("; given the mode's fail action with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)

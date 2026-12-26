@@ -160,3 +160,17 @@ func TestAConntrackRefusalNamesWhatTheKernelLacks(t *testing.T) {
 		t.Fatal("nil became an error")
 	}
 }
+
+// doctor counts root's flows the queue placed in their unit's lane, so a
+// run shows whether the labels reached the queue.
+func TestDoctorCountsRootsFlowsInTheirUnitsLane(t *testing.T) {
+	var s queueStats
+	if strings.Contains(s.check().Message, "unit's lane") {
+		t.Fatalf("with none: %q", s.check().Message)
+	}
+	s.count(&s.unitLane)
+	s.count(&s.unitLane)
+	if m := s.check().Message; !strings.Contains(m, "root's flows in their unit's lane: 2") {
+		t.Fatalf("%q", m)
+	}
+}
