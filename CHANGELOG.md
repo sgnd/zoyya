@@ -2,7 +2,9 @@
 
 All notable changes to Zoyya are listed here.
 
-## Unreleased
+## v0.4.2
+
+A rule's program is checked when the rule is made, and status tells you when the sensor is down. Everyone on v0.4.1 should update.
 
 ### 🐛 Fixed
 
