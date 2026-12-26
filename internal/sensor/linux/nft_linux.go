@@ -102,6 +102,9 @@ type tableState struct {
 	closed    bool
 	localhost bool         // allow-localhost
 	resolvers []netip.Addr // allow-dns: port 53 of these, sorted
+	// labels: the unit's queue rules write the unit into the conntrack
+	// labels (unitLabelExprs); only where the kernel has them.
+	labels bool
 }
 
 // tableFor is the table state of the fail state f with the resolvers of
@@ -151,6 +154,9 @@ func queueRules(num uint16, ts tableState, newProtos func() *nftables.Set, unit,
 			e := newFlowExprs(newProtos())
 			if withUnit {
 				e = append(e, unitExpr())
+				if ts.labels {
+					e = append(e, unitLabelExprs()...)
+				}
 			}
 			return e
 		}
@@ -283,7 +289,7 @@ func enabledFrom(isEnabled func() (string, error)) bool {
 // floodLife after its last new flow. floodLevel is the cgroup level of a
 // unit: below the root, a slice and then its service, scope or user slice.
 const (
-	floodLevel = 2
+	floodLevel = unitLevel
 	floodRate  = 500
 	floodBurst = 1000
 	floodLife  = time.Minute
@@ -324,6 +330,19 @@ func unitQueueExprs(num uint16, protos *nftables.Set) []expr.Any {
 // unitExpr puts the socket's unit, its cgroup at floodLevel, in register 1.
 func unitExpr() expr.Any {
 	return &expr.Socket{Key: expr.SocketKeyCgroupv2, Level: floodLevel, Register: 1}
+}
+
+// unitLabelExprs: `ct label set socket cgroupv2 level 2`, the unit's id in
+// the first 8 bytes of the new flow's conntrack labels and zeros in the
+// rest, so the queue reads the unit with the packet (labelCgroup) and
+// gives each root service its own lane. Labels set bits and never clear
+// them, and a new flow has none before this.
+func unitLabelExprs() []expr.Any {
+	return []expr.Any{
+		&expr.Immediate{Register: 1, Data: make([]byte, 16)},
+		unitExpr(),
+		&expr.Ct{Register: 1, SourceRegister: true, Key: expr.CtKeyLABELS},
+	}
 }
 
 // overLimitDrop: `update @set { <register 1> limit rate over 500/second

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -37,7 +38,8 @@ type sendReply struct {
 
 // nsSend joins the network namespace ZOYYA_NETNS, becomes ZOYYA_UID, and
 // sends UDP to a new loopback port each time: as fast as it goes for
-// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms; with
+// ZOYYA_FLOOD_MS milliseconds, or ZOYYA_SENDS times, one each 2 ms (or
+// ZOYYA_GAP_MS); with
 // ZOYYA_PORTS, to that many ports in turn. It counts the sends the table refused (EPERM).
 func nsSend() error {
 	// The thread joins the namespace and is never unlocked, so the socket
@@ -94,9 +96,17 @@ func nsSend() error {
 		if err != nil {
 			return err
 		}
+		gap := 2 * time.Millisecond
+		if v := os.Getenv("ZOYYA_GAP_MS"); v != "" {
+			ms, err := strconv.Atoi(v)
+			if err != nil || ms < 1 {
+				return fmt.Errorf("ZOYYA_GAP_MS %q", v)
+			}
+			gap = time.Duration(ms) * time.Millisecond
+		}
 		for range n {
 			send()
-			time.Sleep(2 * time.Millisecond)
+			time.Sleep(gap)
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(r)
@@ -307,5 +317,132 @@ func TestAFloodOfOneProcessIsDroppedPastItsDrops(t *testing.T) {
 	}
 	if d.count(c.pid) == 0 {
 		t.Fatal("the other process's connect was not decided")
+	}
+}
+
+// slowDecider passes every flow; a flow of the process slow names takes
+// 50 ms to decide, as a join that waits on a send does.
+type slowDecider struct {
+	slow  atomic.Int64
+	mu    sync.Mutex
+	asked map[uint32]int
+}
+
+func (d *slowDecider) Decide(ev sensor.Event) sensor.Decision {
+	d.mu.Lock()
+	d.asked[ev.Process.PID]++
+	d.mu.Unlock()
+	if int64(ev.Process.PID) == d.slow.Load() {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
+}
+
+func (d *slowDecider) count(pid int) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked[uint32(pid)]
+}
+
+// One unit sends root's new flows, one each 2 ms (500 a second, far
+// above what the queue decides when each decision takes 50 ms), so its
+// lane fills: a root service, and a setuid-root helper in a person's
+// slice. The flood is paced, not as fast as it goes: a flood as fast as
+// it goes also floods the sensor's send events, and then every flow's
+// join is unknown, which is not what this test is about. Another root
+// service sends 50 new flows, one each 20 ms, within the share of the
+// workers it gets in turn; they are neither dropped nor left undecided:
+// each unit of root has its own lane, and the queue says it placed root's
+// flows by unit (the labels reached it).
+func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
+	for _, unit := range []string{"loud.service", "user-1000.slice"} {
+		t.Run(unit, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			d := &slowDecider{asked: map[uint32]int{}}
+			s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+			loud := unitCgroup(t, path, unit)
+			quiet := unitCgroup(t, path, "quiet.service")
+			flood := startSend(t, c, loud, 0, "ZOYYA_SENDS=2000")
+			d.slow.Store(int64(flood.cmd.Process.Pid))
+			time.Sleep(time.Second) // the flood fills its lane
+			qs := startSend(t, c, quiet, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=20")
+			q := qs.wait(t)
+			f := flood.wait(t)
+			time.Sleep(200 * time.Millisecond) // the last verdicts
+			decided := d.count(qs.cmd.Process.Pid)
+			msg := checkOf(s, queueCheckName).Message
+			t.Logf("flood: %d sent, %d refused, %d decided; other service: %d sent, %d refused, %d decided; doctor: %s",
+				f.Sent, f.Refused, d.count(flood.cmd.Process.Pid), q.Sent, q.Refused, decided, msg)
+			// A queue drop does not fail the send (the verdict comes after
+			// it), so the drops are read from doctor.
+			if strings.Contains(msg, "share one lane of the queue") {
+				// A kernel without conntrack labels: root's one lane, as
+				// v0.4.0; TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns
+				// covers it.
+				t.Skipf("the kernel has no lanes for root's services: %s", msg)
+			}
+			if !strings.Contains(msg, "held its share of the queue: ") {
+				t.Fatalf("no flow was dropped past its lane's share: the flood's lane never filled: %q", msg)
+			}
+			if q.Refused != 0 {
+				t.Fatalf("%d of %d new flows of another root service refused during the flood", q.Refused, q.Sent)
+			}
+			// A join can miss a flow for reasons of its own (no socket
+			// seen yet: about 2 of 50 on a 6.8 kernel); with one lane for
+			// root the other service had 3 to 8 of 50 decided.
+			if decided < q.Sent*9/10 {
+				t.Fatalf("%d of %d new flows of another root service decided during the flood", decided, q.Sent)
+			}
+			if !strings.Contains(msg, "root's flows in their unit's lane: ") {
+				t.Fatalf("the queue placed no root flow by its unit: %q", msg)
+			}
+		})
+	}
+}
+
+// On a kernel without conntrack labels, or without conntrack for the
+// queue, the queue still runs, in an open and in a strict mode, with one
+// lane for root as v0.4.0 had: root's flows are decided, none is placed
+// by its unit, and doctor names what the kernel lacks.
+func TestWithoutLabelsRootSharesOneLaneAndTheQueueRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tweak  func(*queueOptions)
+		lacks  string
+		closed bool
+	}{
+		{"no labels, open", func(o *queueOptions) { o.noLabels = true }, "CONFIG_NF_CONNTRACK_LABELS", false},
+		{"no labels, strict", func(o *queueOptions) { o.noLabels = true }, "CONFIG_NF_CONNTRACK_LABELS", true},
+		{"no conntrack, open", func(o *queueOptions) { o.noConntrack = true }, "conntrack for the queue", false},
+		{"no conntrack, strict", func(o *queueOptions) { o.noConntrack = true }, "conntrack for the queue", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			d := &slowDecider{asked: map[uint32]int{}}
+			p := &policySink{}
+			p.set(sensor.FailState{Closed: tc.closed})
+			s, _, _ := sinkSensor(t, path, c, otherCgroup(t), d, p, tc.tweak)
+			svc := unitCgroup(t, path, "svc.service")
+			snd := startSend(t, c, svc, 0, "ZOYYA_SENDS=50", "ZOYYA_GAP_MS=10")
+			r := snd.wait(t)
+			time.Sleep(200 * time.Millisecond) // the last verdicts
+			decided := d.count(snd.cmd.Process.Pid)
+			msg := checkOf(s, queueCheckName).Message
+			t.Logf("%d sent, %d decided; doctor: %s", r.Sent, decided, msg)
+			// On a kernel without conntrack for the queue (the CI kernels)
+			// the labels are never tried: that is the cause there.
+			if !strings.Contains(msg, "share one lane of the queue: the kernel lacks "+tc.lacks) &&
+				!strings.Contains(msg, "share one lane of the queue: the kernel lacks conntrack for the queue") {
+				t.Fatalf("doctor does not name what the kernel lacks: %q", msg)
+			}
+			if strings.Contains(msg, "in their unit's lane") {
+				t.Fatalf("root's flows placed by unit: %q", msg)
+			}
+			if decided < r.Sent*9/10 {
+				t.Fatalf("%d of %d root flows decided", decided, r.Sent)
+			}
+		})
 	}
 }

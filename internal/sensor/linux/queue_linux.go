@@ -69,6 +69,9 @@ type queueOptions struct {
 	// enabled, when set, tells whether the unit is enabled (a test's);
 	// nil: unitEnabled.
 	enabled func() bool
+	// noLabels and noConntrack, when set, act as a kernel without
+	// conntrack labels, or without conntrack for the queue (a test's).
+	noLabels, noConntrack bool
 	// inject, when set, ends the queue with the error it gives (a test's
 	// reader error).
 	inject <-chan error
@@ -84,8 +87,9 @@ type queue struct {
 	snaps *snapshots
 
 	jobs     *lanes
-	floods   floods    // the flows dropped as they came, summed for the log
-	procs    procLimit // the drops of each process in the window
+	units    *unitLanes // the lanes of root's units; the reader's alone
+	floods   floods     // the flows dropped as they came, summed for the log
+	procs    procLimit  // the drops of each process in the window
 	inflight atomic.Int64
 	resend   atomic.Bool // the kernel refused the full queue's switch: send it again
 	// switchSent is when the last switch of the full queue's action went
@@ -114,7 +118,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if err != nil {
 		return err
 	}
-	q := &queue{o: o, s: s, stats: stats, jobs: newLanes()}
+	q := &queue{o: o, s: s, stats: stats, jobs: newLanes(), units: newUnitLanes(cgroupPath)}
 	q.snaps = &snapshots{run: q.kernelRun}
 	full := sensor.FailState{}
 	if s != nil {
@@ -123,8 +127,16 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if o.length == 0 {
 		o.length = queueLen
 	}
+	// Root's lanes by unit need the conntrack with each packet and the
+	// conntrack labels. A kernel that cannot give either does not stop the
+	// queue: it runs as v0.4.0 did, with one lane for root (sharedLane).
+	ct := q.probeConntrack()
+	flags := queueFlags(full)
+	if ct {
+		flags |= nfqueue.NfQaCfgFlagConntrack
+	}
 	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: o.num, NetNS: o.netns, MaxQueueLen: o.length,
-		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: queueFlags(full),
+		MaxPacketLen: queueCopy, Copymode: nfqueue.NfQnlCopyPacket, Flags: flags,
 		WriteTimeout: verdictTimeout})
 	if err != nil {
 		return fmt.Errorf("opening the queue: %w", err)
@@ -205,9 +217,26 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if s != nil {
 		ts = tableFor(full, s.failResolvers())
 	}
-	if err := addQueueTable(o.netns, o.num, level, id, ts); err != nil {
-		return err
+	ts.labels = ct
+	if ts.labels {
+		var lerr error
+		if o.noLabels {
+			lerr = unix.EOPNOTSUPP // as a kernel without labels answers
+		} else {
+			lerr = addQueueTable(o.netns, o.num, level, id, ts)
+		}
+		if lerr != nil {
+			ts.labels = false
+			q.sharedLane("CONFIG_NF_CONNTRACK_LABELS", fmt.Errorf("adding the table with the label rule: %w", lerr))
+		}
 	}
+	if !ts.labels {
+		// An error here is not about the labels: the table has none.
+		if err := addQueueTable(o.netns, o.num, level, id, ts); err != nil {
+			return err
+		}
+	}
+	labels := ts.labels
 	if s != nil {
 		watchCtx, endWatch := context.WithCancel(runCtx)
 		watched := make(chan struct{})
@@ -228,7 +257,9 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 					if err != nil {
 						return err
 					}
-					return addQueueTable(o.netns, o.num, level, id, tableFor(f, s.failResolvers()))
+					next := tableFor(f, s.failResolvers())
+					next.labels = labels
+					return addQueueTable(o.netns, o.num, level, id, next)
 				},
 				func(err error) {
 					stats.count(&stats.switchFailed)
@@ -272,7 +303,8 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 }
 
 // queueFlags are the queue's flags in a mode whose fail state is f: the
-// socket's uid always, fail-open only when passesWhenFull.
+// socket's uid always, fail-open only when passesWhenFull. runQueue adds
+// the conntrack where the kernel gives it (probeConntrack).
 func queueFlags(f sensor.FailState) uint32 {
 	flags := uint32(nfqueue.NfQaCfgFlagUIDGid)
 	if passesWhenFull(f) {
@@ -398,6 +430,49 @@ func refusalErrno(err error) bool {
 	return false
 }
 
+// probeQueueOffset puts the probe of probeConntrack on a queue number of
+// its own, which no rule sends packets to, so the probe never holds one.
+const probeQueueOffset = 1
+
+// probeConntrack tells whether the kernel gives the queue each packet's
+// conntrack: it binds a queue with that flag and lets it go. The kernel
+// refuses the flag at bind time (EOPNOTSUPP, without nf_conntrack_netlink
+// or CONFIG_NETFILTER_NETLINK_GLUE_CT); then root shares one lane.
+func (q *queue) probeConntrack() bool {
+	err := errors.New("switched off")
+	if !q.o.noConntrack {
+		err = bindConntrack(q.o.netns, q.o.num+probeQueueOffset)
+	}
+	if err != nil {
+		q.sharedLane("conntrack for the queue (module nf_conntrack_netlink, CONFIG_NETFILTER_NETLINK_GLUE_CT)",
+			fmt.Errorf("binding a queue with conntrack: %w", err))
+		return false
+	}
+	return true
+}
+
+func bindConntrack(netns int, num uint16) error {
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: num, NetNS: netns, MaxPacketLen: queueCopy,
+		Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagUIDGid | nfqueue.NfQaCfgFlagConntrack,
+		WriteTimeout: verdictTimeout})
+	if err != nil {
+		return err
+	}
+	defer nf.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	return nf.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(error) int { return 1 })
+}
+
+// sharedLane records, in doctor and the log, that root's services share
+// one lane for the lack of what, and the kernel's exact error.
+func (q *queue) sharedLane(what string, err error) {
+	q.stats.shared(what + " (" + err.Error() + ")")
+	if q.s != nil {
+		q.s.logf("zoyyad: queue: root's services share one lane: the kernel lacks %s: %v", what, err)
+	}
+}
+
 // switchOut tells whether a switch went out within switchAnswer.
 func (q *queue) switchOut() bool {
 	at := q.switchSent.Load()
@@ -461,7 +536,7 @@ func ownCgroup(own string) (uint32, uint64, error) {
 }
 
 // take is the queue's callback: it hands the packet to its account's lane
-// (laneOf).
+// (laneOf), and a packet of uid 0 to its unit's (unitLanes).
 // A packet of an account that holds its share is dropped; with the whole
 // backlog full, or while stopping, the packet gets the fail action of the
 // mode at once (undecided). It never blocks the reader.
@@ -472,6 +547,12 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now(), acct: noUID}
 	if a.UID != nil {
 		j.acct = laneOf(q.accounts(), *a.UID, j.at)
+		if *a.UID == 0 && a.Ct != nil {
+			if id := labelCgroup(*a.Ct); id != 0 {
+				j.acct = q.units.lane(q.accounts(), id, j.at)
+				q.stats.count(&q.stats.unitLane)
+			}
+		}
 	}
 	if a.Payload != nil {
 		j.payload = slices.Clone(*a.Payload)
