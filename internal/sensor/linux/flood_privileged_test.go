@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -307,5 +308,66 @@ func TestAFloodOfOneProcessIsDroppedPastItsDrops(t *testing.T) {
 	}
 	if d.count(c.pid) == 0 {
 		t.Fatal("the other process's connect was not decided")
+	}
+}
+
+// slowDecider passes every flow; a flow of the process slow names takes
+// 50 ms to decide, as a join that waits on a send does.
+type slowDecider struct {
+	slow  atomic.Int64
+	mu    sync.Mutex
+	asked map[uint32]int
+}
+
+func (d *slowDecider) Decide(ev sensor.Event) sensor.Decision {
+	d.mu.Lock()
+	d.asked[ev.Process.PID]++
+	d.mu.Unlock()
+	if int64(ev.Process.PID) == d.slow.Load() {
+		time.Sleep(50 * time.Millisecond)
+	}
+	return sensor.Decision{Verdict: sensor.Accept, By: "mode"}
+}
+
+func (d *slowDecider) count(pid int) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked[uint32(pid)]
+}
+
+// One unit floods root's new flows whose decisions are slow, so far more
+// of them reach the queue than it decides: a root service, and a
+// setuid-root helper in a person's slice. Another root service's new
+// flows meanwhile are neither refused nor left undecided: each unit of
+// root has its own lane, so the flood fills only its own.
+func TestASlowFloodOfOneRootUnitLeavesAnotherRootServiceDecided(t *testing.T) {
+	for _, unit := range []string{"loud.service", "user-1000.slice"} {
+		t.Run(unit, func(t *testing.T) {
+			path, cg := testCgroup(t)
+			c := startFlows(t, cg)
+			d := &slowDecider{asked: map[uint32]int{}}
+			s, _, _ := deciderSensor(t, path, c, otherCgroup(t), d)
+			loud := unitCgroup(t, path, unit)
+			quiet := unitCgroup(t, path, "quiet.service")
+			flood := startSend(t, c, loud, 0, "ZOYYA_FLOOD_MS=4000")
+			d.slow.Store(int64(flood.cmd.Process.Pid))
+			time.Sleep(time.Second) // the flood fills its lane
+			qs := startSend(t, c, quiet, 0, "ZOYYA_SENDS=200")
+			q := qs.wait(t)
+			f := flood.wait(t)
+			time.Sleep(200 * time.Millisecond) // the last verdicts
+			decided := d.count(qs.cmd.Process.Pid)
+			t.Logf("flood: %d sent, %d refused, %d decided; other service: %d sent, %d refused, %d decided; doctor: %s",
+				f.Sent, f.Refused, d.count(flood.cmd.Process.Pid), q.Sent, q.Refused, decided, checkOf(s, queueCheckName).Message)
+			if f.Sent-f.Refused <= laneShare {
+				t.Fatalf("only %d of the flood's flows reached the queue: its lane never filled", f.Sent-f.Refused)
+			}
+			if q.Refused != 0 {
+				t.Fatalf("%d of %d new flows of another root service refused during the flood", q.Refused, q.Sent)
+			}
+			if decided != q.Sent {
+				t.Fatalf("%d of %d new flows of another root service decided during the flood", decided, q.Sent)
+			}
+		})
 	}
 }

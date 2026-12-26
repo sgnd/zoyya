@@ -268,3 +268,45 @@ func TestAfterAFailedLoadTheTableFollowsTheMode(t *testing.T) {
 		}
 	}
 }
+
+// Each queue rule of a unit writes the unit into the new flow's conntrack
+// labels, into a register zeroed first, so the queue can give a root
+// service its own lane; the uid's queue rules write none. In every mode.
+func TestAUnitsQueueRulesLabelTheFlowWithTheUnit(t *testing.T) {
+	for _, ts := range []tableState{{}, {closed: true, localhost: true}} {
+		var unitRules, uidRules int
+		for _, r := range queueRules(queueNum, ts, protosOf(), &nftables.Set{Name: "flood_unit"}, &nftables.Set{Name: "flood"}) {
+			if _, ok := r[len(r)-1].(*expr.Queue); !ok {
+				continue
+			}
+			label := -1
+			for i, e := range r {
+				if c, ok := e.(*expr.Ct); ok && c.Key == expr.CtKeyLABELS {
+					label = i
+				}
+			}
+			_, isUnit := r[len(newFlowExprs(&nftables.Set{}))].(*expr.Socket)
+			if !isUnit {
+				uidRules++
+				if label >= 0 {
+					t.Fatalf("a uid's queue rule writes labels: %#v", r)
+				}
+				continue
+			}
+			unitRules++
+			if label < 2 {
+				t.Fatalf("a unit's queue rule writes no labels: %#v", r)
+			}
+			c := r[label].(*expr.Ct)
+			s, okS := r[label-1].(*expr.Socket)
+			z, okZ := r[label-2].(*expr.Immediate)
+			if !c.SourceRegister || c.Register != 1 || !okS || s.Level != 2 || s.Register != 1 ||
+				!okZ || z.Register != 1 || len(z.Data) != 16 {
+				t.Fatalf("the labels do not come from the zeroed unit register: %#v", r[label-2:label+1])
+			}
+		}
+		if unitRules == 0 || uidRules == 0 {
+			t.Fatalf("%+v: %d unit and %d uid queue rules", ts, unitRules, uidRules)
+		}
+	}
+}

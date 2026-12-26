@@ -82,8 +82,9 @@ type queue struct {
 	snaps *snapshots
 
 	jobs     *lanes
-	floods   floods    // the flows dropped as they came, summed for the log
-	procs    procLimit // the drops of each process in the window
+	units    *unitLanes // the lanes of root's units; the reader's alone
+	floods   floods     // the flows dropped as they came, summed for the log
+	procs    procLimit  // the drops of each process in the window
 	inflight atomic.Int64
 	resend   atomic.Bool // the kernel refused the full queue's switch: send it again
 	// switchSent is when the last switch of the full queue's action went
@@ -112,7 +113,7 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 	if err != nil {
 		return err
 	}
-	q := &queue{o: o, s: s, stats: stats, jobs: newLanes()}
+	q := &queue{o: o, s: s, stats: stats, jobs: newLanes(), units: newUnitLanes(cgroupPath)}
 	q.snaps = &snapshots{run: q.kernelRun}
 	full := sensor.FailState{}
 	if s != nil {
@@ -258,9 +259,10 @@ func runQueue(ctx context.Context, s *Sensor, o queueOptions, stats *queueStats)
 }
 
 // queueFlags are the queue's flags in a mode whose fail state is f: the
-// socket's uid always, fail-open only when passesWhenFull.
+// socket's uid and the conntrack (its labels name a unit, unitLabelExprs)
+// always, fail-open only when passesWhenFull.
 func queueFlags(f sensor.FailState) uint32 {
-	flags := uint32(nfqueue.NfQaCfgFlagUIDGid)
+	flags := uint32(nfqueue.NfQaCfgFlagUIDGid | nfqueue.NfQaCfgFlagConntrack)
 	if passesWhenFull(f) {
 		flags |= nfqueue.NfQaCfgFlagFailOpen
 	}
@@ -440,7 +442,7 @@ func ownCgroup(own string) (uint32, uint64, error) {
 }
 
 // take is the queue's callback: it hands the packet to its account's lane
-// (laneOf).
+// (laneOf), and a packet of uid 0 to its unit's (unitLanes).
 // A packet of an account that holds its share is dropped; with the whole
 // backlog full, or while stopping, the packet gets the fail action of the
 // mode at once (undecided). It never blocks the reader.
@@ -451,6 +453,11 @@ func (q *queue) take(a nfqueue.Attribute) int {
 	j := job{id: *a.PacketID, taken: bootNS(), at: time.Now(), acct: noUID}
 	if a.UID != nil {
 		j.acct = laneOf(q.accounts(), *a.UID, j.at)
+		if *a.UID == 0 && a.Ct != nil {
+			if id := labelCgroup(*a.Ct); id != 0 {
+				j.acct = q.units.lane(q.accounts(), id, j.at)
+			}
+		}
 	}
 	if a.Payload != nil {
 		j.payload = slices.Clone(*a.Payload)
