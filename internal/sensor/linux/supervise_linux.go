@@ -85,10 +85,12 @@ func (s *Sensor) superviseQueue(ctx context.Context, o queueOptions, run func(co
 // is attached or beats: with no reader yet it drops every new flow but the
 // allow list. The queue writes it again once it listens; a queue that
 // never runs takes it away (superviseQueue).
-func (s *Sensor) holdAtStart() {
+//
+// It tells whether it wrote the table.
+func (s *Sensor) holdAtStart() bool {
 	f := s.failState()
 	if s.queue == nil || !f.Closed {
-		return
+		return false
 	}
 	num := s.queue.num
 	if num == 0 {
@@ -100,6 +102,73 @@ func (s *Sensor) holdAtStart() {
 	}
 	if err != nil {
 		s.logf("zoyyad: queue: holding the strict mode at start: %v", err)
+		return false
+	}
+	return true
+}
+
+// loadFailed records that the sensor, and so the queue, does not run, for
+// the queue's doctor line: it fails in a strict mode (downCheck), so
+// status says degraded.
+func (s *Sensor) loadFailed(err error) {
+	s.queueStats.stop(fmt.Errorf("the sensor does not run: %w", err))
+}
+
+// holdStep is what followAfterFailure does with the table on one tick.
+type holdStep uint8
+
+const (
+	holdNothing holdStep = iota
+	holdWrite            // a strict mode and no table: write it
+	holdRemove           // an open mode and a table: remove it
+)
+
+// holdStepFor is the step for a table that is held or not, in the fail
+// state f.
+func holdStepFor(held bool, f sensor.FailState) holdStep {
+	switch {
+	case f.Closed && !held:
+		return holdWrite
+	case !f.Closed && held:
+		return holdRemove
+	}
+	return holdNothing
+}
+
+// followAfterFailure keeps the queue's table at the mode in force after
+// the sensor failed, until ctx ends: written for a strict mode, removed for
+// an open one. At the end it does what a queue's end does: the table stays
+// for a strict mode while the unit is enabled, and goes otherwise.
+func (s *Sensor) followAfterFailure(ctx context.Context) {
+	// The first tick sets the table to the mode whatever it holds: a strict
+	// mode's table is written again as a whole, and an open mode removes a
+	// strict table an earlier zoyyad left.
+	held := !s.failState().Closed
+	tk := time.NewTicker(fullActionEvery)
+	defer tk.Stop()
+	for {
+		switch holdStepFor(held, s.failState()) {
+		case holdWrite:
+			held = s.holdAtStart()
+		case holdRemove:
+			if _, err := service.RemoveQueueTable(s.queue.netns); err != nil {
+				s.logf("zoyyad: queue: removing the table for an open mode: %v", err)
+			} else {
+				held = false
+			}
+		}
+		select {
+		case <-ctx.Done():
+			enabled := func() bool { return unitEnabled(s.logf) }
+			if s.queue.enabled != nil {
+				enabled = s.queue.enabled
+			}
+			if !keepTable(s.failState(), false, enabled) {
+				_, _ = service.RemoveQueueTable(s.queue.netns)
+			}
+			return
+		case <-tk.C:
+		}
 	}
 }
 

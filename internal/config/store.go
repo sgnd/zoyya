@@ -181,7 +181,11 @@ func (s *Store) writeIDs() {
 		s.rules.state = st
 		return
 	}
-	s.rules.state.Problems = append(st.Problems, s.rules.state.Problems...)
+	for _, p := range st.Problems {
+		if !slices.Contains(s.rules.state.Problems, p) {
+			s.rules.state.Problems = append(s.rules.state.Problems, p)
+		}
+	}
 }
 
 // startRollback makes a hand edit that switched the mode to block-all wait

@@ -51,7 +51,7 @@ func TestTheTableHasTheSizeOfTheSpec(t *testing.T) {
 	if len(verbs) != 26 {
 		t.Errorf("%d verbs, want 26", len(verbs))
 	}
-	want := map[string]int{"v0.1.0": 16, "v0.3.0": 8, "v0.4.0": 10, "v0.5.0": 23, "v0.6.0": 9}
+	want := map[string]int{"v0.1.0": 16, "v0.3.0": 8, "v0.5.0": 33, "v0.6.0": 9}
 	for r, n := range want {
 		if byRelease[r] != n {
 			t.Errorf("%s carries %d first commands, want %d", r, byRelease[r], n)

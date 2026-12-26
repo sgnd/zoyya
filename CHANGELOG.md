@@ -6,14 +6,42 @@ All notable changes to Zoyya are listed here.
 
 ### 🔧 Changed
 
+- **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
+
+## v0.4.0
+
+A security update of the Linux program, with one breaking change to `zoyya schema`. Everyone on v0.3.x should update.
+
+Semver level: MINOR under 0.y.z, because the JSON of `zoyya schema` changed shape (below).
+
+### ⚠️ Breaking
+
 - **Breaking: `zoyya schema` is the full catalogue:** its JSON now holds `name`, `version`, `contract`, `global_flags`, `envelope`, `exit_codes` and `error_codes`, and each command has `path`, `usage`, `short`, `example` and `runnable`. Each flag is an object with `name`, `shorthand`, `type` and `usage`. The `command` field of a command is now `path` and starts with `zoyya`, and `global_flags` holds objects in place of names: a program that reads the old fields must change. This is the shape Komando's `schema` has, so one docs generator reads both. A test fails when a command, flag or error code is in the code and not in the catalogue, or the other way round.
 
-- **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
+### 🔒 Security
+
+- **A security fix in the sensor:** a strict mode keeps the network closed across more stops of the daemon. Details follow once people have had time to update.
+
+### 🔧 Changed
+
+- **`zoyya schema` names v0.5.0** for `update`, `connection traffic list`, the `request` commands, `agent skill install` and `uninstall`, `audit show`, `run` and the mode `ask`.
+- **The way out:** `sudo systemctl disable --now zoyyad` opens the network, also in a strict mode. A plain `systemctl stop` keeps a strict mode held but for DNS and localhost.
 
 ### 🐛 Fixed
 
+- **A public suffix is a wide host:** a deny rule on a public suffix such as `co.uk` or `github.io` counts as wide and needs a person, like a rule on every host. A change that a person confirms is checked again when it is written, and asks for `--yes` again.
 - **A regular expression host ranks by what it names:** it ranks as a regular expression only when it is fixed text or ends with a fixed domain (`.+\.example\.com`). Any other one, also one that matches nearly every host such as `[a-z0-9.-]{2,}`, ranks as any host, so a deny on an address range beats it.
 - **The log shows each flow the queue drops:** a flow held back by a rule, the mode or the fail action gets a row with `deny` and what decided it, also when the row of its connect showed allow. Flows dropped in a flood or with the queue full are counted in one row per account and cause every 10 seconds.
+
+### 📝 Docs
+
+- The README has a quick start, links to the site and the docs, and issue and pull request templates. Texts a person reads name the product Zoyya with a capital; commands stay `zoyya`.
+
+### Known issues
+
+- A mode change reaches the queue within half a second. For that long after a change into a strict mode, a connection the full queue cannot hold still passes. Nothing to do by hand: the mode holds after that half second.
+- When `zoyyad` fails to start at boot, the network comes up open in every mode until `zoyyad` runs. This is on purpose, so that a failed start cannot lock the machine out. `zoyya status` and `systemctl status zoyyad` show it; fix the cause and run `sudo systemctl restart zoyyad` to close it again.
+- Removing the package on a machine without the `nft` command leaves the queue's table in place until the next reboot. It keeps a strict mode closed, but for DNS and localhost. To open the network before the reboot, install `nftables` and run `sudo nft delete table inet zoyya`, or reboot.
 
 ## v0.3.1
 

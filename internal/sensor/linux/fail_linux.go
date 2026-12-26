@@ -73,6 +73,18 @@ func (s *Sensor) writeDrop() error {
 	return nil
 }
 
+// writeOpen sets the fail map open with a fresh heartbeat: the hooks then
+// allow, also once the heartbeat is stale, until zoyyad writes it again.
+// It is the way out a person takes by disabling the unit before a stop.
+func (s *Sensor) writeOpen() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil {
+		return nil
+	}
+	return writeBeat(s.live.fail, sensor.FailState{}, false)
+}
+
 // failResolvers are the resolvers whose port 53 the fail allow list holds:
 // the sensor's own (a test's), else the ones the machine is configured to
 // use.
