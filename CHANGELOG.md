@@ -7,6 +7,8 @@ All notable changes to Zoyya are listed here.
 ### 🐛 Fixed
 
 - **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old.
+- **A rule's program is checked when the rule is made:** on Linux, `zoyya rule create` and `zoyya rule edit` refuse a program or `--via` given by its name alone, or by a path that is a link, and name the full path to give. `zoyya doctor` names each rule stored with a program name and no path, since such a rule matches no program.
+- **One `sensor: programs` line:** after the sensor stops following a good start, `zoyya doctor` shows only the failed line, not the passing one before it.
 
 ## v0.4.1
 
