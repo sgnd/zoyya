@@ -107,6 +107,7 @@
 // version and its files and audit chain check, removes every copy whose old
 // version is below it; a migration or check that fails leaves the copy as
 // the way back. A copy that cannot be removed does not stop Open:
-// OldCopyError says why, and the next Open tries again. A database newer
+// OldCopyError says why, and the next Open tries again. A copy of this
+// version or a newer one, as a downgrade leaves, stays; KeptCopies names it. A database newer
 // than this code is not opened.
 package store

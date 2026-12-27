@@ -34,7 +34,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 	}
 	if s.cfg.Audit != nil {
 		checks = append(checks, logRowsCheck(s.cfg.Audit.Stats()), pruneCheck(s.cfg.Audit.LastPrune(), s.cfg.Audit.Retention()),
-			copiesCheck(s.cfg.Audit.OldCopyError()))
+			copiesCheck(s.cfg.Audit.KeptCopies(), s.cfg.Audit.OldCopyError()))
 	}
 	checks = append(checks,
 		s.checkLastGood(),
@@ -118,9 +118,14 @@ func logRowsCheck(st store.Stats) api.Check {
 // migration. A copy zoyyad could not remove is a fault: its connection rows
 // outlive the retention. The log itself is fine, and the next start tries
 // again.
-func copiesCheck(err error) api.Check {
+// A copy of this version or a newer one, which a downgrade leaves, is kept
+// on purpose and named.
+func copiesCheck(kept []string, err error) api.Check {
 	const name = "log copies"
 	if err == nil {
+		if len(kept) > 0 {
+			return pass(name, "no older copy from before a migration is left; kept, of this version or a newer one: "+strings.Join(kept, ", "))
+		}
 		return pass(name, "no copy from before a migration is left")
 	}
 	return fail(name, fmt.Sprintf("a copy of the log from before a migration is left, so its connection rows outlive the retention: %v", err),

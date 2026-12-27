@@ -190,6 +190,9 @@ type Store struct {
 	// copyErr is why Open could not remove a copy from before a
 	// migration; nil: none is left.
 	copyErr error
+	// keptCopies are the copies of this version or a newer one, which Open
+	// leaves: a downgrade keeps them.
+	keptCopies []string
 	// sizeAt is the time of the last prune for size; zero: none since Open.
 	sizeAt time.Time
 	// full: the last prune left the audit over its limit, because only
@@ -271,7 +274,9 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	// migration has done its job, and its connection rows must not outlive
 	// the retention. A copy that does not go leaves the log usable; doctor
 	// says so, and the next Open tries again.
-	if err := removeOldCopies(root, o.migrations[len(o.migrations)-1].version); err != nil {
+	kept, err := removeOldCopies(root, o.migrations[len(o.migrations)-1].version)
+	s.keptCopies = kept
+	if err != nil {
 		s.copyErr = err
 		if o.Warn != nil {
 			o.Warn(err.Error())
@@ -382,3 +387,7 @@ func dsn(path string, readOnly bool) string {
 // before a migration (zoyya.db-v<old>); nil when none is left. The next
 // Open tries again.
 func (s *Store) OldCopyError() error { return s.copyErr }
+
+// KeptCopies names the copies of the database of this version or a newer
+// one, which Open leaves as they are (a downgrade keeps them); nil: none.
+func (s *Store) KeptCopies() []string { return s.keptCopies }

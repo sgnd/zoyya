@@ -250,15 +250,17 @@ func step(ctx context.Context, db *sql.DB, m migration) error {
 // migration (zoyya.db-v<old>) in root whose old version is below version,
 // the version the database has now. It is called only once the database is
 // at that version and checks. Each name that does not go is in the error.
-func removeOldCopies(root *os.Root, version int) error {
+// It returns the copies it keeps on purpose: those of this version or a
+// newer one, as a downgrade leaves them.
+func removeOldCopies(root *os.Root, version int) (kept []string, _ error) {
 	d, err := root.Open(".")
 	if err != nil {
-		return fmt.Errorf("the copies of the database from before a migration: %w", err)
+		return nil, fmt.Errorf("the copies of the database from before a migration: %w", err)
 	}
 	names, err := d.Readdirnames(-1)
 	_ = d.Close()
 	if err != nil {
-		return fmt.Errorf("the copies of the database from before a migration: %w", err)
+		return nil, fmt.Errorf("the copies of the database from before a migration: %w", err)
 	}
 	var errs []error
 	for _, name := range names {
@@ -267,12 +269,16 @@ func removeOldCopies(root *os.Root, version int) error {
 			continue
 		}
 		v, err := strconv.Atoi(old)
-		if err != nil || v < 1 || v >= version || strconv.Itoa(v) != old {
+		if err != nil || v < 1 || strconv.Itoa(v) != old {
+			continue
+		}
+		if v >= version {
+			kept = append(kept, name)
 			continue
 		}
 		if err := root.Remove(name); err != nil {
 			errs = append(errs, fmt.Errorf("removing the copy of the database from before a migration: %w", err))
 		}
 	}
-	return errors.Join(errs...)
+	return kept, errors.Join(errs...)
 }

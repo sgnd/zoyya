@@ -703,6 +703,9 @@ func TestALeftoverCopyGoesAtTheNextGoodOpen(t *testing.T) {
 			t.Fatalf("%s: %v; want it left", name, err)
 		}
 	}
+	if k := s.KeptCopies(); len(k) != 1 || k[0] != FileName+"-v2" {
+		t.Fatalf("KeptCopies = %v; want the v2 copy only", k)
+	}
 }
 
 // A copy that cannot be removed does not stop Open: OldCopyError says why,
