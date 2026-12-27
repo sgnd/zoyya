@@ -33,8 +33,10 @@ const (
 	// day, so 1000 rows is months of history in well under a megabyte.
 	AuditKeepRows = 1000
 	// AuditMaxRows bounds the audit: past it a prune removes the oldest
-	// rows, also inside the year, so `audit check` stays well inside the
-	// handler's timeout. The prune row names every row it removes.
+	// rows down to nine tenths of it, so `audit check` stays well inside
+	// the handler's timeout. Read rows go also inside the year; a change
+	// row inside the year never goes. The prune row names every row it
+	// removes.
 	AuditMaxRows = 200000
 	// MinAuditRows is the smallest row limit Options takes.
 	MinAuditRows     = 1000

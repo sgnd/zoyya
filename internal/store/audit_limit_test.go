@@ -387,3 +387,17 @@ func fill(t *testing.T, s *Store, n int) {
 		}
 	}
 }
+
+// The audit retention the README states: a year whatever the retention
+// setting, up to 200,000 rows, and a prune for size leaves 180,000.
+func TestTheAuditRetentionDefaults(t *testing.T) {
+	o, err := Options{Dir: t.TempDir(), Owner: me()}.withDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{opts: o}
+	if o.AuditKeep != 365*24*time.Hour || o.MaxAuditRows != 200000 || s.auditAfterSize() != 180000 {
+		t.Fatalf("audit keep %v, rows %d, after a size prune %d; want a year, 200000, 180000",
+			o.AuditKeep, o.MaxAuditRows, s.auditAfterSize())
+	}
+}
