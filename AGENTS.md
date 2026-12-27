@@ -47,6 +47,7 @@ Rules for AI coding agents working in this repository.
 - Use only the verbs the table has (a closed list of 26). A new top name needs the owner's yes.
 - Error codes are in `internal/out/codes.go`: one code, one meaning, one exit code.
 - The docs test fails when a Markdown file names a command that is not in the table, or names a synonym instead of the official word.
+- The agent skill is `skills/zoyya/SKILL.md`. A change to a command updates it in the same change: a test fails when it names a command that is not built before its section "Coming soon", or a built one inside it.
 
 ## Rules
 
