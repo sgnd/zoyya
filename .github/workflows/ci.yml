@@ -48,6 +48,39 @@ jobs:
             GOOS=darwin GOARCH=$arch go build -mod=readonly -o bin/darwin-$arch/ ./cmd/zoyya ./cmd/zoyyad
           done
 
+
+  # Windows: the command line only, the sensor is Coming soon. Builds both
+  # programs for amd64 and arm64 and runs the tests of the packages that
+  # build and run on Windows. The daemon, config and store tests need the
+  # Unix socket and file modes, so they run on Linux only.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Build amd64 and arm64
+        shell: bash
+        run: |
+          GOARCH=amd64 go build -o dist/amd64/ ./cmd/zoyya ./cmd/zoyyad
+          GOARCH=arm64 go build -o dist/arm64/ ./cmd/zoyya ./cmd/zoyyad
+      - name: zoyya doctor says the sensor is Coming soon
+        shell: bash
+        run: |
+          set +e
+          out=$(./dist/amd64/zoyya.exe doctor 2>&1); code=$?
+          set -e
+          printf '%s\n' "$out"
+          test "$code" -eq 2
+          printf '%s' "$out" | grep -q 'sensor.*Coming soon'
+      - name: Tests
+        run: go test -count=1 ./internal/cli/ ./internal/rules/ ./internal/ruleformat/ ./internal/names/ ./internal/out/ ./internal/tier/ ./internal/daemon/api/
+
   # Known vulnerabilities that the code reaches, in the standard library of
   # the Go that go.mod's toolchain line names and in the modules go.mod
   # requires. It fails on any. Its own job, because it reads the Go
