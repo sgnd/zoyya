@@ -21,15 +21,15 @@ const StaleAfter = 7 * PullEvery
 // FetchFunc reads the policy at a place (Fetcher.Fetch).
 type FetchFunc func(context.Context, Place) ([]byte, error)
 
-// Pull fetches the policy at d's place and applies it. It returns the
+// Pull fetches the policy at d's place and applies it, at now. It returns the
 // device to save, with the fetch recorded in its Linked, whether a new
 // policy is held, and the error of a fetch that failed or was refused. On
 // every error the held policy stays in force: a source that is down never
 // makes the device fail open, and the freshness rule (Stale, Expired)
 // decides what is said about it.
-func Pull(ctx context.Context, d *Device, fetch FetchFunc) (*Device, bool, error) {
+func Pull(ctx context.Context, d *Device, fetch FetchFunc, now time.Time) (*Device, bool, error) {
 	l := d.link
-	l.Fetched = clock().UTC()
+	l.Fetched = now.UTC()
 	if l.Place == "" {
 		l.Result = "no policy place"
 		return d.WithLink(l), false, unreachable("this device has no policy place")

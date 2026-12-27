@@ -217,7 +217,7 @@ func TestPull(t *testing.T) {
 
 	// The source is down: the held policy stays, the fetch is recorded, the
 	// last good fetch is not moved.
-	got, changed, err := Pull(context.Background(), d, fetchOf(down))
+	got, changed, err := Pull(context.Background(), d, fetchOf(down), now)
 	wantCode(t, err, out.ManagedUnreachable)
 	if changed || got.Policy().Version != 1 || !got.Linked().Fetched.Equal(now) || !got.Linked().Good.IsZero() ||
 		!strings.Contains(got.Linked().Result, "MANAGED_UNREACHABLE") {
@@ -225,7 +225,7 @@ func TestPull(t *testing.T) {
 	}
 
 	// The same file: unchanged, a good fetch.
-	got, changed, err = Pull(context.Background(), got, fetchOf(d.Policy().Raw()))
+	got, changed, err = Pull(context.Background(), got, fetchOf(d.Policy().Raw()), now)
 	if err != nil || changed || !got.Linked().Good.Equal(now) || got.Linked().Result != "unchanged: version 1" {
 		t.Fatalf("unchanged: %+v %v", got.Linked(), err)
 	}
@@ -235,7 +235,7 @@ func TestPull(t *testing.T) {
 		data []byte
 		code out.Code
 	}{{forged, out.ManagedInvalid}, {old, out.ManagedOutdated}} {
-		next, changed, err := Pull(context.Background(), got, fetchOf(c.data))
+		next, changed, err := Pull(context.Background(), got, fetchOf(c.data), now)
 		wantCode(t, err, c.code)
 		if changed || next.Policy().Version != 1 {
 			t.Fatalf("%s: version %d changed %v", c.code, next.Policy().Version, changed)
@@ -243,14 +243,14 @@ func TestPull(t *testing.T) {
 	}
 
 	// A newer signed file applies and keeps the link.
-	got, changed, err = Pull(context.Background(), got, fetchOf(v2))
+	got, changed, err = Pull(context.Background(), got, fetchOf(v2), now)
 	if err != nil || !changed || got.Policy().Version != 2 || got.Linked().Place != "https://example.com/p" ||
 		got.Linked().Result != "applied version 2" {
 		t.Fatalf("applied: %+v %v", got.Linked(), err)
 	}
 
 	t.Run("no place", func(t *testing.T) {
-		_, _, err := Pull(context.Background(), linked(t, a, b), fetchOf(v2))
+		_, _, err := Pull(context.Background(), linked(t, a, b), fetchOf(v2), now)
 		wantCode(t, err, out.ManagedUnreachable)
 	})
 }

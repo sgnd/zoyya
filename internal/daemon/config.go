@@ -108,7 +108,7 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	case errors.As(err, &oe):
 		return Need{}, oe
 	case errors.Is(err, config.ErrManagedLocked):
-		return Need{}, out.Errf(out.ServiceDenied, "ask whoever manages this computer to change it",
+		return Need{}, out.Errf(out.ManagedLocked, "ask whoever manages this computer to change it",
 			"%.64q is set by the managed policy and a local change cannot override it", *a.Key)
 	case errors.Is(err, config.ErrInvalid):
 		return Need{}, out.Usage("%s", strings.TrimPrefix(err.Error(), config.ErrInvalid.Error()+": ")).WithHint(configKeyHint)

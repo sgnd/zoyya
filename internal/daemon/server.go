@@ -43,6 +43,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/geo"
+	"github.com/sgnd/zoyya/internal/managed"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
@@ -107,6 +108,9 @@ type Config struct {
 	// rule create and rule edit refuse a program that would match nothing,
 	// and doctor names the rules that do. nil: no such check.
 	ProgramPath func(string) string
+	// Fetch reads a managed policy from its place. nil: managed.Fetcher
+	// with the policy folder below Paths.Dir.
+	Fetch managed.FetchFunc
 }
 
 // Limits bound the work callers can cause. A zero field takes the default
@@ -231,6 +235,25 @@ func New(cfg Config) (*Server, error) {
 				if err := s.HandleChange(command, ev, s.ruleWrite); err != nil {
 					return nil, err
 				}
+			}
+		}
+	}
+	if cfg.Paths.State != "" {
+		for command, h := range map[string]Handler{
+			"service management show": s.managementShow, "service management status": s.managementStatus,
+			"service management check": s.managementCheck,
+		} {
+			if err := s.Handle(command, h); err != nil {
+				return nil, err
+			}
+		}
+		for command, c := range map[string]change{
+			"service management add":    {s.managementAddNeed, s.managementAdd},
+			"service management remove": {s.managementRemoveNeed, s.managementRemove},
+			"service management update": {s.managementUpdateNeed, s.managementUpdate},
+		} {
+			if err := s.HandleChange(command, c.eval, c.handle); err != nil {
+				return nil, err
 			}
 		}
 	}

@@ -42,6 +42,16 @@ var tierTable = map[Key]Tier{
 	{Scope: "service", Verb: "stop"}:      TierPerson, // it opens the network
 	{Scope: "service", Verb: "read"}:      TierRead,
 
+	// Management: the link of this device to one policy place and its
+	// pinned admin keys. On a managed device zoyyad refuses a second add,
+	// service stop and service uninstall with MANAGED_LOCKED.
+	{Scope: "service", Area: "management", Verb: "add"}:    TierPerson, // it hands the device to whoever holds the admin keys
+	{Scope: "service", Area: "management", Verb: "remove"}: TierPerson, // it ends the company rules
+	{Scope: "service", Area: "management", Verb: "show"}:   TierRead,
+	{Scope: "service", Area: "management", Verb: "status"}: TierRead,
+	{Scope: "service", Area: "management", Verb: "update"}: TierChange, // it applies only a newer policy the pinned keys signed
+	{Scope: "service", Area: "management", Verb: "check"}:  TierRead,
+
 	// Connections.
 	{Scope: "connection", Verb: "list"}:                    TierRead,
 	{Scope: "connection", Verb: "show"}:                    TierRead,
