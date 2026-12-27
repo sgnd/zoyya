@@ -25,6 +25,29 @@ jobs:
       - name: Time audit check at the row limit (no race detector)
         run: go test -count=1 -v -run TestCheckAtTheRowLimitIsFast ./internal/store/
 
+  # macOS: the command line and zoyyad without a sensor (the macOS sensor is
+  # Coming soon). The daemon's socket peer check (LOCAL_PEERCRED) and the
+  # config store's darwin paths run only here; the Linux gate cannot run
+  # them. Both architectures are built; the tests run on the runner's.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build zoyya and zoyyad for arm64 and amd64
+        run: |
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH=$arch go build -mod=readonly -o bin/darwin-$arch/ ./cmd/zoyya ./cmd/zoyyad
+          done
+
   # Known vulnerabilities that the code reaches, in the standard library of
   # the Go that go.mod's toolchain line names and in the modules go.mod
   # requires. It fails on any. Its own job, because it reads the Go
