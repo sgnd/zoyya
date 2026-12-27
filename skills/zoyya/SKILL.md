@@ -131,7 +131,7 @@ not plan around them:
   (`zoyya request list`, `zoyya request allow`, `zoyya request deny`).
   `ask` rules hold a flow back as a deny.
 - The sensors for macOS and Windows: the command line builds there, but
-  Zoyya sees and blocks nothing; `zoyya doctor` says the sensor is Coming soon.
+  Zoyya sees and blocks nothing there, and the doctor check says so.
 - Recordings (`zoyya connection capture start`).
 - `zoyya run`, profiles, rule groups, host lists, `zoyya dns status`.
 - Installing this skill for an agent (`zoyya agent skill install`) and the
