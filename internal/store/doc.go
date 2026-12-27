@@ -103,5 +103,11 @@
 // The version is PRAGMA user_version. Migrations run forward only, one
 // transaction each, after a copy of the database is made beside it
 // (zoyya.db-v<old>, made empty with mode 0600, then filled). A copy already
-// there stops the migration. A database newer than this code is not opened.
+// there stops the migration. Each Open, once the database is at this
+// version and its files and audit chain check, removes every copy whose old
+// version is below it; a migration or check that fails leaves the copy as
+// the way back. A copy that cannot be removed does not stop Open:
+// OldCopyError says why, and the next Open tries again. A copy of this
+// version or a newer one, as a downgrade leaves, stays; KeptCopies names it. A database newer
+// than this code is not opened.
 package store

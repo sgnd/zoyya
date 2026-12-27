@@ -26,6 +26,8 @@ All notable changes to Zoyya are listed here.
 - **One `sensor: programs` line:** after the sensor stops following a good start, `zoyya doctor` shows only the failed line, not the passing one before it. This fix shipped in v0.4.2.
 - **Removing the package reopens the network:** removing the package now reopens the network without a reboot, also on a machine without the `nft` command. This fix shipped in v0.4.3.
 - **A hand edit of the strict mode waits for its confirmation:** setting `block-all` by editing `rules.toml` now goes through the same 60-second confirmation as `zoyya config set mode block-all`.
+- **The copy from before a migration is removed:** `zoyyad` removes the copy of the log it makes before a schema migration at each start once the log is at the new version and checks, so its connection rows no longer outlive the `retention` setting.
+- **The audit row limit is described as it works:** the code comment now says, as the README does, that a prune for size never removes a change from the last year.
 
 ## v0.4.3
 

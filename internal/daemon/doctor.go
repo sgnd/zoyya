@@ -33,7 +33,8 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		s.checkAudit(ctx),
 	}
 	if s.cfg.Audit != nil {
-		checks = append(checks, logRowsCheck(s.cfg.Audit.Stats()), pruneCheck(s.cfg.Audit.LastPrune(), s.cfg.Audit.Retention()))
+		checks = append(checks, logRowsCheck(s.cfg.Audit.Stats()), pruneCheck(s.cfg.Audit.LastPrune(), s.cfg.Audit.Retention()),
+			copiesCheck(s.cfg.Audit.KeptCopies(), s.cfg.Audit.OldCopyError()))
 	}
 	checks = append(checks,
 		s.checkLastGood(),
@@ -111,6 +112,24 @@ func logRowsCheck(st store.Stats) api.Check {
 	return fail(name, fmt.Sprintf("%d connection row(s) since zoyyad started are not in the log: %d dropped because the queue was full "+
 		"or the log was closed, %d not valid, %d refused by the disk; %s", lost, st.Dropped, st.Invalid, st.Failed, kept),
 		"look for a flood of connects in `zoyya connection list --group program --since 1h`, and for disk faults with `zoyya service read`")
+}
+
+// copiesCheck is the doctor line of the copies of the log from before a
+// migration. A copy zoyyad could not remove is a fault: its connection rows
+// outlive the retention. The log itself is fine, and the next start tries
+// again.
+// A copy of this version or a newer one, which a downgrade leaves, is kept
+// on purpose and named.
+func copiesCheck(kept []string, err error) api.Check {
+	const name = "log copies"
+	if err == nil {
+		if len(kept) > 0 {
+			return pass(name, "no older copy from before a migration is left; kept, of this version or a newer one: "+strings.Join(kept, ", "))
+		}
+		return pass(name, "no copy from before a migration is left")
+	}
+	return fail(name, fmt.Sprintf("a copy of the log from before a migration is left, so its connection rows outlive the retention: %v", err),
+		"restart zoyyad with `sudo zoyya service stop` and `sudo zoyya service start` to try again, and read why with `zoyya service read`")
 }
 
 // pruneCheck is the doctor line of the last prune of the log. A prune that

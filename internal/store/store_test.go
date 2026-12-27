@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -668,14 +671,107 @@ func TestMigrationHookRunsForwardWithABackup(t *testing.T) {
 		t.Fatalf("version %d %v; want 2", v, err)
 	}
 	count(t, db, "extra")
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy from before the migration: %v; want it removed once the database checks", err)
+	}
+}
+
+// A copy left from an older version (an earlier start could not remove it)
+// goes at the next good Open; a copy of the current version, and other
+// files, stay.
+func TestALeftoverCopyGoesAtTheNextGoodOpen(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}, {2, "CREATE TABLE extra (x INTEGER) STRICT;"}}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{FileName + "-v1", FileName + "-v2", FileName + "-vx"} {
+		if err := os.WriteFile(filepath.Join(o.Dir, name), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = open(t, o)
+	if err := s.OldCopyError(); err != nil {
+		t.Fatalf("OldCopyError = %v; want nil", err)
+	}
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the v1 copy: %v; want it removed", err)
+	}
+	for _, name := range []string{FileName + "-v2", FileName + "-vx"} {
+		if _, err := os.Lstat(filepath.Join(o.Dir, name)); err != nil {
+			t.Fatalf("%s: %v; want it left", name, err)
+		}
+	}
+	if k := s.KeptCopies(); len(k) != 1 || k[0] != FileName+"-v2" {
+		t.Fatalf("KeptCopies = %v; want the v2 copy only", k)
+	}
+}
+
+// A copy that cannot be removed does not stop Open: OldCopyError says why,
+// and the next Open tries again.
+func TestACopyThatDoesNotGoLeavesTheLogOpen(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}, {2, "CREATE TABLE extra (x INTEGER) STRICT;"}}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(o.Dir, FileName+"-v1")
+	if err := os.MkdirAll(filepath.Join(stuck, "x"), 0o700); err != nil { // a folder that is not empty does not go
+		t.Fatal(err)
+	}
+	s, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatalf("Open = %v; want the log open", err)
+	}
+	if s.OldCopyError() == nil {
+		_ = s.Close()
+		t.Fatal("OldCopyError = nil; want why the copy is left")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(stuck, "x")); err != nil {
+		t.Fatal(err)
+	}
+	s = open(t, o)
+	if err := s.OldCopyError(); err != nil {
+		t.Fatalf("OldCopyError = %v after a retry; want nil", err)
+	}
+	if _, err := os.Lstat(stuck); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy after a retry: %v; want it removed", err)
+	}
+}
+
+// The copy is the rollback point while the migration runs: a migration that
+// fails leaves it there, beside the database of the old version.
+func TestAFailedMigrationKeepsTheCopy(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}}
+	s := open(t, o)
+	write(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o.migrations = []migration{{1, schemaV1}, {2, "NOT SQL;"}}
+	if s, err := Open(context.Background(), o); err == nil {
+		_ = s.Close()
+		t.Fatal("Open took a migration that fails")
+	}
 	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("backup: %v %v; want a 0600 copy", fi, err)
+		t.Fatalf("copy: %v %v; want the 0600 copy kept", fi, err)
+	}
+	var v int
+	if err := raw(t, o.Dir).QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("version %d %v; want 1", v, err)
 	}
 }
 
 // Version 2 lets a row's host source be unconfirmed. A database of version
-// 1 keeps its rows, its indexes and its copy from before the migration.
+// 1 keeps its rows and its indexes; the copy from before the migration goes
+// once the migrated database checks.
 func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 	o := options(t)
 	o.migrations = []migration{{1, schemaV1}}
@@ -723,8 +819,8 @@ func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'connections' AND name LIKE 'connections_%'").Scan(&indexes); err != nil || indexes != 3 {
 		t.Fatalf("%d indexes on connections, %v", indexes, err)
 	}
-	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); err != nil {
-		t.Fatalf("no copy from before the migration: %v", err)
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy from before the migration: %v; want it removed", err)
 	}
 	if _, err := db.Exec(`INSERT INTO connections (seen_at, last_seen_at, account, program_id, direction, host_source, port, verdict, decided_by)
 		VALUES ('x', 'x', '1', 1, 'out', 'guessed', 1, 'allow', 'mode')`); err == nil {
@@ -735,7 +831,8 @@ func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 // Version 3 gives each traffic row its account, inside the key, so the
 // bytes of two accounts never add into one row. A database of version 2
 // keeps its traffic rows, under no account, which only a reader of every
-// account sees.
+// account sees. Its copy holds the rows of version 2 until a checked Open
+// removes it.
 func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	o := options(t)
 	o.migrations = []migration{{1, schemaV1}, {2, schemaV2}}
@@ -750,10 +847,45 @@ func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// A step after version 3 that fails stops this Open and keeps the copy
+	// of version 2, so its data can be read: the row as it was, with no
+	// account column.
+	o.migrations = append(append([]migration{}, migrations...), migration{len(migrations) + 1, "NOT SQL;"})
+	if s, err := Open(context.Background(), o); err == nil {
+		_ = s.Close()
+		t.Fatal("Open took a migration that fails")
+	}
+	backup := filepath.Join(o.Dir, FileName+"-v2")
+	fi, err := os.Lstat(backup)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy from before the migration: %v %v; want a 0600 copy", fi, err)
+	}
+	cp, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: backup, RawQuery: "mode=ro"}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v, up2, down2 int64
+	if err := cp.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
+		t.Fatalf("the copy has version %d %v; want 2", v, err)
+	}
+	if err := cp.QueryRow("SELECT up_bytes, down_bytes FROM traffic").Scan(&up2, &down2); err != nil || up2 != 10 || down2 != 20 {
+		t.Fatalf("the copy's row %d %d %v; want 10 and 20", up2, down2, err)
+	}
+	if _, err := cp.Exec("SELECT account FROM traffic"); err == nil {
+		t.Fatal("the copy has an account column; want the table of version 2")
+	}
+	if err := cp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The next good Open finds the database at version 3 and checked, and
+	// removes the copy.
 	o.migrations = migrations
 	s = open(t, o)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy after a checked migration: %v; want it removed", err)
 	}
 	db = raw(t, o.Dir)
 	var account string
@@ -773,12 +905,5 @@ func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	var indexes int
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'traffic_account_bucket'").Scan(&indexes); err != nil || indexes != 1 {
 		t.Fatalf("%d account indexes on traffic, %v", indexes, err)
-	}
-	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v2"))
-	if err != nil {
-		t.Fatalf("no copy from before the migration: %v", err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the copy from before the migration has mode %04o; want 0600", fi.Mode().Perm())
 	}
 }
