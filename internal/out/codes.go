@@ -20,8 +20,9 @@ const (
 	ProgramInvalid          Code = "PROGRAM_INVALID" // several programs match; the hint lists them
 	PlatformUnsupported     Code = "PLATFORM_UNSUPPORTED"
 	NotificationUnsupported Code = "NOTIFICATION_UNSUPPORTED"
-	ConfigInvalid           Code = "CONFIG_INVALID" // a config file failed its checks; the last good content stays in force
-	AuditInvalid            Code = "AUDIT_INVALID"  // the record of changes does not check: a careless edit or a damaged disk; the chain has no key, so rows written with correct hashes are not found by it
+	ConfigInvalid           Code = "CONFIG_INVALID"  // a config file failed its checks; the last good content stays in force
+	ManagedInvalid          Code = "MANAGED_INVALID" // a managed policy does not parse, its signature does not check, or a key is not pinned; the held policy stays
+	AuditInvalid            Code = "AUDIT_INVALID"   // the record of changes does not check: a careless edit or a damaged disk; the chain has no key, so rows written with correct hashes are not found by it
 
 	// Exit 3: not found, missing.
 	RuleNotFound       Code = "RULE_NOT_FOUND"
@@ -59,6 +60,9 @@ const (
 	ProfileExists Code = "PROFILE_EXISTS"
 	RuleInUse     Code = "RULE_IN_USE"
 	RuleChanged   Code = "RULE_CHANGED"
+	// ManagedOutdated: a managed policy's version is not higher than the held
+	// one, or it was issued before the time floor; the held policy stays.
+	ManagedOutdated Code = "MANAGED_OUTDATED"
 )
 
 // CodeInfo is one row of the catalog.
@@ -72,7 +76,7 @@ var catalog = []CodeInfo{
 
 	{CodeUsage, ExitUsage}, {RuleInvalid, ExitUsage}, {ListInvalid, ExitUsage},
 	{ProgramInvalid, ExitUsage}, {PlatformUnsupported, ExitUsage}, {NotificationUnsupported, ExitUsage},
-	{ConfigInvalid, ExitUsage}, {AuditInvalid, ExitUsage},
+	{ConfigInvalid, ExitUsage}, {AuditInvalid, ExitUsage}, {ManagedInvalid, ExitUsage},
 
 	{RuleNotFound, ExitNotFound}, {ProfileNotFound, ExitNotFound}, {RequestNotFound, ExitNotFound},
 	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},
@@ -88,6 +92,7 @@ var catalog = []CodeInfo{
 	{ServiceTimeout, ExitTimeout}, {RollbackTimeout, ExitTimeout},
 
 	{RuleExists, ExitConflict}, {ProfileExists, ExitConflict}, {RuleInUse, ExitConflict}, {RuleChanged, ExitConflict},
+	{ManagedOutdated, ExitConflict},
 }
 
 var exitOf = func() map[Code]int {

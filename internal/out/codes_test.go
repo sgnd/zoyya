@@ -15,7 +15,8 @@ var writtenSet = map[string]int{
 	"CANCELLED": 1,
 	"USAGE":     2, "RULE_INVALID": 2, "LIST_INVALID": 2, "PROGRAM_INVALID": 2,
 	"PLATFORM_UNSUPPORTED": 2, "NOTIFICATION_UNSUPPORTED": 2, "CONFIG_INVALID": 2, "AUDIT_INVALID": 2,
-	"RULE_NOT_FOUND": 3, "PROFILE_NOT_FOUND": 3, "REQUEST_NOT_FOUND": 3,
+	"MANAGED_INVALID": 2,
+	"RULE_NOT_FOUND":  3, "PROFILE_NOT_FOUND": 3, "REQUEST_NOT_FOUND": 3,
 	"CONNECTION_NOT_FOUND": 3, "HOSTLIST_NOT_FOUND": 3, "GROUP_NOT_FOUND": 3, "SENSOR_MISSING": 3, "SERVICE_MISSING": 3,
 	"SERVICE_UNREACHABLE": 4, "LIST_UNREACHABLE": 4,
 	"SERVICE_DENIED": 5, "LIST_FAILED": 5, "LOG_FAILED": 5,
@@ -23,6 +24,7 @@ var writtenSet = map[string]int{
 	"POLICY_BLOCKED": 6, "SAFETY_SETTING": 6, "CONFIRM_REQUIRED": 6,
 	"SERVICE_TIMEOUT": 7, "ROLLBACK_TIMEOUT": 7,
 	"RULE_EXISTS": 8, "PROFILE_EXISTS": 8, "RULE_IN_USE": 8, "RULE_CHANGED": 8,
+	"MANAGED_OUTDATED": 8,
 }
 
 // extraCodes are the codes the skeleton adds to the written set.
@@ -70,7 +72,7 @@ func TestCodesFollowSubjectOutcome(t *testing.T) {
 		exit   int
 	}{
 		{"_NOT_FOUND", 3}, {"_MISSING", 3},
-		{"_EXISTS", 8}, {"_IN_USE", 8}, {"_CHANGED", 8},
+		{"_EXISTS", 8}, {"_IN_USE", 8}, {"_CHANGED", 8}, {"_OUTDATED", 8},
 		{"_INVALID", 2}, {"_UNSUPPORTED", 2},
 		{"_UNREACHABLE", 4},
 		{"_DENIED", 5}, {"_FAILED", 5},
