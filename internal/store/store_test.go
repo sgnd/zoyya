@@ -674,6 +674,71 @@ func TestMigrationHookRunsForwardWithABackup(t *testing.T) {
 	}
 }
 
+// A copy left from an older version (an earlier start could not remove it)
+// goes at the next good Open; a copy of the current version, and other
+// files, stay.
+func TestALeftoverCopyGoesAtTheNextGoodOpen(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}, {2, "CREATE TABLE extra (x INTEGER) STRICT;"}}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{FileName + "-v1", FileName + "-v2", FileName + "-vx"} {
+		if err := os.WriteFile(filepath.Join(o.Dir, name), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = open(t, o)
+	if err := s.OldCopyError(); err != nil {
+		t.Fatalf("OldCopyError = %v; want nil", err)
+	}
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the v1 copy: %v; want it removed", err)
+	}
+	for _, name := range []string{FileName + "-v2", FileName + "-vx"} {
+		if _, err := os.Lstat(filepath.Join(o.Dir, name)); err != nil {
+			t.Fatalf("%s: %v; want it left", name, err)
+		}
+	}
+}
+
+// A copy that cannot be removed does not stop Open: OldCopyError says why,
+// and the next Open tries again.
+func TestACopyThatDoesNotGoLeavesTheLogOpen(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}, {2, "CREATE TABLE extra (x INTEGER) STRICT;"}}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(o.Dir, FileName+"-v1")
+	if err := os.MkdirAll(filepath.Join(stuck, "x"), 0o700); err != nil { // a folder that is not empty does not go
+		t.Fatal(err)
+	}
+	s, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatalf("Open = %v; want the log open", err)
+	}
+	if s.OldCopyError() == nil {
+		_ = s.Close()
+		t.Fatal("OldCopyError = nil; want why the copy is left")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(stuck, "x")); err != nil {
+		t.Fatal(err)
+	}
+	s = open(t, o)
+	if err := s.OldCopyError(); err != nil {
+		t.Fatalf("OldCopyError = %v after a retry; want nil", err)
+	}
+	if _, err := os.Lstat(stuck); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy after a retry: %v; want it removed", err)
+	}
+}
+
 // The copy is the rollback point while the migration runs: a migration that
 // fails leaves it there, beside the database of the old version.
 func TestAFailedMigrationKeepsTheCopy(t *testing.T) {

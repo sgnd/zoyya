@@ -1205,6 +1205,18 @@ func TestDoctorShowsTheLastPrune(t *testing.T) {
 	}
 }
 
+// A copy from before a migration that zoyyad could not remove is a failed
+// line that names it; none left passes.
+func TestDoctorSaysACopyIsLeft(t *testing.T) {
+	if c := copiesCheck(nil); c.Status != api.CheckOK {
+		t.Fatalf("log copies: %+v", c)
+	}
+	c := copiesCheck(errors.New("removing zoyya.db-v1: busy"))
+	if c.Status != api.CheckFail || !strings.Contains(c.Message, "zoyya.db-v1") || c.Name != "log copies" {
+		t.Fatalf("log copies: %+v", c)
+	}
+}
+
 // A prune skipped for a wrong clock is a failed line that says so.
 func TestDoctorSaysAPruneWasSkippedForTheClock(t *testing.T) {
 	err := errors.Join(store.ErrClockWrong)

@@ -187,6 +187,9 @@ type Store struct {
 	last   PruneState
 	// skipping says the last prune skipped for the clock.
 	skipping bool
+	// copyErr is why Open could not remove a copy from before a
+	// migration; nil: none is left.
+	copyErr error
 	// sizeAt is the time of the last prune for size; zero: none since Open.
 	sizeAt time.Time
 	// full: the last prune left the audit over its limit, because only
@@ -244,8 +247,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 		}
 		return nil, err
 	}
-	backup, err := migrate(ctx, s.w, root, o.migrations)
-	if err != nil {
+	if err := migrate(ctx, s.w, root, o.migrations); err != nil {
 		return fail(err)
 	}
 	// The -wal and -shm files exist now; SQLite made them with the mode of
@@ -265,12 +267,14 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	if _, err := s.Check(ctx); err != nil {
 		return fail(err)
 	}
-	// The migrated database opened and checks: the copy from before the
+	// The database is at this version and checks: a copy from before a
 	// migration has done its job, and its connection rows must not outlive
-	// the retention.
-	if backup != "" {
-		if err := root.Remove(backup); err != nil {
-			return fail(fmt.Errorf("removing the copy of the database from before the migration: %w", err))
+	// the retention. A copy that does not go leaves the log usable; doctor
+	// says so, and the next Open tries again.
+	if err := removeOldCopies(root, o.migrations[len(o.migrations)-1].version); err != nil {
+		s.copyErr = err
+		if o.Warn != nil {
+			o.Warn(err.Error())
 		}
 	}
 	if err := s.markInterrupted(ctx); err != nil {
@@ -373,3 +377,8 @@ func dsn(path string, readOnly bool) string {
 	u := url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}
 	return u.String()
 }
+
+// OldCopyError is why Open could not remove a copy of the database from
+// before a migration (zoyya.db-v<old>); nil when none is left. The next
+// Open tries again.
+func (s *Store) OldCopyError() error { return s.copyErr }

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // ErrSchemaNewer is the refusal to open a database that a newer zoyyad
@@ -195,40 +197,37 @@ func checkMigrations(ms []migration) error {
 // a database that holds data, it copies the database to zoyya.db-v<old> in
 // root, the state folder: the copy is made empty with mode 0600 first, then
 // filled, so it never has another mode. A copy already there stops the
-// migration and is left as it is. It returns the name of the copy it made,
-// "" when it made none; the caller removes that copy once the migrated
-// database has opened and checked.
-func migrate(ctx context.Context, db *sql.DB, root *os.Root, ms []migration) (string, error) {
+// migration and is left as it is.
+func migrate(ctx context.Context, db *sql.DB, root *os.Root, ms []migration) error {
 	if err := checkMigrations(ms); err != nil {
-		return "", err
+		return err
 	}
 	var v int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
-		return "", err
+		return err
 	}
 	last := ms[len(ms)-1].version
-	var name string
 	switch {
 	case v > last:
-		return "", fmt.Errorf("%w: it has version %d, this zoyyad knows %d", ErrSchemaNewer, v, last)
+		return fmt.Errorf("%w: it has version %d, this zoyyad knows %d", ErrSchemaNewer, v, last)
 	case v == last:
-		return "", nil
+		return nil
 	case v > 0:
-		name = fmt.Sprintf("%s-v%d", FileName, v)
+		name := fmt.Sprintf("%s-v%d", FileName, v)
 		if err := makeFile(root, name); err != nil {
-			return "", fmt.Errorf("the copy of the database before the migration: %w", err)
+			return fmt.Errorf("the copy of the database before the migration: %w", err)
 		}
 		// VACUUM INTO fills an empty file and keeps its mode.
 		if _, err := db.ExecContext(ctx, "VACUUM INTO ?", filepath.Join(root.Name(), name)); err != nil {
-			return "", fmt.Errorf("copying the database before the migration: %w", err)
+			return fmt.Errorf("copying the database before the migration: %w", err)
 		}
 	}
 	for _, m := range ms[v:] {
 		if err := step(ctx, db, m); err != nil {
-			return "", fmt.Errorf("migration to version %d: %w", m.version, err)
+			return fmt.Errorf("migration to version %d: %w", m.version, err)
 		}
 	}
-	return name, nil
+	return nil
 }
 
 func step(ctx context.Context, db *sql.DB, m migration) error {
@@ -245,4 +244,35 @@ func step(ctx context.Context, db *sql.DB, m migration) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// removeOldCopies removes every copy of the database from before a
+// migration (zoyya.db-v<old>) in root whose old version is below version,
+// the version the database has now. It is called only once the database is
+// at that version and checks. Each name that does not go is in the error.
+func removeOldCopies(root *os.Root, version int) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("the copies of the database from before a migration: %w", err)
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return fmt.Errorf("the copies of the database from before a migration: %w", err)
+	}
+	var errs []error
+	for _, name := range names {
+		old, ok := strings.CutPrefix(name, FileName+"-v")
+		if !ok {
+			continue
+		}
+		v, err := strconv.Atoi(old)
+		if err != nil || v < 1 || v >= version || strconv.Itoa(v) != old {
+			continue
+		}
+		if err := root.Remove(name); err != nil {
+			errs = append(errs, fmt.Errorf("removing the copy of the database from before a migration: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
