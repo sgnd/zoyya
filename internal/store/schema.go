@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 // ErrSchemaNewer is the refusal to open a database that a newer zoyyad
@@ -242,4 +244,41 @@ func step(ctx context.Context, db *sql.DB, m migration) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// removeOldCopies removes every copy of the database from before a
+// migration (zoyya.db-v<old>) in root whose old version is below version,
+// the version the database has now. It is called only once the database is
+// at that version and checks. Each name that does not go is in the error.
+// It returns the copies it keeps on purpose: those of this version or a
+// newer one, as a downgrade leaves them.
+func removeOldCopies(root *os.Root, version int) (kept []string, _ error) {
+	d, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("the copies of the database from before a migration: %w", err)
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the copies of the database from before a migration: %w", err)
+	}
+	var errs []error
+	for _, name := range names {
+		old, ok := strings.CutPrefix(name, FileName+"-v")
+		if !ok {
+			continue
+		}
+		v, err := strconv.Atoi(old)
+		if err != nil || v < 1 || strconv.Itoa(v) != old {
+			continue
+		}
+		if v >= version {
+			kept = append(kept, name)
+			continue
+		}
+		if err := root.Remove(name); err != nil {
+			errs = append(errs, fmt.Errorf("removing the copy of the database from before a migration: %w", err))
+		}
+	}
+	return kept, errors.Join(errs...)
 }

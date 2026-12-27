@@ -33,8 +33,10 @@ const (
 	// day, so 1000 rows is months of history in well under a megabyte.
 	AuditKeepRows = 1000
 	// AuditMaxRows bounds the audit: past it a prune removes the oldest
-	// rows, also inside the year, so `audit check` stays well inside the
-	// handler's timeout. The prune row names every row it removes.
+	// rows down to nine tenths of it, so `audit check` stays well inside
+	// the handler's timeout. Read rows go also inside the year; a change
+	// row inside the year never goes. The prune row names every row it
+	// removes.
 	AuditMaxRows = 200000
 	// MinAuditRows is the smallest row limit Options takes.
 	MinAuditRows     = 1000
@@ -185,6 +187,12 @@ type Store struct {
 	last   PruneState
 	// skipping says the last prune skipped for the clock.
 	skipping bool
+	// copyErr is why Open could not remove a copy from before a
+	// migration; nil: none is left.
+	copyErr error
+	// keptCopies are the copies of this version or a newer one, which Open
+	// leaves: a downgrade keeps them.
+	keptCopies []string
 	// sizeAt is the time of the last prune for size; zero: none since Open.
 	sizeAt time.Time
 	// full: the last prune left the audit over its limit, because only
@@ -261,6 +269,18 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	// check stays shut.
 	if _, err := s.Check(ctx); err != nil {
 		return fail(err)
+	}
+	// The database is at this version and checks: a copy from before a
+	// migration has done its job, and its connection rows must not outlive
+	// the retention. A copy that does not go leaves the log usable; doctor
+	// says so, and the next Open tries again.
+	kept, err := removeOldCopies(root, o.migrations[len(o.migrations)-1].version)
+	s.keptCopies = kept
+	if err != nil {
+		s.copyErr = err
+		if o.Warn != nil {
+			o.Warn(err.Error())
+		}
 	}
 	if err := s.markInterrupted(ctx); err != nil {
 		return fail(err)
@@ -362,3 +382,12 @@ func dsn(path string, readOnly bool) string {
 	u := url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}
 	return u.String()
 }
+
+// OldCopyError is why Open could not remove a copy of the database from
+// before a migration (zoyya.db-v<old>); nil when none is left. The next
+// Open tries again.
+func (s *Store) OldCopyError() error { return s.copyErr }
+
+// KeptCopies names the copies of the database of this version or a newer
+// one, which Open leaves as they are (a downgrade keeps them); nil: none.
+func (s *Store) KeptCopies() []string { return s.keptCopies }
