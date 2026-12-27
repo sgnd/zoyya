@@ -774,7 +774,11 @@ func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'traffic_account_bucket'").Scan(&indexes); err != nil || indexes != 1 {
 		t.Fatalf("%d account indexes on traffic, %v", indexes, err)
 	}
-	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v2")); err != nil {
+	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v2"))
+	if err != nil {
 		t.Fatalf("no copy from before the migration: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy from before the migration has mode %04o; want 0600", fi.Mode().Perm())
 	}
 }

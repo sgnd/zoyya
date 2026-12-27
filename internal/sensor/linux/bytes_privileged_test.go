@@ -4,10 +4,12 @@ package linux
 
 import (
 	"context"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
 )
 
@@ -73,5 +75,47 @@ func TestTheBytesOfASocketCountForItsProgram(t *testing.T) {
 	sink.mu.Unlock()
 	if up == 0 || down == 0 {
 		t.Fatalf("the client's sockets sent %d and received %d bytes in %d counts; want both above 0", up, down, n)
+	}
+}
+
+// pingBytes runs a sensor, sends pings to the fail address from a client,
+// with the standing deny map holding deny when given, and returns the
+// bytes the sensor counted up for the cgroup's sockets.
+func pingBytes(t *testing.T, path string, cg *os.File, deny []rules.StandingEntry) (up uint64, probe map[string]string) {
+	t.Helper()
+	pins := pinRoot(t)
+	sink := &trafficSink{chanSink: make(chanSink, 256)}
+	stop := startPinnedWith(t, New(Options{Cgroup: path, Pins: pins}), sink)
+	m4, m6 := pinnedStanding(t, pins)
+	if err := syncStanding(m4, m6, deny); err != nil {
+		t.Fatal(err)
+	}
+	probe = client(t, cg, "pingprobe", 0).Probe
+	stop() // the last read of the counts
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, tr := range sink.got {
+		up += tr.Up
+	}
+	return up, probe
+}
+
+// A packet the egress program drops never left, so it adds no bytes: a
+// ping the standing deny map denies counts nothing up, while the same
+// ping with the map empty does.
+func TestADroppedPacketAddsNoBytes(t *testing.T) {
+	path, cg := testCgroup(t)
+	up, probe := pingBytes(t, path, cg, nil)
+	if up == 0 {
+		t.Fatalf("pings with nothing denied counted no bytes up (probe %v); the test sees nothing", probe)
+	}
+	up, probe = pingBytes(t, path, cg, []rules.StandingEntry{icmpDeny("192.0.2.0/24")})
+	for k, v := range probe {
+		if v == "ok" {
+			t.Fatalf("%s got a reply while ICMP was denied", k)
+		}
+	}
+	if up != 0 {
+		t.Fatalf("denied pings counted %d bytes up; want 0 (probe %v)", up, probe)
 	}
 }

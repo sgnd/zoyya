@@ -133,6 +133,35 @@ func TestTrafficPerProgramAndPages(t *testing.T) {
 	}
 }
 
+// A row from before schema version 3 has no account. A reader of its own
+// account never sees it; a reader of every account does.
+func TestRowsWithoutAnAccountAreHiddenFromAnOwnAccountReader(t *testing.T) {
+	o := options(t)
+	s := open(t, o)
+	at := time.Now().Add(-time.Hour)
+	addTraffic(t, s, Traffic{At: at, Account: "501", Program: curl, Up: 1, Down: 1})
+	db := raw(t, o.Dir)
+	do(t, db, `INSERT INTO traffic (bucket_at, bucket, account, program_id, up_bytes, down_bytes)
+		SELECT bucket_at, bucket, '', program_id, 1000, 1000 FROM traffic WHERE account = '501'`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	q := TrafficQuery{Since: at.Add(-time.Hour)}
+	for _, account := range []string{"501", "0"} {
+		q.Account = account
+		for _, p := range trafficPage(t, s, q).Rows {
+			if p.Up >= 1000 || p.Down >= 1000 {
+				t.Errorf("a reader of account %s sees a row with no account: %+v", account, p)
+			}
+		}
+	}
+	q.Account = ""
+	p := trafficPage(t, s, q)
+	if len(p.Rows) != 1 || p.Rows[0].Up != 1001 {
+		t.Fatalf("a reader of every account: %+v; want 1001 up", p)
+	}
+}
+
 func TestBucketForPicksTheFinestKept(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
