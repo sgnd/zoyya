@@ -14,8 +14,9 @@ name: release
 # draft with contents write.
 #
 # The gate is before the tag: CI on main, the rehearsal jobs included, must
-# be green on the tagged commit. This workflow waits on no other workflow;
-# its jobs run on standard GitHub-hosted runners.
+# be green on the tagged commit. The CI job macos-arm64 must be green there
+# too; a job that got no runner counts as not run. This workflow waits on no
+# other workflow; its jobs run on standard GitHub-hosted runners.
 
 on:
   push:
