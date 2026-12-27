@@ -96,8 +96,8 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			t.Errorf("%q wrote to stderr in JSON mode: %q", l.Command(), r.stderr)
 		}
 	}
-	if n != 42 {
-		t.Fatalf("%d unbuilt leaves ran, want 42", n)
+	if n != 41 {
+		t.Fatalf("%d unbuilt leaves ran, want 41", n)
 	}
 }
 
