@@ -40,8 +40,8 @@ Coming soon: the mode that asks, questions for unknown connections, `zoyya run`,
 
 | System | What runs | How to get it |
 |---|---|---|
-| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, `zoyya service` | Release packages and archives ([Install on Linux](#install-on-linux)) |
-| macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
+| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)) |
+| macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service install` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
 | Windows | Coming soon | |
 
 ## Commands
