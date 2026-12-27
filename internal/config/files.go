@@ -113,59 +113,15 @@ type readResult struct {
 }
 
 // readFile reads dir/name after the trust check, through os.Root, without
-// following a link, from the open handle.
+// following a link, from the open handle, and brings it to the format of
+// this build.
 func readFile(dir, strict, name string, max int64, owner uint32) readResult {
-	if err := walk(dir, strict, owner); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return readResult{absent: true}
-		}
-		return readResult{err: err}
+	r, fi := readTrusted(dir, strict, name, max, owner, false)
+	if r.err != nil || r.absent {
+		return r
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return readResult{err: err}
-	}
-	defer root.Close()
+	data := r.data
 	path := filepath.Join(dir, name)
-	li, err := root.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return readResult{absent: true}
-	}
-	if err != nil {
-		return readResult{err: err}
-	}
-	if li.Mode()&fs.ModeSymlink != 0 {
-		return readResult{err: &TrustError{path, "is a symbolic link"}}
-	}
-	f, err := root.OpenFile(name, os.O_RDONLY|readFlags, 0)
-	if err != nil {
-		return readResult{err: err}
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return readResult{err: err}
-	}
-	if !os.SameFile(fi, li) {
-		return readResult{err: &TrustError{path, "changed while it was opened"}}
-	}
-	ff, err := factsOf(fi)
-	if err != nil {
-		return readResult{err: err}
-	}
-	if err := checkFile(path, ff, owner); err != nil {
-		return readResult{err: err}
-	}
-	if fi.Size() > max {
-		return readResult{err: fmt.Errorf("%s: %w: larger than %d bytes", path, ErrTooLarge, max)}
-	}
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		return readResult{err: err}
-	}
-	if int64(len(data)) > max {
-		return readResult{err: fmt.Errorf("%s: %w: larger than %d bytes", path, ErrTooLarge, max)}
-	}
 	if !utf8.Valid(data) {
 		return readResult{err: fmt.Errorf("%s: %w: not valid UTF-8", path, ErrInvalid)}
 	}
@@ -183,6 +139,67 @@ func readFile(dir, strict, name string, max int64, owner uint32) readResult {
 	}
 	st, _ := stampOf(fi)
 	return readResult{data: data, hash: hashOf(data), stamp: st}
+}
+
+// readTrusted reads dir/name after the trust check, through os.Root, without
+// following a link, from the open handle, up to max bytes. private refuses a
+// file any other account can read.
+func readTrusted(dir, strict, name string, max int64, owner uint32, private bool) (readResult, fs.FileInfo) {
+	if err := walk(dir, strict, owner); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return readResult{absent: true}, nil
+		}
+		return readResult{err: err}, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	defer root.Close()
+	path := filepath.Join(dir, name)
+	li, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return readResult{absent: true}, nil
+	}
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	if li.Mode()&fs.ModeSymlink != 0 {
+		return readResult{err: &TrustError{path, "is a symbolic link"}}, nil
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|readFlags, 0)
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	if !os.SameFile(fi, li) {
+		return readResult{err: &TrustError{path, "changed while it was opened"}}, nil
+	}
+	ff, err := factsOf(fi)
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	if err := checkFile(path, ff, owner); err != nil {
+		return readResult{err: err}, nil
+	}
+	if private && ff.mode.Perm()&0o077 != 0 {
+		return readResult{err: &TrustError{path, "can be read by other accounts"}}, nil
+	}
+	if fi.Size() > max {
+		return readResult{err: fmt.Errorf("%s: %w: larger than %d bytes", path, ErrTooLarge, max)}, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return readResult{err: err}, nil
+	}
+	if int64(len(data)) > max {
+		return readResult{err: fmt.Errorf("%s: %w: larger than %d bytes", path, ErrTooLarge, max)}, nil
+	}
+	return readResult{data: data}, fi
 }
 
 // statFile is the cheap look of a poll: the file's stamp, or none when there

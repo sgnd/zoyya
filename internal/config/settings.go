@@ -233,6 +233,20 @@ func checkHostName(s string) string {
 	return ""
 }
 
+// ParseManagedSettings reads the settings of a managed policy, written as
+// config.toml is, and returns the keys it sets.
+func ParseManagedSettings(data []byte) (map[string]Value, error) {
+	s, err := ParseSettings(data)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]Value, len(s.vals))
+	for k, v := range s.vals {
+		out[k] = v.clone()
+	}
+	return out, nil
+}
+
 // ParseSettings reads config.toml. It refuses unknown keys, values of the
 // wrong type, and values the key does not take, and says every fault.
 func ParseSettings(data []byte) (Settings, error) {
