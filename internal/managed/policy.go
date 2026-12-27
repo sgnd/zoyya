@@ -323,7 +323,9 @@ func (p *Policy) readKeys(v any) error {
 // policy may be signed by the next keys too); one of a pinned key that does
 // not verify fails the policy. A policy whose [keys] section changes the
 // pinned set needs good signatures of two pinned keys, so one stolen key
-// cannot hand the device to its thief.
+// cannot hand the device to its thief, and a good signature of a key of the
+// new set, so a typo in [keys] cannot leave the device with keys nobody
+// holds.
 func (p *Policy) Check(pinned []PublicKey) error {
 	byFP := make(map[string]PublicKey, len(pinned))
 	for _, k := range pinned {
@@ -346,7 +348,23 @@ func (p *Policy) Check(pinned []PublicKey) error {
 	if p.Keys != nil && !sameKeys(p.Keys, pinned) && good < 2 {
 		return invalid("a change to the pinned keys needs the signatures of two pinned keys; it has %d", good)
 	}
+	if p.Keys != nil && !sameKeys(p.Keys, pinned) && !p.signedByOneOf(p.Keys) {
+		return invalid("a change to the pinned keys needs a signature of a key of the new set")
+	}
 	return nil
+}
+
+// signedByOneOf reports whether a key of ks signs p with a good signature.
+func (p *Policy) signedByOneOf(ks []PublicKey) bool {
+	for _, k := range ks {
+		fp := k.Fingerprint()
+		for _, s := range p.sigs {
+			if s.fp == fp && k.verify(message(fp, p.body), s.sig) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sameKeys(a, b []PublicKey) bool {

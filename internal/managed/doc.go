@@ -11,7 +11,8 @@
 // when a pinned key signed it, its version is higher than the held one and
 // it was not issued before the time floor, the newest issued-at the device
 // has seen (Device.Apply). A policy that replaces the pinned keys needs the
-// signatures of two pinned keys. A refused policy leaves the held one in
+// signatures of two pinned keys and one of a key of the new set. A policy
+// issued more than ten minutes after the device clock is refused. A refused policy leaves the held one in
 // force: MANAGED_INVALID for a file or signature fault, MANAGED_OUTDATED for
 // a version or time that is not newer.
 //

@@ -131,7 +131,9 @@ func TestCheck(t *testing.T) {
 		{"the same key set, one signature", Sign(body("p", 2, t0, keysSection(b, a)), a), true},
 		{"a new key set, one signature", Sign(body("p", 2, t0, keysSection(a, c)), a), false},
 		{"a new key set, signed by the stolen key and the new one", Sign(body("p", 2, t0, keysSection(c, d)), a, c), false},
-		{"a new key set, two pinned signatures", Sign(body("p", 2, t0, keysSection(c, d)), a, b), true},
+		{"a new key set, two pinned signatures and none of the new set", Sign(body("p", 2, t0, keysSection(c, d)), a, b), false},
+		{"a new key set, two pinned signatures and a new key", Sign(body("p", 2, t0, keysSection(c, d)), a, b, c), true},
+		{"a new key set that keeps a signer", Sign(body("p", 2, t0, keysSection(b, c)), a, b), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

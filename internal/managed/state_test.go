@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -123,6 +124,44 @@ func TestKeyRotation(t *testing.T) {
 			t.Fatal("the pinned keys changed")
 		}
 	})
+}
+
+func TestIssuedAtInTheFuture(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	now := clock()
+	if _, err := Link(Sign(body("p1", 1, now.Add(maxSkew+time.Minute)), a), pins(a, b)); err == nil {
+		t.Fatal("Link took a policy issued in the future")
+	} else {
+		wantCode(t, err, out.ManagedInvalid)
+	}
+	dev := linked(t, a, b)
+	if _, err := dev.Apply(Sign(body("p2", 2, now.Add(maxSkew+time.Minute)), a)); err == nil {
+		t.Fatal("Apply took a policy issued in the future")
+	} else {
+		wantCode(t, err, out.ManagedInvalid)
+	}
+	if _, err := dev.Apply(Sign(body("p2", 2, now.Add(maxSkew-time.Minute)), a)); err != nil {
+		t.Fatalf("a policy inside the skew: %v", err)
+	}
+}
+
+func TestLoadRefusesAKeyTwice(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	dir, owner := stateDir(t), uint32(os.Getuid())
+	if err := Save(dir, owner, linked(t, a, b)); err != nil {
+		t.Fatal(err)
+	}
+	s := stateJSON{Keys: []string{a.Public().String(), a.Public().String()}, Policy: string(Sign(body("p1", 1, t0), a)), Floor: t0}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WritePrivate(dir, StateFile, raw, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir, owner); err == nil {
+		t.Fatal("Load took a key pinned twice")
+	}
 }
 
 func TestExpired(t *testing.T) {

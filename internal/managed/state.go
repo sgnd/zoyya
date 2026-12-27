@@ -19,6 +19,21 @@ const StateFile = "managed.json"
 // maxStateBytes bounds the state file: a held policy and its keys.
 const maxStateBytes = 2 * MaxPolicyBytes
 
+// maxSkew is how far in the future of the device clock an issued-at may
+// be. A later one would move the floor ahead of the clock.
+const maxSkew = 10 * time.Minute
+
+// clock is the device clock; tests replace it.
+var clock = time.Now
+
+// notFuture refuses a policy issued more than maxSkew after the clock.
+func notFuture(p *Policy) error {
+	if p.IssuedAt.After(clock().Add(maxSkew)) {
+		return invalid("issued at %s, more than %s after this device's clock", p.IssuedAt.Format(time.RFC3339), maxSkew)
+	}
+	return nil
+}
+
 // Device is the managed state of a linked device: the pinned admin keys, the
 // held policy and the time floor. A Device is never changed: Apply returns a
 // new one.
@@ -45,6 +60,9 @@ func Link(policy []byte, keys []PublicKey) (*Device, error) {
 	if err := p.Check(keys); err != nil {
 		return nil, err
 	}
+	if err := notFuture(p); err != nil {
+		return nil, err
+	}
 	d := &Device{keys: slices.Clone(keys), policy: p, floor: p.IssuedAt}
 	if p.Keys != nil {
 		d.keys = slices.Clone(p.Keys)
@@ -56,7 +74,9 @@ func Link(policy []byte, keys []PublicKey) (*Device, error) {
 // d does not change, so a refused policy leaves the held one in force.
 //
 //   - MANAGED_INVALID: the file does not parse or bound, or its signatures do
-//     not check against the pinned keys (two of them for a key-set change).
+//     not check against the pinned keys (two of them and one of the new set
+//     for a key-set change), or its issued-at is more than maxSkew after
+//     the device clock.
 //   - MANAGED_OUTDATED: its version is not higher than the held one, or its
 //     issued-at is before the time floor.
 func (d *Device) Apply(data []byte) (*Device, error) {
@@ -65,6 +85,9 @@ func (d *Device) Apply(data []byte) (*Device, error) {
 		return nil, err
 	}
 	if err := p.Check(d.keys); err != nil {
+		return nil, err
+	}
+	if err := notFuture(p); err != nil {
 		return nil, err
 	}
 	if p.Version <= d.policy.Version {
@@ -154,6 +177,9 @@ func Load(dir string, owner uint32) (*Device, error) {
 			return nil, fmt.Errorf("%s: key %d: %w", StateFile, i+1, err)
 		}
 		d.keys = append(d.keys, k)
+	}
+	if f := fingerprints(d.keys); len(slices.Compact(f)) != len(d.keys) {
+		return nil, fmt.Errorf("%s: a pinned key is listed twice", StateFile)
 	}
 	if d.policy, err = Parse([]byte(s.Policy)); err != nil {
 		return nil, fmt.Errorf("%s: the held policy: %w", StateFile, err)

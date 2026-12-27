@@ -13,6 +13,9 @@ import (
 // t0 is the issued-at of the first policy of a test.
 var t0 = time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 
+// The device clock of the tests: a day after t0.
+func init() { clock = func() time.Time { return t0.Add(24 * time.Hour) } }
+
 func newKey(t testing.TB) *PrivateKey {
 	t.Helper()
 	k, err := NewKey()
