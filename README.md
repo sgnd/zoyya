@@ -32,7 +32,7 @@ Zoyya shows which program talks to which host. It is for a person's own devices,
 - Keeps a hash-chained record of every change, read with `zoyya audit list` and checked with `zoyya audit check`.
 - Prunes its log by the `retention` setting and a 1 GiB cap.
 - Asks for a person's yes, through polkit or a typed code, before a change that loosens or stops it.
-- Gives a person and an AI agent the same commands, with a stable JSON output.
+- Gives a person and an AI agent the same commands, with a stable JSON output, and an agent skill, [`skills/zoyya/SKILL.md`](skills/zoyya/SKILL.md), that tells an agent what it may do; copy it into your agent's skill folder (an install command is Coming soon).
 
 Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, the macOS sensor and the Windows sensor.
 
