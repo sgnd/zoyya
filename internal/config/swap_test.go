@@ -161,3 +161,31 @@ func TestAChangeWithinTheStrictModesDoesNotCloseAgain(t *testing.T) {
 	}
 	noneCloses(t, *got)
 }
+
+// A hand edit into block-all whose rule has no id is written back with its
+// id. That write must not put block-all in force before its confirmation
+// wait starts: no snapshot of block-all without the wait, and no swap that
+// closes the fail action.
+func TestAHandEditToBlockAllWithANewRuleWaitsFromItsFirstSwap(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, allowAll)
+	s := f.open()
+	var bare int
+	s.OnSwap(func(prev, next *Snapshot) func() {
+		if _, _, pending := next.Rollback(); next.Mode() == rules.ModeBlockAll && !pending {
+			bare++
+		}
+		if ClosesFail(prev, next) {
+			t.Errorf("a swap from %s to %s closes the fail action before block-all is confirmed", prev.Mode(), next.Mode())
+		}
+		return nil
+	})
+	f.put(RulesFile, blockAllCurl)
+	snap := s.Reload(context.Background())
+	if _, _, pending := snap.Rollback(); snap.Mode() != rules.ModeBlockAll || !pending {
+		t.Fatalf("mode %s, pending %v: want block-all waiting", snap.Mode(), pending)
+	}
+	if bare != 0 {
+		t.Fatalf("%d swaps put block-all in force without its confirmation wait", bare)
+	}
+}
