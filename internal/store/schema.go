@@ -195,37 +195,40 @@ func checkMigrations(ms []migration) error {
 // a database that holds data, it copies the database to zoyya.db-v<old> in
 // root, the state folder: the copy is made empty with mode 0600 first, then
 // filled, so it never has another mode. A copy already there stops the
-// migration and is left as it is.
-func migrate(ctx context.Context, db *sql.DB, root *os.Root, ms []migration) error {
+// migration and is left as it is. It returns the name of the copy it made,
+// "" when it made none; the caller removes that copy once the migrated
+// database has opened and checked.
+func migrate(ctx context.Context, db *sql.DB, root *os.Root, ms []migration) (string, error) {
 	if err := checkMigrations(ms); err != nil {
-		return err
+		return "", err
 	}
 	var v int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
-		return err
+		return "", err
 	}
 	last := ms[len(ms)-1].version
+	var name string
 	switch {
 	case v > last:
-		return fmt.Errorf("%w: it has version %d, this zoyyad knows %d", ErrSchemaNewer, v, last)
+		return "", fmt.Errorf("%w: it has version %d, this zoyyad knows %d", ErrSchemaNewer, v, last)
 	case v == last:
-		return nil
+		return "", nil
 	case v > 0:
-		name := fmt.Sprintf("%s-v%d", FileName, v)
+		name = fmt.Sprintf("%s-v%d", FileName, v)
 		if err := makeFile(root, name); err != nil {
-			return fmt.Errorf("the copy of the database before the migration: %w", err)
+			return "", fmt.Errorf("the copy of the database before the migration: %w", err)
 		}
 		// VACUUM INTO fills an empty file and keeps its mode.
 		if _, err := db.ExecContext(ctx, "VACUUM INTO ?", filepath.Join(root.Name(), name)); err != nil {
-			return fmt.Errorf("copying the database before the migration: %w", err)
+			return "", fmt.Errorf("copying the database before the migration: %w", err)
 		}
 	}
 	for _, m := range ms[v:] {
 		if err := step(ctx, db, m); err != nil {
-			return fmt.Errorf("migration to version %d: %w", m.version, err)
+			return "", fmt.Errorf("migration to version %d: %w", m.version, err)
 		}
 	}
-	return nil
+	return name, nil
 }
 
 func step(ctx context.Context, db *sql.DB, m migration) error {

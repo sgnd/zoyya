@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -668,14 +669,39 @@ func TestMigrationHookRunsForwardWithABackup(t *testing.T) {
 		t.Fatalf("version %d %v; want 2", v, err)
 	}
 	count(t, db, "extra")
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy from before the migration: %v; want it removed once the database checks", err)
+	}
+}
+
+// The copy is the rollback point while the migration runs: a migration that
+// fails leaves it there, beside the database of the old version.
+func TestAFailedMigrationKeepsTheCopy(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}}
+	s := open(t, o)
+	write(t, s, 2)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o.migrations = []migration{{1, schemaV1}, {2, "NOT SQL;"}}
+	if s, err := Open(context.Background(), o); err == nil {
+		_ = s.Close()
+		t.Fatal("Open took a migration that fails")
+	}
 	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1"))
 	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("backup: %v %v; want a 0600 copy", fi, err)
+		t.Fatalf("copy: %v %v; want the 0600 copy kept", fi, err)
+	}
+	var v int
+	if err := raw(t, o.Dir).QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 1 {
+		t.Fatalf("version %d %v; want 1", v, err)
 	}
 }
 
 // Version 2 lets a row's host source be unconfirmed. A database of version
-// 1 keeps its rows, its indexes and its copy from before the migration.
+// 1 keeps its rows and its indexes; the copy from before the migration goes
+// once the migrated database checks.
 func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 	o := options(t)
 	o.migrations = []migration{{1, schemaV1}}
@@ -723,8 +749,8 @@ func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'connections' AND name LIKE 'connections_%'").Scan(&indexes); err != nil || indexes != 3 {
 		t.Fatalf("%d indexes on connections, %v", indexes, err)
 	}
-	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); err != nil {
-		t.Fatalf("no copy from before the migration: %v", err)
+	if _, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy from before the migration: %v; want it removed", err)
 	}
 	if _, err := db.Exec(`INSERT INTO connections (seen_at, last_seen_at, account, program_id, direction, host_source, port, verdict, decided_by)
 		VALUES ('x', 'x', '1', 1, 'out', 'guessed', 1, 'allow', 'mode')`); err == nil {

@@ -242,7 +242,8 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 		}
 		return nil, err
 	}
-	if err := migrate(ctx, s.w, root, o.migrations); err != nil {
+	backup, err := migrate(ctx, s.w, root, o.migrations)
+	if err != nil {
 		return fail(err)
 	}
 	// The -wal and -shm files exist now; SQLite made them with the mode of
@@ -261,6 +262,14 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	// check stays shut.
 	if _, err := s.Check(ctx); err != nil {
 		return fail(err)
+	}
+	// The migrated database opened and checks: the copy from before the
+	// migration has done its job, and its connection rows must not outlive
+	// the retention.
+	if backup != "" {
+		if err := root.Remove(backup); err != nil {
+			return fail(fmt.Errorf("removing the copy of the database from before the migration: %w", err))
+		}
 	}
 	if err := s.markInterrupted(ctx); err != nil {
 		return fail(err)
