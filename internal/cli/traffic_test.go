@@ -110,7 +110,7 @@ func TestConnectionTrafficReadsPagesUpToTheLimit(t *testing.T) {
 func TestConnectionTrafficRefusesBadFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"--group", "server"},
-		{"--since", "yesterday"},
+		{"--since", "soon"},
 		{"--since", "1h", "--until", "2h"},
 		{"-n", "-1"},
 	} {

@@ -64,7 +64,7 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
 		"config show": true, "config get": true, "config set": true,
 		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true,
-		"connection list": true, "connection show": true, "audit list": true, "audit check": true,
+		"connection list": true, "connection show": true, "connection traffic list": true, "audit list": true, "audit check": true,
 		"rule create": true, "rule edit": true, "rule list": true, "rule show": true, "rule remove": true, "rule check": true,
 		"export": true, "import": true}
 	n := 0
