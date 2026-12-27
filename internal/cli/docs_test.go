@@ -48,24 +48,8 @@ func exactDescend(words []string) (leaf bool, used int) {
 // table. A command is a code span or a line of a code block that starts with
 // "zoyya ". Words are read up to the first flag or placeholder.
 func unknownCommands(doc string) []string {
-	var found []string
-	inFence := false
-	for _, line := range strings.Split(doc, "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "```") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			found = append(found, strings.TrimPrefix(trim, "$ "))
-			continue
-		}
-		for _, m := range inlineSpan.FindAllStringSubmatch(line, -1) {
-			found = append(found, m[1])
-		}
-	}
 	var bad []string
-	for _, c := range found {
+	for _, c := range commandSpans(doc) {
 		if !strings.HasPrefix(c, "zoyya ") {
 			continue
 		}
@@ -95,6 +79,28 @@ func unknownCommands(doc string) []string {
 		bad = append(bad, c)
 	}
 	return bad
+}
+
+// commandSpans returns every code span and every line of a code block, a
+// leading "$ " taken off.
+func commandSpans(doc string) []string {
+	var found []string
+	inFence := false
+	for _, line := range strings.Split(doc, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			found = append(found, strings.TrimPrefix(trim, "$ "))
+			continue
+		}
+		for _, m := range inlineSpan.FindAllStringSubmatch(line, -1) {
+			found = append(found, m[1])
+		}
+	}
+	return found
 }
 
 // A span with no word after the name is flagged, not a crash.
@@ -134,7 +140,12 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	files = append(files, more...)
-	for _, want := range []string{"../../README.md", "../../AGENTS.md"} {
+	skills, err := filepath.Glob("../../skills/*/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, skills...)
+	for _, want := range []string{"../../README.md", "../../AGENTS.md", "../../skills/zoyya/SKILL.md"} {
 		if !slices.Contains(files, want) {
 			t.Fatalf("%s is not among the files checked: %v", want, files)
 		}
@@ -453,4 +464,45 @@ func compareRelease(a, b string) int {
 		}
 	}
 	return 0
+}
+
+// The agent skill tells an agent what to run, so every command it names
+// before its section "Coming soon" must be built: an agent that follows it
+// never gets NOT_BUILT. The section names the rest.
+func TestSkillNamesOnlyBuiltCommands(t *testing.T) {
+	b, err := os.ReadFile("../../skills/zoyya/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, soon, ok := strings.Cut(string(b), "\n## Coming soon\n")
+	if !ok {
+		t.Fatal("the skill has no section \"## Coming soon\"")
+	}
+	check := func(text string, wantBuilt bool) {
+		for _, c := range commandSpans(text) {
+			l, ok := leafOf(c)
+			if !ok {
+				continue // TestDocsNameOnlyRealCommands reports it
+			}
+			if _, has := handlers[l.Key]; has != wantBuilt {
+				t.Errorf("the skill names %q (%s) where built=%v, but built=%v", c, l.Command(), wantBuilt, has)
+			}
+		}
+	}
+	check(built, true)
+	check(soon, false)
+}
+
+// leafOf is the command a span runs, when it names one.
+func leafOf(span string) (Leaf, bool) {
+	fields := strings.Fields(span)
+	if len(fields) < 2 || fields[0] != "zoyya" {
+		return Leaf{}, false
+	}
+	for _, l := range Leaves() {
+		if len(fields)-1 >= len(l.Path) && slices.Equal(fields[1:1+len(l.Path)], l.Path) {
+			return l, true
+		}
+	}
+	return Leaf{}, false
 }
