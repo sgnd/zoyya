@@ -42,6 +42,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/geo"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
@@ -87,6 +88,12 @@ type Config struct {
 	// Lookups confirm the host names of connections; `doctor` counts what
 	// they did. nil: no name is looked up.
 	Lookups *names.Pool
+	// Countries is the country database that `connection list --group
+	// country` reads. nil: every address is in the country "unknown", and
+	// `doctor` says why: CountriesProblem when the file did not open, or
+	// that it is not installed when that is nil too.
+	Countries        *geo.DB
+	CountriesProblem error
 	// Stop ends the serving of zoyyad once a person confirmed `service
 	// stop` and its audit row is written: zoyyad then exits with status 0,
 	// which the service manager does not restart. nil: `service stop` is

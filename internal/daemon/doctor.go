@@ -42,6 +42,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 		checks = append(checks, s.checkBarePrograms(snap))
 	}
 	checks = append(checks, s.sensorChecks()...)
+	checks = append(checks, s.checkCountries())
 	if s.cfg.Sensor != nil && s.cfg.Lookups != nil {
 		checks = append(checks, lookupsCheck(s.cfg.Lookups.Counts()))
 	}
@@ -157,6 +158,25 @@ func (s *Server) checkInForce(ctx context.Context) api.Check {
 	}
 	return api.Check{Name: name, Status: api.CheckNotInstalled,
 		Message: strings.Join(names, ", ") + ": " + config.NotInForceText + "; until then every connection passes and is logged"}
+}
+
+// checkCountries is the doctor line of the country database. A missing
+// file is not a fault: every address is then in the country "unknown".
+func (s *Server) checkCountries() api.Check {
+	const name = "country database"
+	switch db := s.cfg.Countries; {
+	case db != nil:
+		msg := "IP Geolocation by DB-IP (db-ip.com), CC BY 4.0"
+		if !db.Built.IsZero() {
+			msg += ", data of " + db.Built.Format("2006-01")
+		}
+		return pass(name, msg)
+	case s.cfg.CountriesProblem != nil:
+		return fail(name, "the country database did not open: "+s.cfg.CountriesProblem.Error(),
+			"reinstall the zoyya package; until then every address is in the country unknown")
+	}
+	return api.Check{Name: name, Status: api.CheckNotInstalled,
+		Message: "the country database is missing: every address is in the country unknown"}
 }
 
 func fail(name, message, fix string) api.Check {

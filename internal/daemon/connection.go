@@ -23,8 +23,8 @@ const pageBytes = 4 << 20
 // maxNameBytes bounds a text the caller searches for or names a program by.
 const maxNameBytes = store.MaxPath
 
-// groupCountry is the grouping of `connection list` that waits for the
-// local database of server locations.
+// groupCountry is the grouping of `connection list` by the country of the
+// address, from the country database.
 const groupCountry = "country"
 
 // connectionReader says whose connections id may read: every account ("")
@@ -122,10 +122,7 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		return nil, oe
 	}
 	switch a.Group {
-	case "", store.GroupProgram, store.GroupDomain, store.GroupServer:
-	case groupCountry:
-		return nil, out.Errf(out.NotBuilt, "group by program, domain or server",
-			"--group country: Coming soon")
+	case "", store.GroupProgram, store.GroupDomain, store.GroupServer, groupCountry:
 	default:
 		return nil, out.Usage("the grouping must be program, domain, server or country")
 	}
@@ -143,7 +140,13 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 	}
 	d := api.ConnectionListData{Accounts: accountsWord(account), Connections: []api.ConnectionRow{}}
 	if a.Group != "" {
-		page, err := s.cfg.Audit.ConnectionGroups(ctx, q, a.Group, a.Offset)
+		var page store.GroupPage
+		var err error
+		if a.Group == groupCountry {
+			page, err = s.cfg.Audit.ConnectionCountries(ctx, q, s.cfg.Countries.Country, a.Offset)
+		} else {
+			page, err = s.cfg.Audit.ConnectionGroups(ctx, q, a.Group, a.Offset)
+		}
 		if err != nil {
 			return nil, logFailed()
 		}

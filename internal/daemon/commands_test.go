@@ -1221,8 +1221,6 @@ func TestNotBuiltAnswersNameNoRelease(t *testing.T) {
 		h := start(t, newFx(t, fxOpts{}).config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 		answers = append(answers, h.mustCall(setReq("mode", mode, false)).Error)
 	}
-	h := start(t, sampleLog(t, "").config(nil), nil)
-	answers = append(answers, h.mustCall(listReq(api.ConnectionListArgs{Group: "country"}, false)).Error)
 	for _, e := range answers {
 		if e == nil || e.Code != string(out.NotBuilt) {
 			t.Fatalf("want NOT_BUILT, got %+v", e)

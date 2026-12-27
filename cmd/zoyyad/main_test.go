@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/geo/geotest"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
@@ -741,5 +743,23 @@ func TestTheStartTimeoutOutlastsTheArmingWait(t *testing.T) {
 	const margin = 15 * time.Second
 	if start := unitSeconds(t, "TimeoutStartSec"); start < armWait+margin {
 		t.Fatalf("TimeoutStartSec=%v, want at least the arming wait %v plus %v", start, armWait, margin)
+	}
+}
+
+func TestOpenCountries(t *testing.T) {
+	db, err := openCountries(filepath.Join(t.TempDir(), "none.mmdb"))
+	if db != nil || err != nil {
+		t.Fatalf("a missing file: %v, %v", db, err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.mmdb")
+	if err := os.WriteFile(bad, []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := openCountries(bad); db != nil || err == nil {
+		t.Fatalf("a damaged file: %v, %v", db, err)
+	}
+	db, err = openCountries(geotest.File(t, map[string]string{"8.8.8.0/24": "US"}))
+	if err != nil || db.Country(netip.MustParseAddr("8.8.8.8")) != "US" {
+		t.Fatalf("a good file: %v", err)
 	}
 }

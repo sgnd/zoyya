@@ -223,8 +223,8 @@ func TestConnectionListRefusesBadFlags(t *testing.T) {
 }
 
 func TestConnectionListPassesTheDaemonsRefusal(t *testing.T) {
-	r := runWith(t, refuses(out.NotBuilt, "--group country: Coming soon", "group by program, domain or server"),
-		true, caller.Person, "connection", "list", "--group", "country")
+	r := runWith(t, refuses(out.NotBuilt, "--denied: Coming soon", "list without it"),
+		true, caller.Person, "connection", "list", "--group", "program")
 	if r.code != out.ExitError || !strings.Contains(r.stderr, "Coming soon") {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
 	}
@@ -252,6 +252,35 @@ func TestConnectionListGroups(t *testing.T) {
 	}
 	if a := listArgsOf(t, d.reqs[1]); a.Offset != 1 || a.Group != "domain" {
 		t.Fatalf("second page %+v", a)
+	}
+}
+
+// A country view names where its data comes from (CC BY 4.0 asks for the
+// credit where results show) and what a country means, in text and JSON.
+func TestConnectionListGroupByCountry(t *testing.T) {
+	page := api.ConnectionListData{Accounts: "all", Group: "country",
+		Groups: []api.ConnectionGroup{{Key: "US", Count: 4, LastSeenAt: "2026-12-01T09:00:00Z"},
+			{Key: "unknown", Count: 2, LastSeenAt: "2026-12-01T09:00:00Z"}}}
+	r := runWith(t, pages(page), true, caller.Person, "connection", "list", "--group", "country")
+	at := localTime("2026-12-01T09:00:00Z")
+	want := "" +
+		"CONNECTIONS  LAST SEEN            COUNTRY\n" +
+		"          4  " + at + "  US\n" +
+		"          2  " + at + "  unknown\n" +
+		"A country is where an address is registered or routed, not where a person is.\n" +
+		"IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.\n"
+	if r.code != 0 || r.stdout != want {
+		t.Fatalf("exit %d\n%s\nwant\n%s", r.code, r.stdout, want)
+	}
+	r = runWith(t, pages(page), true, caller.Person, "connection", "list", "--group", "country", "-o", "json")
+	if r.code != 0 || !strings.Contains(r.stdout, `"credit":"IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0"`) {
+		t.Fatalf("json: %s", r.stdout)
+	}
+	// Other groupings carry no credit.
+	page.Group = "domain"
+	r = runWith(t, pages(page), true, caller.Person, "connection", "list", "--group", "domain", "-o", "json")
+	if strings.Contains(r.stdout, "credit") || strings.Contains(r.stdout, "DB-IP") {
+		t.Fatalf("domain: %s", r.stdout)
 	}
 }
 

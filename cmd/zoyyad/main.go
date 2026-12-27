@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
@@ -28,6 +29,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/geo"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
@@ -357,6 +359,20 @@ func recordIn(log *store.Store, logErr error) config.Recorder {
 	}
 }
 
+// countryFile is where the deb and rpm install the country database.
+var countryFile = "/usr/share/zoyya/dbip-country-lite.mmdb"
+
+// openCountries opens the country database at path. A file that is not
+// there is no problem (nil, nil): every address is then in the country
+// unknown, and doctor says the database is missing.
+func openCountries(path string) (*geo.DB, error) {
+	db, err := geo.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return db, err
+}
+
 // listen loads the config store, makes the socket folder or takes the one
 // there when it has mode 0755, then the socket and the server. The server
 // serves the log, or answers with logErr, why it did not open; the config
@@ -388,8 +404,9 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	// list --hide-self` leaves them out; when the system does not give it,
 	// none are.
 	self, _ := os.Executable()
+	countries, countriesErr := openCountries(countryFile)
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
-		Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self, ProgramPath: platformProgramPath(),
+		Countries: countries, CountriesProblem: countriesErr, Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self, ProgramPath: platformProgramPath(),
 		Ancestors: who.ancestors, Person: who.person})
 	if err != nil {
 		_ = ln.Close()
