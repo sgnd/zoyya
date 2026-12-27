@@ -4,6 +4,8 @@
 #   zoyya_VERSION_ARCH.deb            Debian and Ubuntu
 #   zoyya-VERSION-1.RPMARCH.rpm       Fedora, RHEL and the like
 #   SHA256SUMS
+# The deb and rpm carry the country database packaging/country.lock pins,
+# downloaded once by packaging/country.sh (network, or its cache).
 # Usage: packaging/build.sh VERSION OUT
 # VERSION is a release's number without the v (0.1.0), or a CI build's
 # (0.0.0~ci2). Needs Go, GNU tar, dpkg-deb and rpmbuild; Ubuntu's packages
@@ -17,7 +19,7 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(~[a-z0-9]+)?$ ]]; then
 	echo "build.sh: $version is not a version such as 0.1.0 or 0.0.0~ci1" >&2
 	exit 2
 fi
-for tool in go tar dpkg-deb rpmbuild sha256sum; do
+for tool in go tar dpkg-deb rpmbuild sha256sum curl gzip; do
 	command -v "$tool" >/dev/null || { echo "build.sh: $tool is missing" >&2; exit 2; }
 done
 
@@ -39,6 +41,7 @@ trap 'rm -rf "$work"' EXIT
 # Every file gets the time of the commit, so a build of the same commit
 # gives the same archive.
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+packaging/country.sh fetch "$work/dbip-country-lite.mmdb"
 
 for arch in amd64 arm64; do
 	case $arch in
@@ -73,6 +76,9 @@ for arch in amd64 arm64; do
 	install -D -m 0644 THIRD_PARTY_NOTICES "$root/usr/share/doc/zoyya/THIRD_PARTY_NOTICES"
 	install -D -m 0644 bpf/LICENSE "$root/usr/share/doc/zoyya/LICENSE-bpf"
 	install -D -m 0644 bpf/LINKING.md "$root/usr/share/doc/zoyya/LINKING-bpf.md"
+	install -D -m 0644 "$work/dbip-country-lite.mmdb" "$root/usr/share/zoyya/dbip-country-lite.mmdb"
+	install -D -m 0644 third_party/db-ip/LICENSE "$root/usr/share/doc/zoyya/LICENSE-db-ip"
+	install -D -m 0644 third_party/db-ip/ATTRIBUTION.md "$root/usr/share/doc/zoyya/ATTRIBUTION-db-ip.md"
 
 	# deb
 	deb=$work/deb-$arch
