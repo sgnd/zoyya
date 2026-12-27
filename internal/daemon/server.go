@@ -246,6 +246,7 @@ func New(cfg Config) (*Server, error) {
 		for command, h := range map[string]Handler{
 			"audit list": s.auditList, "audit check": s.auditCheck,
 			"connection list": s.connectionList, "connection show": s.connectionShow,
+			"connection traffic list": s.connectionTraffic,
 		} {
 			if err := s.Handle(command, h); err != nil {
 				return nil, err

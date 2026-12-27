@@ -183,6 +183,40 @@ type ConnectionListArgs struct {
 	Limit int `json:"limit,omitempty"`
 }
 
+// TrafficListArgs are the arguments of `connection traffic list`.
+type TrafficListArgs struct {
+	Since string `json:"since,omitempty"` // RFC 3339; "": from the first row
+	Until string `json:"until,omitempty"` // RFC 3339; "": to the last row
+	// Group is "program": the answer sums the range per program instead of
+	// per time unit.
+	Group  string `json:"group,omitempty"`
+	Offset int    `json:"offset,omitempty"` // the rows to skip
+	// Limit is the most rows of the answer, 1 to 10,000; 0 means 10,000.
+	Limit int `json:"limit,omitempty"`
+}
+
+// TrafficListData is the answer of `connection traffic list`: one page of
+// the bytes per time unit, the oldest first, or per program, the most
+// bytes first.
+type TrafficListData struct {
+	Accounts string `json:"accounts"` // AccountsAll or AccountsOwn
+	// Unit is the time unit the bytes were counted in: "minute" for a
+	// range in the last 3 hours, "hour" in the last week, "day" before.
+	Unit  string       `json:"unit"`
+	Group string       `json:"group,omitempty"`
+	Rows  []TrafficRow `json:"rows"`
+	More  bool         `json:"more"` // rows past this page match too: go on past them (Offset)
+}
+
+// TrafficRow is the bytes of one time unit, or of one program over the
+// range. Bytes are counted from the IP header on.
+type TrafficRow struct {
+	At        string `json:"at,omitempty"`      // the start of the unit, UTC, RFC 3339; without a group
+	Program   string `json:"program,omitempty"` // with the group program
+	UpBytes   int64  `json:"up_bytes"`          // sent
+	DownBytes int64  `json:"down_bytes"`        // received
+}
+
 // The accounts whose connections an answer holds.
 const (
 	AccountsAll = "all"
