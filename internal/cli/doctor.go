@@ -41,6 +41,15 @@ func runDoctor(c call) (Result, *out.Error) {
 // unreachableChecks are the checks the command line can make alone when
 // zoyyad gives no answer.
 func unreachableChecks(cause error) []api.Check {
+	var oe *out.Error
+	if errors.As(cause, &oe) && oe.Code == string(out.PlatformUnsupported) {
+		// Windows today: the command line is built, zoyyad and the sensor
+		// are not, so nothing is a fault to fix.
+		return []api.Check{
+			{Name: "daemon", Status: api.CheckNotInstalled, Message: "zoyyad does not run on this system yet: Coming soon"},
+			{Name: "sensor", Status: api.CheckNotInstalled, Message: "the sensor for this system is Coming soon: Zoyya cannot see or hold connections here until it is"},
+		}
+	}
 	var de *DialError
 	if errors.As(cause, &de) && de.Untrusted {
 		return []api.Check{

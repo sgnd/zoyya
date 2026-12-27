@@ -1,10 +1,18 @@
 # Zoyya
 
-A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
+A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; on Windows the command line only, its sensor Coming soon; macOS: Coming soon.
 
 Site: [zoyya.efolusi.com](https://zoyya.efolusi.com) · Docs: [zoyya.efolusi.com/docs](https://zoyya.efolusi.com/docs) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/sgnd/zoyya/issues) · Licence: [AGPL-3.0](#license)
 
-> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks, macOS and Windows are Coming soon.
+> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks, macOS and the Windows sensor are Coming soon.
+
+## Platforms
+
+| System | Command line (`zoyya`) | Daemon and sensor (`zoyyad`) | Package |
+|---|---|---|---|
+| Linux, amd64 and arm64 | Yes | Yes | deb, rpm, archive |
+| Windows, amd64 and arm64 | CLI only: builds and runs, `zoyya doctor` says the sensor is Coming soon | Coming soon | Coming soon |
+| macOS | Coming soon | Coming soon | Coming soon |
 
 ## Quick start
 
@@ -34,7 +42,7 @@ Zoyya shows which program talks to which host. It is for a person's own devices,
 - Asks for a person's yes, through polkit or a typed code, before a change that loosens or stops it.
 - Gives a person and an AI agent the same commands, with a stable JSON output.
 
-Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, macOS and Windows.
+Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, macOS and the Windows sensor.
 
 ## Commands
 
