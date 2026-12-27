@@ -269,6 +269,27 @@ func TestDoctorSaysWhenTheSocketIsNotTrusted(t *testing.T) {
 	}
 }
 
+// On a system without zoyyad (Windows today) doctor says the daemon and the
+// sensor are Coming soon, with no fix to run, and keeps the error's code.
+func TestDoctorSaysComingSoonWhereThePlatformIsUnsupported(t *testing.T) {
+	cause := out.Errf(out.PlatformUnsupported, "hint", "zoyyad runs on Linux and macOS for now")
+	r := runWith(t, down(cause), false, caller.Script, "doctor")
+	e := jsonOf(t, r)
+	var d api.DoctorData
+	_ = json.Unmarshal(e.Data, &d)
+	if r.code != 2 || e.Error.Code != "PLATFORM_UNSUPPORTED" || len(d.Checks) != 2 || d.Healthy {
+		t.Fatalf("exit %d, envelope %+v, data %+v", r.code, e, d)
+	}
+	for _, c := range d.Checks {
+		if c.Status != api.CheckNotInstalled || !strings.Contains(c.Message, "Coming soon") || c.Fix != "" {
+			t.Fatalf("check %+v", c)
+		}
+	}
+	if d.Checks[1].Name != "sensor" {
+		t.Fatalf("checks %+v", d.Checks)
+	}
+}
+
 func showAnswer() config.ShowData {
 	return config.ShowData{Generation: 2, Settings: []config.SettingData{
 		{Key: "mode", Value: "ask", Set: true},
