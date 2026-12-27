@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -955,6 +956,21 @@ func checkOf(t *testing.T, d api.DoctorData, name string) api.Check {
 	return api.Check{}
 }
 
+// TestNoSensorLineByPlatform: macOS names its sensor Coming soon; Linux
+// without a sensor, and any other system, says it is not installed yet.
+func TestNoSensorLineByPlatform(t *testing.T) {
+	for goos, want := range map[string]string{
+		"darwin":  "the macOS sensor is Coming soon: until then Zoyya sees, records and blocks no connection on this Mac",
+		"linux":   "the platform sensor is not installed yet: Zoyya cannot see or hold connections until it is",
+		"freebsd": "the platform sensor is not installed yet: Zoyya cannot see or hold connections until it is",
+	} {
+		c := noSensor(goos)
+		if c.Name != "sensor" || c.Status != api.CheckNotInstalled || c.Message != want || c.Fix != "" {
+			t.Errorf("%s: %+v; want message %q", goos, c, want)
+		}
+	}
+}
+
 func TestDoctorPassesOnAHealthyInstallAndSaysTheSensorIsNotInstalled(t *testing.T) {
 	f := newFx(t, fxOpts{rules: "mode = \"ask\"\n", settings: "profile = \"work\"\n"})
 	h := start(t, f.config(nil), nil)
@@ -966,8 +982,8 @@ func TestDoctorPassesOnAHealthyInstallAndSaysTheSensorIsNotInstalled(t *testing.
 		}
 	}
 	sensor := checkOf(t, d, "sensor")
-	if sensor.Status != api.CheckNotInstalled || !strings.Contains(sensor.Message, "not installed yet") {
-		t.Errorf("sensor %+v; want a plain line that it is not installed yet", sensor)
+	if want := noSensor(runtime.GOOS); sensor != want {
+		t.Errorf("sensor %+v; want %+v", sensor, want)
 	}
 	if !d.Healthy {
 		t.Errorf("a sensor that is not installed yet is not a fault: %+v", d)
