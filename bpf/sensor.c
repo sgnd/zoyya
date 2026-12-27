@@ -32,7 +32,8 @@
 // of their own, from which the daemon reads host names. They drop a record
 // whose peer is not a resolver zoyyad takes answers from, and a record
 // past the budget of the account that owns its socket, so one account
-// cannot fill that ring.
+// cannot fill that ring. They also add each packet's length to its
+// socket's byte count, sent or received, which the daemon reads.
 //
 // Every program has one exit. The exit of a socket program and of the DNS
 // ingress program returns 1 (allow); a process program's and the
@@ -676,6 +677,34 @@ struct {
 	__u32 *key;
 	__u32 *value;
 } unmarked_full SEC(".maps");
+
+// The bytes map holds this many sockets. An LRU: when it is full, the
+// socket used least recently loses its entry and the bytes the daemon had
+// not read from it yet.
+#define SOCK_BYTES_SIZE 65536
+
+// byte_count is what the bytes map holds of one socket: what it sent and
+// received from the IP header on, and its owner at its first packet. The
+// counts only grow; the daemon reads them and takes the difference.
+// internal/sensor/linux mirrors it, and a test compares that mirror with
+// this type's BTF.
+struct byte_count {
+	__u64 up;
+	__u64 down;
+	__u32 uid;
+	__u32 pad;
+};
+
+// sock_bytes: socket cookie to its byte counts. The DNS programs, on every
+// packet of the cgroup tree, add to it; the daemon reads it, and removes an
+// entry that did not grow since its last read. It is not pinned: the
+// counts start again with each start of zoyyad.
+struct {
+	int (*type)[BPF_MAP_TYPE_LRU_HASH];
+	int (*max_entries)[SOCK_BYTES_SIZE];
+	__u64 *key;
+	struct byte_count *value;
+} sock_bytes SEC(".maps");
 
 // The flags of a kernel UDP socket the iterator lists.
 #define KUDP_MARKED 1   // a connect or send program saw it
@@ -1855,14 +1884,41 @@ static __always_inline int icmp_verdict(struct __sk_buff *skb)
 	return verdict;
 }
 
-// The egress program copies DNS messages, and drops an ICMP packet the
-// standing deny map denies: a cgroup egress program that does not return
-// 1 makes the kernel free the packet.
+// count_bytes adds the length of the packet at skb to its socket's count
+// in sock_bytes: to up when up is set, else to down. A packet costs one
+// lookup and one atomic add; only a socket's first packet, or its first
+// after the daemon removed its entry, adds the entry and looks it up again.
+// The adds return nothing: an add that fetches needs Linux 5.12.
+static __always_inline void count_bytes(struct __sk_buff *skb, int up)
+{
+	struct byte_count fresh = {}, *b;
+	__u64 cookie = bpf_get_socket_cookie(skb), len = skb->len;
+
+	b = bpf_map_lookup_elem(&sock_bytes, &cookie);
+	if (!b) {
+		fresh.uid = bpf_get_socket_uid(skb);
+		bpf_map_update_elem(&sock_bytes, &cookie, &fresh, BPF_NOEXIST);
+		b = bpf_map_lookup_elem(&sock_bytes, &cookie);
+	}
+	if (b) {
+		if (up)
+			__sync_fetch_and_add(&b->up, len);
+		else
+			__sync_fetch_and_add(&b->down, len);
+	}
+}
+
+// The egress program counts each packet's bytes, copies DNS messages, and
+// drops an ICMP packet the standing deny map denies: a cgroup egress
+// program that does not return 1 makes the kernel free the packet. A
+// dropped packet is not counted: it never left.
 SEC("cgroup_skb/egress")
 int zoyya_dns_out(struct __sk_buff *skb)
 {
 	int verdict = icmp_verdict(skb);
 
+	if (verdict)
+		count_bytes(skb, 1);
 	capture(skb, DNS_OUT);
 	return verdict;
 }
@@ -1870,6 +1926,7 @@ int zoyya_dns_out(struct __sk_buff *skb)
 SEC("cgroup_skb/ingress")
 int zoyya_dns_in(struct __sk_buff *skb)
 {
+	count_bytes(skb, 0);
 	capture(skb, DNS_IN);
 	return 1;
 }

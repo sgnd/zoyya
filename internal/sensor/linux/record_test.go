@@ -188,7 +188,7 @@ func TestDecodeProcRecord(t *testing.T) {
 
 // The Go mirrors have the fields of the C types' BTF, in order, at the same
 // offsets and with the same sizes: the records, the key and value of the
-// exec map, and the value of the sock map.
+// exec map, and the values of the sock map and the bytes map.
 func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	spec := loadTestSpec(t)
 	compareStruct(t, spec, "conn_event", reflect.TypeFor[connEvent](), recordSize)
@@ -196,6 +196,7 @@ func TestTheMirrorsMatchTheCTypes(t *testing.T) {
 	compareStruct(t, spec, "proc_key", reflect.TypeFor[execKey](), 16)
 	compareStruct(t, spec, "exec_entry", reflect.TypeFor[execEntry](), 32)
 	compareStruct(t, spec, "sock_entry", reflect.TypeFor[sockEntry](), 144)
+	compareStruct(t, spec, "byte_count", reflect.TypeFor[byteCount](), 24)
 	compareStruct(t, spec, "kernel_udp", reflect.TypeFor[kernelUDP](), 16)
 	compareStruct(t, spec, "dns_event", reflect.TypeFor[dnsEvent](), dnsRecordSize)
 	compareStruct(t, spec, "resolver_event", reflect.TypeFor[resolverEvent](), resolverRecordSize)
