@@ -49,6 +49,13 @@ var handlers = map[tier.Key]handler{
 	{Scope: "service", Verb: "stop"}:      runServiceStop,
 	{Scope: "service", Verb: "read"}:      runServiceRead,
 
+	{Scope: "service", Area: "management", Verb: "add"}:    runManagementAdd,
+	{Scope: "service", Area: "management", Verb: "remove"}: runManagementRemove,
+	{Scope: "service", Area: "management", Verb: "show"}:   runManagementShow,
+	{Scope: "service", Area: "management", Verb: "status"}: runManagementStatus,
+	{Scope: "service", Area: "management", Verb: "update"}: runManagementUpdate,
+	{Scope: "service", Area: "management", Verb: "check"}:  runManagementCheck,
+
 	{Scope: "connection", Verb: "list"}:                  runConnectionList,
 	{Scope: "connection", Verb: "show"}:                  runConnectionShow,
 	{Scope: "connection", Area: "traffic", Verb: "list"}: runConnectionTraffic,
@@ -72,13 +79,16 @@ var handlers = map[tier.Key]handler{
 // run them past a tier it cannot check, because it sends everything to the
 // daemon and the daemon decides. Each is change tier at the base.
 var daemonChecks = map[tier.Key]bool{
-	{Scope: "config", Verb: "set"}:        true,
-	{Scope: "service", Verb: "stop"}:      true,
-	{Scope: "service", Verb: "uninstall"}: true,
-	{Scope: "rule", Verb: "create"}:       true,
-	{Scope: "rule", Verb: "edit"}:         true,
-	{Scope: "rule", Verb: "remove"}:       true,
-	{Verb: "import"}:                      true,
+	{Scope: "config", Verb: "set"}:                         true,
+	{Scope: "service", Verb: "stop"}:                       true,
+	{Scope: "service", Verb: "uninstall"}:                  true,
+	{Scope: "service", Area: "management", Verb: "add"}:    true,
+	{Scope: "service", Area: "management", Verb: "remove"}: true,
+	{Scope: "service", Area: "management", Verb: "update"}: true,
+	{Scope: "rule", Verb: "create"}:                        true,
+	{Scope: "rule", Verb: "edit"}:                          true,
+	{Scope: "rule", Verb: "remove"}:                        true,
+	{Verb: "import"}:                                       true,
 }
 
 // systemChecks are the commands above read tier that run while zoyyad may

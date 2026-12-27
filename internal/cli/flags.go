@@ -71,6 +71,10 @@ var flagDefs = []Flag{
 	{"format", "", "word", "zoyya, lsrules or lulu"},
 	{"allow", "", "list", "the hosts the command may reach"},
 	{"who", "", "word", "who made it: person, agent, management, break-glass, daemon or file"},
+	{"enrol", "", "string", "an enrol file from the admin: the policy place and the admin public keys"},
+	{"policy", "", "string", "where the signed policy is: a file in the machine's policy folder or an https URL"},
+	{"admin-key", "", "list", "the admin public key files (.pub) to pin, at least two; a private key is refused"},
+	{"ownership", "", "word", "who owns the device: company (default) or personal"},
 }
 
 func flagByName(name string) (Flag, bool) {

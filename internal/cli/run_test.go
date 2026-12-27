@@ -66,7 +66,9 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 		"service install": true, "service uninstall": true, "service start": true, "service stop": true, "service read": true,
 		"connection list": true, "connection show": true, "connection traffic list": true, "audit list": true, "audit check": true,
 		"rule create": true, "rule edit": true, "rule list": true, "rule show": true, "rule remove": true, "rule check": true,
-		"export": true, "import": true}
+		"export": true, "import": true,
+		"service management add": true, "service management remove": true, "service management show": true,
+		"service management status": true, "service management update": true, "service management check": true}
 	n := 0
 	for _, l := range Leaves() {
 		if built[l.Command()] {
@@ -275,7 +277,7 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 	if d.Name != "zoyya" || d.Version != "9.9.9" || d.Contract == 0 {
 		t.Errorf("head = %q %q %d", d.Name, d.Version, d.Contract)
 	}
-	if len(d.Commands) != len(Leaves()) || len(d.Commands) != 66 {
+	if len(d.Commands) != len(Leaves()) || len(d.Commands) != 72 {
 		t.Fatalf("schema has %d commands, table has %d", len(d.Commands), len(Leaves()))
 	}
 	if got := flagNames(d.GlobalFlags); !slices.Equal(got, globalFlags) {
@@ -497,8 +499,8 @@ func TestSchemaForAPerson(t *testing.T) {
 	if r.code != 0 || r.stderr != "" {
 		t.Fatalf("got %+v", r)
 	}
-	if lines := strings.Count(r.stdout, "\n"); lines != 66 {
-		t.Errorf("%d lines, want one per command (66)", lines)
+	if lines := strings.Count(r.stdout, "\n"); lines != 72 {
+		t.Errorf("%d lines, want one per command (72)", lines)
 	}
 	if !strings.Contains(r.stdout, "rule group create") {
 		t.Errorf("text schema lacks rule group create: %q", r.stdout)
