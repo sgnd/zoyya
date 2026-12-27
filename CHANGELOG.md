@@ -6,6 +6,7 @@ All notable changes to Zoyya are listed here.
 
 ### ✨ New
 
+- **Bytes per program:** `zoyya connection traffic list` lists the bytes your programs sent and received, per minute, hour or day, and `--group program` sums them per program. On Linux the sensor counts each socket's bytes in the kernel and `zoyyad` writes them every 15 seconds. You read your own account's bytes, as with `zoyya connection list`; root reads every account's.
 - **Connections by country:** `zoyya connection list --group country` counts the connections per country of their address, the largest first. The country is where the address is registered or routed, not where a person is. It comes from DB-IP's IP to Country Lite database, which the deb and rpm now install under `/usr/share/zoyya/`; Zoyya looks nothing up over the network. Without the database every address is `unknown`, and `zoyya doctor` says the database is missing. IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
 - **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds to a destination it was already denied dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. Its flows to other destinations are still decided, so an allowed host stays reachable. These drops are counted in one row per account every 10 seconds.
 
@@ -15,6 +16,7 @@ All notable changes to Zoyya are listed here.
 
 ### 🔧 Changed
 
+- **The log moves to version 3:** the traffic table gets an account column, so each account's bytes are kept apart. `zoyyad` copies the log to `zoyya.db-v2` before it moves it. A `zoyyad` of an older release refuses a log of version 3; to go back, put `zoyya.db-v2` back in its place, which loses what was logged since.
 - **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
 
 ### 🐛 Fixed

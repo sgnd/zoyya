@@ -731,3 +731,54 @@ func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 		t.Fatal("a host source outside the list was taken")
 	}
 }
+
+// Version 3 gives each traffic row its account, inside the key, so the
+// bytes of two accounts never add into one row. A database of version 2
+// keeps its traffic rows, under no account, which only a reader of every
+// account sees.
+func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
+	o := options(t)
+	o.migrations = []migration{{1, schemaV1}, {2, schemaV2}}
+	s := open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := raw(t, o.Dir)
+	do(t, db, `INSERT INTO programs (path, first_seen_at) VALUES ('/usr/bin/curl', '2026-12-01T00:00:00Z')`)
+	do(t, db, `INSERT INTO traffic (bucket_at, bucket, program_id, up_bytes, down_bytes)
+		VALUES ('2026-12-01T10:00:00Z', 'hour', 1, 10, 20)`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	o.migrations = migrations
+	s = open(t, o)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = raw(t, o.Dir)
+	var account string
+	var up, down int64
+	if err := db.QueryRow("SELECT account, up_bytes, down_bytes FROM traffic").Scan(&account, &up, &down); err != nil {
+		t.Fatal(err)
+	}
+	if account != "" || up != 10 || down != 20 {
+		t.Fatalf("old row %q %d %d; want no account, 10 and 20", account, up, down)
+	}
+	do(t, db, `INSERT INTO traffic (bucket_at, bucket, account, program_id, up_bytes, down_bytes)
+		VALUES ('2026-12-01T10:00:00Z', 'hour', '501', 1, 1, 1)`)
+	if _, err := db.Exec(`INSERT INTO traffic (bucket_at, bucket, account, program_id)
+		VALUES ('2026-12-01T10:00:00Z', 'hour', '501', 1)`); err == nil {
+		t.Fatal("a second row of one account, program and bucket was taken")
+	}
+	var indexes int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'traffic_account_bucket'").Scan(&indexes); err != nil || indexes != 1 {
+		t.Fatalf("%d account indexes on traffic, %v", indexes, err)
+	}
+	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v2"))
+	if err != nil {
+		t.Fatalf("no copy from before the migration: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy from before the migration has mode %04o; want 0600", fi.Mode().Perm())
+	}
+}

@@ -496,6 +496,7 @@ var maps = map[string]mapShape{
 	execMissesName:   {ebpf.PerCPUArray, 4, 8, 2},
 	execShareUIDName: {ebpf.Array, 4, 4, 1},
 	sockMapName:      {ebpf.LRUHash, 8, 144, sockMapSize},
+	sockBytesName:    {ebpf.LRUHash, 8, 24, sockBytesSize},
 	"sensor_cgroup":  {ebpf.CGroupArray, 4, 4, 1},
 	kernelMarksName:  {ebpf.SkStorage, 4, 1, 0},
 	unmarkedName:     {ebpf.Hash, 8, 1, unmarkedSize},

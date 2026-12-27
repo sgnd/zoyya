@@ -136,6 +136,20 @@ func standingProbe() error {
 	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Probe: probe})
 }
 
+// pingOnlyProbe tries a ping over IPv4 to the fail address, and nothing
+// else, so every byte its sockets send is ICMP.
+func pingOnlyProbe() error {
+	if err := failRoutes(); err != nil {
+		return err
+	}
+	if err := os.WriteFile("/proc/sys/net/ipv4/ping_group_range", []byte("0 2147483647"), 0o644); err != nil {
+		return err
+	}
+	probe := map[string]string{}
+	probe["ping4 send"], probe["ping4 connect"] = pingProbe(unix.AF_INET, netip.MustParseAddr(failDest4))
+	return json.NewEncoder(os.Stdout).Encode(clientResult{PID: os.Getpid(), Probe: probe})
+}
+
 // pinnedStanding opens the standing deny maps pinned in pins for the
 // layout of this build.
 func pinnedStanding(t *testing.T, pins string) (m4, m6 *ebpf.Map) {
