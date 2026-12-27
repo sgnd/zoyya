@@ -2,9 +2,10 @@ Third-party notices for zoyya
 
 zoyya is licensed under the AGPL-3.0, with a commercial licence on request.
 This file lists the code of others that is linked into zoyya and zoyyad on
-Linux, macOS and Windows, and the licence of each part. It is written by
-"make notices" from the Go modules those builds link. Do not edit it by
-hand.
+Linux, macOS and Windows, the data of others that the packages carry, and
+the licence of each part. It is written by "make notices" from the Go
+modules those builds link and the data sets tools/notices names. Do not
+edit it by hand.
 
 Written for: go.sum with SHA-256 250125075a61051b122d582692e10ac2793d04b7d84032a32feb7151fd89a7a0
 

@@ -415,7 +415,7 @@ func generate(mods []Module, root string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return render(entries, sum), nil
+	return render(entries, sum, nil), nil
 }
 
 // goSumHash is the SHA-256 of root/go.sum, or "" when there is none. The
@@ -474,16 +474,18 @@ func summary(entries []entry) string {
 
 const rule = "========================================================================\n"
 
-// render writes the notices file. sum is the SHA-256 of go.sum, "" for none.
-func render(entries []entry, sum string) []byte {
+// render writes the notices file. sum is the SHA-256 of go.sum, "" for none;
+// data are the data sets the packages carry, after the modules.
+func render(entries []entry, sum string, data []dataEntry) []byte {
 	var b bytes.Buffer
 	b.WriteString(`Third-party notices for zoyya
 
 zoyya is licensed under the AGPL-3.0, with a commercial licence on request.
 This file lists the code of others that is linked into zoyya and zoyyad on
-Linux, macOS and Windows, and the licence of each part. It is written by
-"make notices" from the Go modules those builds link. Do not edit it by
-hand.
+Linux, macOS and Windows, the data of others that the packages carry, and
+the licence of each part. It is written by "make notices" from the Go
+modules those builds link and the data sets tools/notices names. Do not
+edit it by hand.
 
 `)
 	if sum == "" {
@@ -498,6 +500,7 @@ Licence text: https://go.dev/LICENSE
 `)
 	if len(entries) == 0 {
 		b.WriteString("Third-party modules: none. zoyya currently links no third-party code.\n")
+		b.WriteString(renderData(data))
 		return b.Bytes()
 	}
 	fmt.Fprintf(&b, "Third-party modules: %d\n", len(entries))
@@ -525,6 +528,7 @@ Licence text: https://go.dev/LICENSE
 			fmt.Fprintf(&b, "\n--- %s ---\n%s\n", f.name, indent(f.text))
 		}
 	}
+	b.WriteString(renderData(data))
 	return b.Bytes()
 }
 
