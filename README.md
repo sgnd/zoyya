@@ -204,7 +204,7 @@ With a standard user account, the person cannot loosen the company rules. With a
 | What | When | Where to |
 |---|---|---|
 | A DNS lookup of a host name a connection showed | to confirm the name before an allow rule matches it | the machine's own resolvers |
-| A `GET` of the managed policy | only on a device linked with `service management add`: once a day, at the start when a day has passed, and on `service management update` | the `https` URL the admin named; `https` only, also after a redirect, at most 3 redirects, TLS 1.2 or newer, no proxy, 30 seconds, at most 1 MiB read. The signatures are checked before anything of it is used. The request carries no data about the device; the server sees its address and `Go-http-client` as the program |
+| A `GET` of the managed policy | only on a device linked with `service management add`: once a day, at the start when a day has passed, and on `service management update` | the `https` URL the admin named; `https` only, also after a redirect, at most 3 redirects, TLS 1.2 or newer, no proxy, 30 seconds for the daily pull and 10 for a command, at most 1 MiB read. The signatures are checked before anything of it is used. The request carries no data about the device; the server sees its address and `Go-http-client` as the program |
 
 Nothing else leaves the machine. An unmanaged device makes no policy fetch.
 
