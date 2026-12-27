@@ -37,6 +37,9 @@ const (
 	// Exit 4: auth, unreachable, tls.
 	ServiceUnreachable Code = "SERVICE_UNREACHABLE" // the daemon does not answer
 	ListUnreachable    Code = "LIST_UNREACHABLE"
+	// ManagedUnreachable: the place of the managed policy did not answer
+	// or gave no file; the held policy stays.
+	ManagedUnreachable Code = "MANAGED_UNREACHABLE"
 
 	// Exit 5: denied, failed.
 	ServiceDenied Code = "SERVICE_DENIED"
@@ -50,6 +53,9 @@ const (
 	PolicyBlocked   Code = "POLICY_BLOCKED"
 	SafetySetting   Code = "SAFETY_SETTING"
 	ConfirmRequired Code = "CONFIRM_REQUIRED"
+	// ManagedLocked: the signed policy holds what the change would alter, or
+	// the device is already managed.
+	ManagedLocked Code = "MANAGED_LOCKED"
 
 	// Exit 7: timeout.
 	ServiceTimeout  Code = "SERVICE_TIMEOUT"
@@ -82,12 +88,13 @@ var catalog = []CodeInfo{
 	{ConnectionNotFound, ExitNotFound}, {HostlistNotFound, ExitNotFound}, {GroupNotFound, ExitNotFound},
 	{SensorMissing, ExitNotFound}, {ServiceMissing, ExitNotFound},
 
-	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable},
+	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable}, {ManagedUnreachable, ExitUnreachable},
 
 	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied}, {LogFailed, ExitDenied},
 
 	{AdminRequired, ExitApproval}, {NeedsPerson, ExitApproval}, {ProtectedTarget, ExitApproval},
 	{PolicyBlocked, ExitApproval}, {SafetySetting, ExitApproval}, {ConfirmRequired, ExitApproval},
+	{ManagedLocked, ExitApproval},
 
 	{ServiceTimeout, ExitTimeout}, {RollbackTimeout, ExitTimeout},
 
