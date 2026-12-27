@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -39,7 +40,9 @@ func TestExportWritesTheLocalRulesInFileOrder(t *testing.T) {
 	if string(b) != want {
 		t.Fatalf("file %q", b)
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits: os.Stat reports -rw-rw-rw- for any
+	// writable file, so the 0600 check means something only on Unix.
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 }
