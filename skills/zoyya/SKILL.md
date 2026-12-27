@@ -33,6 +33,7 @@ it. Installing is theirs.
 | `zoyya status -o json` | The state of Zoyya now |
 | `zoyya doctor -o json` | Checks the install; a fix for each fault |
 | `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`), `--limit N` |
+| `zoyya connection traffic list -o json` | Bytes sent and received per program over time. `--since 1h`, `--group program` |
 | `zoyya connection show ID -o json` | One connection or program, with the rule that denied it |
 | `zoyya rule list -o json` | The rules, in the order in which they win |
 | `zoyya rule show ID -o json` | One rule, and why it is on or off |
@@ -129,10 +130,9 @@ not plan around them:
 - The mode `ask` and the questions for unknown connections
   (`zoyya request list`, `zoyya request allow`, `zoyya request deny`).
   `ask` rules hold a flow back as a deny.
-- The sensors for macOS and Windows: Zoyya runs on Linux only; elsewhere
-  it answers `PLATFORM_UNSUPPORTED`.
-- Traffic in bytes (`zoyya connection traffic list`) and recordings
-  (`zoyya connection capture start`).
+- The sensors for macOS and Windows: the command line builds there, but
+  Zoyya sees and blocks nothing; `zoyya doctor` says the sensor is Coming soon.
+- Recordings (`zoyya connection capture start`).
 - `zoyya run`, profiles, rule groups, host lists, `zoyya dns status`.
 - Installing this skill for an agent (`zoyya agent skill install`) and the
   MCP server (`zoyya agent mcp start`). Until then copy this file into the
