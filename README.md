@@ -34,7 +34,15 @@ Zoyya shows which program talks to which host. It is for a person's own devices,
 - Asks for a person's yes, through polkit or a typed code, before a change that loosens or stops it.
 - Gives a person and an AI agent the same commands, with a stable JSON output.
 
-Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, macOS and Windows.
+Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, the macOS sensor and Windows.
+
+## Platforms
+
+| System | What runs | How to get it |
+|---|---|---|
+| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, `zoyya service` | Release packages and archives ([Install on Linux](#install-on-linux)) |
+| macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
+| Windows | Coming soon | |
 
 ## Commands
 
