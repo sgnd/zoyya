@@ -5,4 +5,10 @@ set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
 	systemctl disable --now zoyyad.service
 fi
+# zoyyad's stop removes the queue's table once the unit is disabled; one a
+# crash left, which holds a strict mode, goes too, through netlink, so a
+# machine without the nft program gets its network back without a reboot.
+if [ "$1" = remove ]; then
+	/usr/libexec/zoyya/zoyyad remove-queue-table || :
+fi
 exit 0
