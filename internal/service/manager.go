@@ -458,3 +458,13 @@ func shellQuote(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// RemoveTableHelper is the command the package scripts run on a removal,
+// before the files go, to remove the queue's nft table through netlink, so
+// a machine without the nft program gets its network back without a
+// reboot. zoyyad stopped first, so nothing adds the table again.
+const RemoveTableHelper = "/usr/libexec/zoyya/zoyyad " + RemoveTableArg
+
+// RemoveTableArg is zoyyad's one argument that removes the queue's table and
+// exits instead of serving.
+const RemoveTableArg = "remove-queue-table"

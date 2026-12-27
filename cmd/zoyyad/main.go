@@ -41,6 +41,9 @@ import (
 var version = "dev"
 
 func main() {
+	if code, ok := helper(os.Args[1:], func() (bool, error) { return service.RemoveQueueTable(0) }, os.Stderr); ok {
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	paths, err := config.DefaultPaths()
@@ -56,6 +59,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
 		os.Exit(exitCode(err))
 	}
+}
+
+// helper runs the one argument zoyyad takes instead of serving,
+// service.RemoveTableArg: the package scripts call it on a removal so the
+// queue's table goes through netlink, also where the nft program is not
+// installed. ok is false for any other arguments: zoyyad serves.
+func helper(args []string, remove func() (bool, error), stderr io.Writer) (code int, ok bool) {
+	if len(args) != 1 || args[0] != service.RemoveTableArg {
+		return 0, false
+	}
+	if _, err := remove(); err != nil {
+		fmt.Fprintln(stderr, "zoyyad:", err)
+		return out.ExitError, true
+	}
+	return 0, true
 }
 
 // exitCode is the exit code of err: the one the catalog gives its code, or 1

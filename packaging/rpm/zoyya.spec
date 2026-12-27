@@ -46,14 +46,17 @@ if [ "$1" -eq 1 ]; then echo "zoyya is installed. Start it with: sudo zoyya serv
 if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then
 	systemctl disable --now zoyyad.service
 fi
+# A table of the queue that a crash left goes too, through netlink, so a
+# machine without the nft program gets its network back without a reboot.
+if [ "$1" -eq 0 ]; then
+	/usr/libexec/zoyya/zoyyad remove-queue-table || :
+fi
 
 %postun
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || :; fi
 # On a removal the pins, which keep the sensor's programs attached, go too.
-# A table of the queue that a crash left goes too.
 if [ "$1" -eq 0 ]; then
 	rm -rf /sys/fs/bpf/zoyya
-	if command -v nft >/dev/null; then nft delete table inet zoyya 2>/dev/null || :; fi
 fi
 
 # At the end of an upgrade, a zoyyad that runs restarts on the new files.
