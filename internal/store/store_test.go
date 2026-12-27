@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -826,7 +828,8 @@ func TestMigrationToVersion2KeepsTheRows(t *testing.T) {
 // Version 3 gives each traffic row its account, inside the key, so the
 // bytes of two accounts never add into one row. A database of version 2
 // keeps its traffic rows, under no account, which only a reader of every
-// account sees.
+// account sees. Its copy holds the rows of version 2 until a checked Open
+// removes it.
 func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	o := options(t)
 	o.migrations = []migration{{1, schemaV1}, {2, schemaV2}}
@@ -841,10 +844,45 @@ func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// A step after version 3 that fails stops this Open and keeps the copy
+	// of version 2, so its data can be read: the row as it was, with no
+	// account column.
+	o.migrations = append(append([]migration{}, migrations...), migration{len(migrations) + 1, "NOT SQL;"})
+	if s, err := Open(context.Background(), o); err == nil {
+		_ = s.Close()
+		t.Fatal("Open took a migration that fails")
+	}
+	backup := filepath.Join(o.Dir, FileName+"-v2")
+	fi, err := os.Lstat(backup)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy from before the migration: %v %v; want a 0600 copy", fi, err)
+	}
+	cp, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: backup, RawQuery: "mode=ro"}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v, up2, down2 int64
+	if err := cp.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
+		t.Fatalf("the copy has version %d %v; want 2", v, err)
+	}
+	if err := cp.QueryRow("SELECT up_bytes, down_bytes FROM traffic").Scan(&up2, &down2); err != nil || up2 != 10 || down2 != 20 {
+		t.Fatalf("the copy's row %d %d %v; want 10 and 20", up2, down2, err)
+	}
+	if _, err := cp.Exec("SELECT account FROM traffic"); err == nil {
+		t.Fatal("the copy has an account column; want the table of version 2")
+	}
+	if err := cp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The next good Open finds the database at version 3 and checked, and
+	// removes the copy.
 	o.migrations = migrations
 	s = open(t, o)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copy after a checked migration: %v; want it removed", err)
 	}
 	db = raw(t, o.Dir)
 	var account string
@@ -864,12 +902,5 @@ func TestMigrationToVersion3GivesTrafficAnAccount(t *testing.T) {
 	var indexes int
 	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'traffic_account_bucket'").Scan(&indexes); err != nil || indexes != 1 {
 		t.Fatalf("%d account indexes on traffic, %v", indexes, err)
-	}
-	fi, err := os.Lstat(filepath.Join(o.Dir, FileName+"-v2"))
-	if err != nil {
-		t.Fatalf("no copy from before the migration: %v", err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the copy from before the migration has mode %04o; want 0600", fi.Mode().Perm())
 	}
 }
