@@ -116,6 +116,33 @@ type Sink interface {
 	Observe(ev Event)
 }
 
+// Traffic is what one socket sent and received, from the IP header on,
+// since the sensor last read it.
+type Traffic struct {
+	At time.Time // when the sensor read it
+	// Program is the program of the last connect or send on the socket
+	// that the sensor saw, or of the last connect the kernel holds of it;
+	// unknown (WhyGone) when it knows neither, as for a socket another
+	// host connected to, or one that connected before the sensor ran.
+	Program Program
+	Comm    string // the name of that process; "" when Program is not known
+	// UID is the account of that process, or the socket's owner when the
+	// program is not known.
+	UID      uint32
+	Up, Down uint64
+}
+
+// TrafficEvery is how often a sensor reads the byte counts.
+const TrafficEvery = 15 * time.Second
+
+// TrafficSink is a sink that takes byte counts. A sensor whose sink is one
+// gives it the counts of each read, about every TrafficEvery, from a
+// goroutine of its own: Traffic may wait for a write, and no connect waits
+// for it.
+type TrafficSink interface {
+	Traffic(ts []Traffic)
+}
+
 // Verdict is what happens to a flow the sensor holds.
 type Verdict uint8
 

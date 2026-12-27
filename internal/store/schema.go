@@ -21,7 +21,7 @@ type migration struct {
 
 // migrations are the steps in order, forward only. A step stays until every
 // install has run it.
-var migrations = []migration{{1, schemaV1}, {2, schemaV2}}
+var migrations = []migration{{1, schemaV1}, {2, schemaV2}, {3, schemaV3}}
 
 // schemaV1 is the first layout. Times are UTC text, 2026-12-14T10:00:00Z.
 const schemaV1 = `
@@ -154,6 +154,28 @@ ALTER TABLE connections_v2 RENAME TO connections;
 CREATE INDEX connections_seen ON connections (seen_at);
 CREATE INDEX connections_account_seen ON connections (account, seen_at);
 CREATE INDEX connections_program_seen ON connections (program_id, seen_at);
+`
+
+// schemaV3 gives each traffic row the account of its sockets, inside the
+// key, so the bytes of two accounts never add into one row and a reader of
+// one account reads only its own. The key changes, so the table is made
+// again with the rows copied over. A row from before has an empty account:
+// only a reader of every account sees it.
+const schemaV3 = `
+CREATE TABLE traffic_v3 (
+	bucket_at  TEXT NOT NULL,
+	bucket     TEXT NOT NULL CHECK (bucket IN ('minute', 'hour', 'day')),
+	account    TEXT NOT NULL DEFAULT '',
+	program_id INTEGER NOT NULL REFERENCES programs (id),
+	up_bytes   INTEGER NOT NULL DEFAULT 0,
+	down_bytes INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (bucket, bucket_at, account, program_id)
+) STRICT;
+INSERT INTO traffic_v3 (bucket_at, bucket, program_id, up_bytes, down_bytes)
+	SELECT bucket_at, bucket, program_id, up_bytes, down_bytes FROM traffic;
+DROP TABLE traffic;
+ALTER TABLE traffic_v3 RENAME TO traffic;
+CREATE INDEX traffic_account_bucket ON traffic (account, bucket, bucket_at);
 `
 
 // checkMigrations refuses a list that is not 1, 2, 3 ... in order.

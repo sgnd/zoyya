@@ -49,8 +49,9 @@ var handlers = map[tier.Key]handler{
 	{Scope: "service", Verb: "stop"}:      runServiceStop,
 	{Scope: "service", Verb: "read"}:      runServiceRead,
 
-	{Scope: "connection", Verb: "list"}: runConnectionList,
-	{Scope: "connection", Verb: "show"}: runConnectionShow,
+	{Scope: "connection", Verb: "list"}:                  runConnectionList,
+	{Scope: "connection", Verb: "show"}:                  runConnectionShow,
+	{Scope: "connection", Area: "traffic", Verb: "list"}: runConnectionTraffic,
 
 	{Scope: "audit", Verb: "list"}:  runAuditList,
 	{Scope: "audit", Verb: "check"}: runAuditCheck,

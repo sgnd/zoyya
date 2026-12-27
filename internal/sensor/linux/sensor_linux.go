@@ -246,7 +246,7 @@ type objectMaps struct {
 	sendSkipped              *ebpf.Map
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
-	sockMap                  *ebpf.Map
+	sockMap, sockBytes       *ebpf.Map
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
@@ -265,7 +265,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		"events": &m.events, "sensor_cgroup": &m.cgroup, connLostMap: &m.connLost, procLostMap: &m.procLost,
 		connLostTimeMap: &m.connLostTime,
 		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
-		sockMapName: &m.sockMap, sendSkippedMap: &m.sendSkipped,
+		sockMapName: &m.sockMap, sockBytesName: &m.sockBytes, sendSkippedMap: &m.sendSkipped,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail, failDNSMapName: &m.failDNS,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
@@ -472,6 +472,8 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	if namesErr == nil {
 		dnsLinks, namesErr = openDNS(full, m, cache, cg, gen)
 	}
+	// The DNS programs count the bytes too: without them nothing does.
+	counting := namesErr == nil
 	defer closeLinks(dnsLinks)
 	// The resolver program loads on its own too: without it a name a
 	// local resolver gives a program over varlink is a name of others.
@@ -540,6 +542,10 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	sweepCtx, stopSweep := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { sweepUntil(sweepCtx, sweepEvery, host, table) })
+	own := newSockOwners(sockBytesSize)
+	if ts, ok := sink.(sensor.TrafficSink); ok && counting {
+		wg.Go(func() { s.countUntil(sweepCtx, m.sockBytes, own, ts) })
+	}
 	defer func() { // before the host and the maps close
 		stopSweep()
 		wg.Wait()
@@ -548,7 +554,7 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	stop := context.AfterFunc(ctx, func() { _ = rd.Close() })
 	defer stop()
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) },
-		dns: dns, sends: s.sends}
+		dns: dns, sends: s.sends, owners: own}
 	if s.queue == nil {
 		s.arm() // the fail map, the standing deny maps and every link are in place
 		return s.read(rd, recs)
@@ -635,7 +641,7 @@ func (s *Sensor) openNames(rd *ringbuf.Reader, off error) *dnsReader {
 // empty copy of it. The egress program reads the standing deny maps.
 func dnsMaps(m objectMaps) map[string]*ebpf.Map {
 	return map[string]*ebpf.Map{
-		sockMapName: m.sockMap, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
+		sockMapName: m.sockMap, sockBytesName: m.sockBytes, dnsEventsMap: m.dnsEvents, dnsLostMap: m.dnsLost,
 		dnsResolversMap: m.dnsResolvers, dnsFilterMap: m.dnsFilter, dnsDroppedMap: m.dnsDropped,
 		dnsAccountsMap: m.dnsAccounts, dnsOtherMap: m.dnsOther, dnsBigMap: m.dnsBig, dnsOwnersMap: m.dnsOwners,
 		standing4Name: m.standing4, standing6Name: m.standing6,
@@ -744,6 +750,66 @@ func sweepUntil(ctx context.Context, every time.Duration, p procs, t execTable) 
 			_, _ = sweep(p, t) // as at start: a failed sweep costs room only
 		}
 	}
+}
+
+// countUntil reads the byte counts every sensor.TrafficEvery, and once more
+// when ctx ends, and gives them to sink. A read that fails is written to
+// the log and tried again at the next tick: its bytes stay in the map.
+func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, sink sensor.TrafficSink) {
+	tick := time.NewTicker(sensor.TrafficEvery)
+	defer tick.Stop()
+	var d byteDeltas
+	read := func() {
+		if err := s.readTraffic(m, &d, own, sink); err != nil {
+			s.logf("zoyyad: reading the byte counts: %v", err)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			read()
+			return
+		case <-tick.C:
+			read()
+		}
+	}
+}
+
+// readTraffic reads the bytes map, gives sink what each socket sent and
+// received since the last read, with its owner, and removes the entries
+// that did not grow. A removed entry that is still in use is made again
+// by its next packet, and counts from zero.
+func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, sink sensor.TrafficSink) error {
+	counts := make(map[uint64]byteCount)
+	var (
+		k uint64
+		v byteCount
+	)
+	it := m.Iterate()
+	for len(counts) < sockBytesSize && it.Next(&k, &v) {
+		counts[k] = v
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	deltas, idle := d.step(counts)
+	for _, c := range idle {
+		if err := m.Delete(c); err == nil || errors.Is(err, ebpf.ErrKeyNotExist) {
+			d.forget(c)
+		}
+	}
+	if len(deltas) == 0 {
+		return nil
+	}
+	find := func(cookie uint64) (owner, bool) {
+		sock, ok, err := s.Socket(cookie)
+		if err != nil || !ok || !sock.Connected {
+			return owner{}, false
+		}
+		return owner{program: sock.Last.Program, comm: sock.Last.Comm, uid: sock.Last.UID}, true
+	}
+	sink.Traffic(traffic(deltas, own, find, sensor.Traffic{At: time.Now()}))
+	return nil
 }
 
 // attach attaches each program of attachments to cgroup as a bpf_link,

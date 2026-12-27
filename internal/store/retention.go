@@ -121,9 +121,22 @@ func (s *Store) pruneByTime(ctx context.Context, now time.Time) (res PruneResult
 		`DELETE FROM connections WHERE id IN (SELECT id FROM connections WHERE seen_at < ? ORDER BY id LIMIT ?)`, cut); err != nil {
 		return res, nil, err
 	}
-	if res.Traffic, err = s.deleteBatches(ctx,
-		`DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`, cut); err != nil {
-		return res, nil, err
+	// Every bucket goes at the retention; minutes and hours sooner, since
+	// the hour and the day hold the same bytes.
+	for _, c := range []struct{ bucket, cut string }{
+		{"", cut},
+		{BucketMinute, max(cut, now.Add(-MinuteKeep).UTC().Format(timeFormat))},
+		{BucketHour, max(cut, now.Add(-HourKeep).UTC().Format(timeFormat))},
+	} {
+		q := `DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket_at < ? LIMIT ?)`
+		if c.bucket != "" {
+			q = `DELETE FROM traffic WHERE rowid IN (SELECT rowid FROM traffic WHERE bucket = '` + c.bucket + `' AND bucket_at < ? LIMIT ?)`
+		}
+		n, err := s.deleteBatches(ctx, q, c.cut)
+		res.Traffic += n
+		if err != nil {
+			return res, nil, err
+		}
 	}
 	if res.Requests, err = s.deleteBatches(ctx,
 		`DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE created_at < ? AND state != 'waiting' ORDER BY id LIMIT ?)`, cut); err != nil {
