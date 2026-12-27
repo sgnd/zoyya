@@ -182,6 +182,9 @@ type records struct {
 	// sends keeps each send with an address and each connect for the
 	// queue: the join and the names of a flow; nil: none.
 	sends *sends
+	// owners keeps the owner of each socket's last connect or send, whom
+	// its bytes count for; nil: none.
+	owners *sockOwners
 }
 
 // handle takes one record of the ring, seen at now. A process record goes
@@ -239,6 +242,9 @@ func (r *records) handle(raw []byte, now time.Time) error {
 	}
 	if r.sends != nil { // sends prove an unconnected flow; connects give a flow its names
 		r.sends.add(ev, c.time)
+	}
+	if r.owners != nil {
+		r.owners.put(ev.Cookie, owner{program: ev.Program, comm: ev.Comm, uid: ev.UID})
 	}
 	r.sink.Observe(ev)
 	return nil

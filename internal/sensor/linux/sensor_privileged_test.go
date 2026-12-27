@@ -174,6 +174,8 @@ func helper(mode string) error {
 		return failLoop(os.Getenv("ZOYYA_SENSOR_TEST_DIR"))
 	case "standingprobe":
 		return standingProbe()
+	case "pingprobe":
+		return pingOnlyProbe()
 	case "socket":
 		return socketClient()
 	case "udpconnect":
