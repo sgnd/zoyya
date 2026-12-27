@@ -145,6 +145,10 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	files = append(files, skills...)
+	// filepath.Glob gives ..\..\README.md on Windows; compare and report in slash form.
+	for i, f := range files {
+		files[i] = filepath.ToSlash(f)
+	}
 	for _, want := range []string{"../../README.md", "../../AGENTS.md", "../../skills/zoyya/SKILL.md"} {
 		if !slices.Contains(files, want) {
 			t.Fatalf("%s is not among the files checked: %v", want, files)
@@ -225,7 +229,7 @@ func TestAgentsLayoutNamesEveryPackageFolder(t *testing.T) {
 		}
 		for _, d := range dirs {
 			if fi, err := os.Stat(d); err == nil && fi.IsDir() {
-				folders = append(folders, strings.TrimPrefix(d, "../../"))
+				folders = append(folders, strings.TrimPrefix(filepath.ToSlash(d), "../../"))
 			}
 		}
 	}

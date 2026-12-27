@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,8 +54,7 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 // "sensor: <what>", or one line that this platform has none yet.
 func (s *Server) sensorChecks() []api.Check {
 	if s.cfg.Sensor == nil {
-		return []api.Check{{Name: "sensor", Status: api.CheckNotInstalled,
-			Message: "the platform sensor is not installed yet: Zoyya cannot see or hold connections until it is"}}
+		return []api.Check{noSensor(runtime.GOOS)}
 	}
 	var checks []api.Check
 	for _, c := range s.cfg.Sensor.Checks() {
@@ -74,6 +74,16 @@ func (s *Server) sensorChecks() []api.Check {
 		checks = append(checks, fail(name, c.Message, fix))
 	}
 	return checks
+}
+
+// noSensor is the doctor line of a system zoyyad runs on without a sensor.
+// On macOS the sensor (a Network Extension) is Coming soon.
+func noSensor(goos string) api.Check {
+	msg := "the platform sensor is not installed yet: Zoyya cannot see or hold connections until it is"
+	if goos == "darwin" {
+		msg = "the macOS sensor is Coming soon: until then Zoyya sees, records and blocks no connection on this Mac"
+	}
+	return api.Check{Name: "sensor", Status: api.CheckNotInstalled, Message: msg}
 }
 
 // lookupsCheck is the doctor line of the lookups that confirm host names.

@@ -1,0 +1,3 @@
+# Keep LF in the checkout on every system: the doc tests read README.md,
+# AGENTS.md and CHANGELOG.md line by line, and Windows runners default to CRLF.
+* text=auto eol=lf

@@ -1,10 +1,10 @@
 # Zoyya
 
-A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: Coming soon.
+A per-program firewall and network monitor from the command line, for people and AI agents, on your own computer. Open source. Linux today; macOS and Windows: the command line only, their sensor Coming soon.
 
 Site: [zoyya.efolusi.com](https://zoyya.efolusi.com) · Docs: [zoyya.efolusi.com/docs](https://zoyya.efolusi.com/docs) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/sgnd/zoyya/issues) · Licence: [AGPL-3.0](#license)
 
-> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks, macOS and Windows are Coming soon.
+> **Linux.** `zoyyad` sees and records each outgoing connection with the program that made it, and blocks it by your rules and the mode: `silent-allow`, `silent-deny` or `block-all`. The mode that asks and the sensor on macOS and Windows are Coming soon.
 
 ## Quick start
 
@@ -34,7 +34,15 @@ Zoyya shows which program talks to which host. It is for a person's own devices,
 - Asks for a person's yes, through polkit or a typed code, before a change that loosens or stops it.
 - Gives a person and an AI agent the same commands, with a stable JSON output, and an agent skill, [`skills/zoyya/SKILL.md`](skills/zoyya/SKILL.md), that tells an agent what it may do; copy it into your agent's skill folder (an install command is Coming soon).
 
-Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, macOS and Windows.
+Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, the macOS sensor and the Windows sensor.
+
+## Platforms
+
+| System | What runs | How to get it |
+|---|---|---|
+| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)) |
+| macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service install` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
+| Windows, amd64 and arm64 | The command line only: `zoyya` builds for amd64 and arm64 in CI. The sensor is Coming soon: `zoyya doctor` says so | Build from source ([Build](#build)); no release archive yet |
 
 ## Commands
 
