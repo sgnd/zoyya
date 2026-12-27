@@ -562,13 +562,16 @@ func (s *Store) refresh(ctx context.Context, start, force bool, ma *managedAnswe
 			before = startBase(rulesFormat, base, haveBase)
 		}
 		recordFile(ctx, s, &s.rules, rulesFormat, ByFile, CommandHandEdit, before, nil)
-		s.writeIDs()
+		// The wait starts before writeIDs: its write puts a snapshot in
+		// force, and a block-all in it must already wait for its
+		// confirmation.
 		switch {
 		case s.rollback != nil:
 			s.settleRollback()
 		case haveBase:
 			s.startRollback(base)
 		}
+		s.writeIDs()
 	}
 
 	beforeSettings := s.settings.applied

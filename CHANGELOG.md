@@ -21,6 +21,16 @@ All notable changes to Zoyya are listed here.
 - **The sensor's state is reported as it is:** when the sensor does not run, `zoyya status` says `degraded` in every mode, not `running`, and `zoyya doctor` fails its `sensor: programs` line. When zoyyad may not load the sensor, `zoyya doctor` gives one line that names the capabilities its service needs, in place of a line per kernel feature that said the kernel was too old. This fix shipped in v0.4.2.
 - **A rule's program is checked when the rule is made:** on Linux, `zoyya rule create`, `zoyya rule edit` and `zoyya import` refuse a program or `--via` that is not a full path (a name alone, a relative path, a path that ends in a slash) or that is a link, and say how to find the full path. `zoyya doctor` names each rule stored that way, local or managed, since such a rule matches no program. This fix shipped in v0.4.2.
 - **One `sensor: programs` line:** after the sensor stops following a good start, `zoyya doctor` shows only the failed line, not the passing one before it. This fix shipped in v0.4.2.
+- **Removing the package reopens the network:** removing the package now reopens the network without a reboot, also on a machine without the `nft` command. This fix shipped in v0.4.3.
+- **A hand edit of the strict mode waits for its confirmation:** setting `block-all` by editing `rules.toml` now goes through the same 60-second confirmation as `zoyya config set mode block-all`.
+
+## v0.4.3
+
+Removing the package now reopens the network without a reboot. Everyone on v0.4.2 should update.
+
+### 🐛 Fixed
+
+- **Removing the package reopens the network:** removing the package now reopens the network without a reboot, also on a machine without the `nft` command.
 
 ## v0.4.2
 
