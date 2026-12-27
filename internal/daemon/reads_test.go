@@ -122,7 +122,7 @@ func TestAReadThatFailsWritesNoRow(t *testing.T) {
 	h := start(t, f.config(nil), nil)
 	wantCode(t, h.mustCall(withArgs("connection list", true, `{"limit":-1}`)), out.CodeUsage)
 	wantCode(t, h.mustCall(withArgs("audit list", true, `{"who":"root"}`)), out.CodeUsage)
-	wantCode(t, h.mustCall(withArgs("connection list", true, `{"group":"country"}`)), out.NotBuilt)
+	wantCode(t, h.mustCall(withArgs("connection list", true, `{"group":"port"}`)), out.CodeUsage)
 	f2 := sampleLog(t, "agent-read = \"off\"\n")
 	h2 := start(t, f2.config(nil), nil)
 	wantCode(t, h2.mustCall(listReq(api.ConnectionListArgs{}, true)), out.ServiceDenied)

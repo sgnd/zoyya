@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/geo"
+	"github.com/sgnd/zoyya/internal/geo/geotest"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/store"
 )
@@ -307,13 +309,53 @@ func TestConnectionListGroups(t *testing.T) {
 	}
 }
 
-func TestConnectionListGroupByCountryIsNotBuilt(t *testing.T) {
+func TestConnectionListGroupByCountry(t *testing.T) {
+	db, err := geo.Parse(geotest.Bytes(map[string]string{"93.184.216.0/24": "US", "198.51.100.0/24": "GB"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := func(d api.ConnectionListData) string {
+		var k []string
+		for _, g := range d.Groups {
+			k = append(k, fmt.Sprintf("%s=%d", g.Key, g.Count))
+		}
+		return strings.Join(k, " ")
+	}
 	f := sampleLog(t, "")
-	h := start(t, f.config(nil), nil)
-	resp := h.mustCall(listReq(api.ConnectionListArgs{Group: "country"}, false))
-	wantCode(t, resp, out.NotBuilt)
-	if !strings.Contains(resp.Error.Message, "Coming soon") || !strings.Contains(resp.Error.Hint, "program, domain or server") {
-		t.Fatalf("%+v", resp.Error)
+	h := start(t, f.config(func(c *Config) { c.Countries = db }), nil)
+	d := listOf(t, h, api.ConnectionListArgs{Group: "country"})
+	if d.Group != "country" || keys(d) != "US=3 unknown=2 GB=1" || d.More {
+		t.Fatalf("by country: %s %+v", keys(d), d)
+	}
+	if d := listOf(t, h, api.ConnectionListArgs{Group: "country", Limit: 1, Offset: 2}); keys(d) != "GB=1" || d.More {
+		t.Fatalf("offset 2: %s", keys(d))
+	}
+	// Without the database every address is in the country unknown.
+	h = start(t, sampleLog(t, "").config(nil), nil)
+	if d := listOf(t, h, api.ConnectionListArgs{Group: "country"}); keys(d) != "unknown=6" {
+		t.Fatalf("no database: %s", keys(d))
+	}
+}
+
+func TestDoctorCountryDatabase(t *testing.T) {
+	db, err := geo.Parse(geotest.Bytes(map[string]string{"93.184.216.0/24": "US"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		set    func(*Config)
+		status string
+		text   string
+	}{
+		"installed": {func(c *Config) { c.Countries = db }, api.CheckOK, "IP Geolocation by DB-IP (db-ip.com), CC BY 4.0, data of 2026-12"},
+		"missing":   {nil, api.CheckNotInstalled, "the country database is missing"},
+		"damaged":   {func(c *Config) { c.CountriesProblem = errors.New("not a MaxMind DB file") }, api.CheckFail, "did not open: not a MaxMind DB file"},
+	} {
+		s := &Server{cfg: newFx(t, fxOpts{}).config(c.set)}
+		got := s.checkCountries()
+		if got.Name != "country database" || got.Status != c.status || !strings.Contains(got.Message, c.text) {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }
 

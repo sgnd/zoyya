@@ -1,0 +1,8 @@
+# The DB-IP IP to Country Lite file the deb and rpm carry (CC BY 4.0,
+# third_party/db-ip/). packaging/country.sh reads this file; the
+# rehearsal checks the installed file against mmdb_sha256. A maintainer
+# moves the month with `packaging/country.sh pin`, which takes the newest
+# month whose file is at least 14 days old.
+month=2026-12
+gz_sha256=377db6bea7629904eace4bfc84291d1bf9008bc05c71a1b24af2ffa37b10c521
+mmdb_sha256=83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d

@@ -56,8 +56,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
+		sets, err := readData(".", dataSets)
+		if err != nil {
+			return err
+		}
 		fmt.Fprint(stdout, summary(entries))
-		data := render(entries, sum)
+		data := render(entries, sum, sets)
 		if *checkOnly {
 			return check(noticesFile, data)
 		}

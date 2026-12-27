@@ -587,9 +587,31 @@ check "--find python3 finds the rows of $python" \
 expect 0 zoyya connection show "$(basename "$python")" -o text
 has "proof        proven"
 
+say "The country database: the pinned file, and the country view with its credit"
+db=/usr/share/zoyya/dbip-country-lite.mmdb
+case $kind in
+archive)
+	expect 0 zoyya connection list --group country -o text
+	has "unknown"
+	has "IP Geolocation by DB-IP"
+	expect 0 zoyya doctor -o text
+	has "the country database is missing"
+	;;
+*)
+	# The lock travels beside this script (CI copies it into the rpm VM).
+	lock=$(dirname "$0")/country.lock
+	want=$(sed -n 's/^mmdb_sha256=//p' "$lock")
+	have=$(sha256sum "$db" | cut -d' ' -f1)
+	if [ -n "$want" ] && [ "$have" = "$want" ]; then ok "$db is the file country.lock pins"; else fail "$db has sum ${have:-none}, country.lock pins ${want:-none}"; fi
+	expect 0 zoyya connection list --group country -o text
+	has "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0."
+	has "not where a person is"
+	expect 0 zoyya doctor -o text
+	has "IP Geolocation by DB-IP (db-ip.com), CC BY 4.0"
+	;;
+esac
+
 say "Edge: what comes later, and bad input"
-expect 1 zoyya connection list --group country
-has NOT_BUILT
 expect 1 zoyya connection list --denied
 has "Coming soon"
 expect 2 zoyya connection list --since soon
@@ -1217,7 +1239,7 @@ expect 0 chmod "$localshare_mode" /usr/local/share
 expect 0 userdel -r "$WALK_USER"
 for p in /usr/bin/zoyya /usr/libexec/zoyya /usr/lib/systemd/system/zoyyad.service /etc/systemd/system/zoyyad.service \
 	/etc/systemd/system/multi-user.target.wants/zoyyad.service /usr/local/bin/zoyya /usr/local/libexec/zoyya \
-	/usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy "$local_policy" \
+	/usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy "$local_policy" /usr/share/zoyya \
 	/etc/zoyya /var/lib/zoyya /run/zoyya /sys/fs/bpf/zoyya; do
 	if [ -e "$p" ]; then fail "$p is left"; else ok "$p is gone"; fi
 done

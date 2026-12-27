@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -685,6 +687,72 @@ func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by stri
 		return rows.Err()
 	})
 	return page, err
+}
+
+// ConnectionCountries counts the connections q chooses per country, as
+// ConnectionGroups does per program: the largest first, then by key, the
+// page after offset groups, at most q.Limit of them. country names the
+// country of an address (it is the country database, which the store does
+// not hold); an address that does not parse goes to its "unknown" too.
+// SQLite counts per address, and the addresses are summed per country here,
+// so zoyyad holds one entry per address of the rows q chooses.
+func (s *Store) ConnectionCountries(ctx context.Context, q ConnectionQuery, country func(netip.Addr) string, offset int) (GroupPage, error) {
+	q.Follow, q.Before, q.After = false, 0, 0
+	q, err := q.check()
+	if err != nil {
+		return GroupPage{}, err
+	}
+	if offset < 0 {
+		return GroupPage{}, errors.New("the offset is negative")
+	}
+	byKey := map[string]*ConnectionGroup{}
+	err = s.readTx(ctx, func(tx *sql.Tx) error {
+		w, args := q.where()
+		rows, err := tx.QueryContext(ctx, "SELECT c.ip, sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at)"+
+			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+" GROUP BY 1", args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var ip string
+			var g ConnectionGroup
+			if err := rows.Scan(&ip, &g.Count, &g.First, &g.Last); err != nil {
+				return err
+			}
+			a, _ := netip.ParseAddr(ip) // the zero Addr when it does not parse
+			key := country(a)
+			if have := byKey[key]; have != nil {
+				have.Count += g.Count
+				have.First, have.Last = min(have.First, g.First), max(have.Last, g.Last)
+				continue
+			}
+			g.Key = key
+			byKey[key] = &g
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return GroupPage{}, err
+	}
+	all := make([]ConnectionGroup, 0, len(byKey))
+	for _, g := range byKey {
+		all = append(all, *g)
+	}
+	slices.SortFunc(all, func(a, b ConnectionGroup) int {
+		if a.Count != b.Count {
+			return int(min(max(b.Count-a.Count, -1), 1))
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	var page GroupPage
+	if offset < len(all) {
+		page.Groups = all[offset:]
+	}
+	if len(page.Groups) > q.Limit {
+		page.Groups, page.More = page.Groups[:q.Limit], true
+	}
+	return page, nil
 }
 
 // Connection returns the row with id, when it is there and, with account

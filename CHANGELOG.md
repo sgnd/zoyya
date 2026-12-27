@@ -6,6 +6,7 @@ All notable changes to Zoyya are listed here.
 
 ### ✨ New
 
+- **Connections by country:** `zoyya connection list --group country` counts the connections per country of their address, the largest first. The country is where the address is registered or routed, not where a person is. It comes from DB-IP's IP to Country Lite database, which the deb and rpm now install under `/usr/share/zoyya/`; Zoyya looks nothing up over the network. Without the database every address is `unknown`, and `zoyya doctor` says the database is missing. IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
 - **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds to a destination it was already denied dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. Its flows to other destinations are still decided, so an allowed host stays reachable. These drops are counted in one row per account every 10 seconds.
 
 ### 🔒 Security

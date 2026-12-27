@@ -44,7 +44,16 @@ type groupData struct {
 	Group    string                `json:"group"`
 	Groups   []api.ConnectionGroup `json:"groups"`
 	More     bool                  `json:"more"` // more groups match, past --limit
+	// Credit names the source of the country data; only --group country
+	// has it. CC BY 4.0 asks for it where results show.
+	Credit string `json:"credit,omitempty"`
 }
+
+// The lines a country view ends with.
+const (
+	countryCredit  = "IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0"
+	countryMeaning = "A country is where an address is registered or routed, not where a person is."
+)
 
 // listArgs reads the flags of `connection list` into the request, the
 // limit and whether to follow.
@@ -184,6 +193,9 @@ func (c call) listPage(ctx context.Context, args api.ConnectionListArgs) (api.Co
 // most limit of them (0: all).
 func (c call) listGroups(args api.ConnectionListArgs, limit int) (Result, *out.Error) {
 	d := groupData{Group: args.Group, Groups: []api.ConnectionGroup{}}
+	if args.Group == "country" {
+		d.Credit = countryCredit
+	}
 	for {
 		args.Limit = pageRows
 		if limit > 0 {
@@ -432,6 +444,9 @@ func groupsText(d groupData, limit int) string {
 	}
 	if d.More {
 		fmt.Fprintf(&b, "The %d largest are shown; --limit 0 shows every one.\n", limit)
+	}
+	if d.Credit != "" {
+		b.WriteString(countryMeaning + "\n" + d.Credit + ".\n")
 	}
 	b.WriteString(accountsNote(d.Accounts))
 	return b.String()

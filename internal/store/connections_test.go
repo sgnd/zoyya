@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"runtime"
 	"slices"
 	"strings"
@@ -663,5 +664,54 @@ func TestProgramSignedFollowsTheSignature(t *testing.T) {
 		if want := sig == rules.SignatureValid; signed != want {
 			t.Errorf("signature %d: signed = %v, want %v", sig, signed, want)
 		}
+	}
+}
+
+// A stand-in for the country database: the test says which country each
+// address has, so the counts are checked by hand.
+func fakeCountry(a netip.Addr) string {
+	switch a.String() {
+	case "93.184.216.34", "93.184.216.35", "93.184.216.40":
+		return "US"
+	case "198.51.100.1":
+		return "NL"
+	}
+	return "unknown"
+}
+
+func TestConnectionCountries(t *testing.T) {
+	s := sample(t)
+	observe(t, s, row(7, "1000", "/usr/bin/curl", "WWW.Example.COM", "93.184.216.34", 443)) // 8
+	get := func(q ConnectionQuery, offset int) GroupPage {
+		t.Helper()
+		p, err := s.ConnectionCountries(context.Background(), q, fakeCountry, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	g := get(ConnectionQuery{}, 0)
+	want := []ConnectionGroup{
+		{Key: "US", Count: 4, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
+		{Key: "unknown", Count: 3, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:05:00Z"},
+		{Key: "NL", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
+	}
+	if fmt.Sprint(g.Groups) != fmt.Sprint(want) || g.More {
+		t.Fatalf("by country\n%+v\nwant\n%+v", g, want)
+	}
+	// The query chooses the rows: account 1001 has one row, in the US.
+	if g := get(ConnectionQuery{Account: "1001"}, 0); len(g.Groups) != 1 || g.Groups[0].Key != "US" || g.Groups[0].Count != 1 {
+		t.Fatalf("one account: %+v", g)
+	}
+	// Pages: two groups, then the last one.
+	p := get(ConnectionQuery{Limit: 2}, 0)
+	if len(p.Groups) != 2 || !p.More || p.Groups[1].Key != "unknown" {
+		t.Fatalf("first page: %+v", p)
+	}
+	if p := get(ConnectionQuery{Limit: 2}, 2); len(p.Groups) != 1 || p.More || p.Groups[0].Key != "NL" {
+		t.Fatalf("second page: %+v", p)
+	}
+	if _, err := s.ConnectionCountries(context.Background(), ConnectionQuery{}, fakeCountry, -1); err == nil {
+		t.Fatal("a negative offset was taken")
 	}
 }

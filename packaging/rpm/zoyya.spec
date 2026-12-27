@@ -4,7 +4,7 @@ Name:           zoyya
 Version:        %{zoyya_version}
 Release:        1
 Summary:        Per-program firewall and network monitor
-License:        AGPL-3.0-only AND GPL-2.0-only
+License:        AGPL-3.0-only AND GPL-2.0-only AND CC-BY-4.0
 URL:            https://github.com/sgnd/zoyya
 Requires:       systemd
 
@@ -29,10 +29,14 @@ cp -a %{zoyya_root}/. %{buildroot}/
 /usr/libexec/zoyya/zoyyad
 /usr/lib/systemd/system/zoyyad.service
 /usr/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy
+%dir /usr/share/zoyya
+/usr/share/zoyya/dbip-country-lite.mmdb
 %dir /usr/share/doc/zoyya
 %doc /usr/share/doc/zoyya/LINKING-bpf.md
+%doc /usr/share/doc/zoyya/ATTRIBUTION-db-ip.md
 %license /usr/share/doc/zoyya/LICENSE
 %license /usr/share/doc/zoyya/LICENSE-bpf
+%license /usr/share/doc/zoyya/LICENSE-db-ip
 %license /usr/share/doc/zoyya/THIRD_PARTY_NOTICES
 
 # A first install leaves zoyyad off: the person starts it with
