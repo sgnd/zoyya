@@ -162,6 +162,7 @@ type ManagementData struct {
 	Reported  string   `json:"reported,omitempty"`  // what leaves the device for the admin
 	Stopped   string   `json:"stopped,omitempty"`   // what happens to the rules while zoyyad is stopped
 	Limit     string   `json:"limit,omitempty"`     // the honest limit, word for word
+	Release   string   `json:"release,omitempty"`   // what this release does not do yet on this system
 	Changed   bool     `json:"changed,omitempty"`   // update: a newer policy is held
 	DryRun    bool     `json:"dry_run,omitempty"`
 }

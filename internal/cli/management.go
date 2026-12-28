@@ -202,5 +202,8 @@ func managementText(command string, d api.ManagementData) string {
 	if d.Limit != "" {
 		w.b.WriteString("\n" + d.Limit + "\n")
 	}
+	if d.Release != "" {
+		w.b.WriteString(d.Release + "\n")
+	}
 	return w.b.String()
 }

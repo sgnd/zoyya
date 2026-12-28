@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -206,7 +207,7 @@ func TestManagedDeviceRefusesWhatDropsManagement(t *testing.T) {
 
 func TestManagementShowPrintsTheHonestLimit(t *testing.T) {
 	want := "With a standard user account, the person cannot loosen the company rules. With an admin account, " +
-		"the rules are a strong default, not a lock: the person can stop zoyya, and zoyya then reports the device as unmanaged."
+		"the rules are a strong default, not a lock: the person can stop zoyya, and this release does not report that to the company."
 	_, h, _ := linkedFx(t, nil)
 	d := decodeData[api.ManagementData](t, h.mustCall(request("service management show", true)))
 	if d.Limit != want || d.Admin != "Example IT" || d.Rules != 1 || d.Reported == "" || d.Stopped == "" {
@@ -215,7 +216,7 @@ func TestManagementShowPrintsTheHonestLimit(t *testing.T) {
 	f := newFx(t, fxOpts{})
 	h2 := start(t, f.config(nil), nil)
 	d = decodeData[api.ManagementData](t, h2.mustCall(request("service management show", true)))
-	if d.Managed || d.Limit != want {
+	if d.Managed || d.Limit != want || d.Release != releaseLimit(runtime.GOOS) {
 		t.Fatalf("show unmanaged %+v", d)
 	}
 }
@@ -353,5 +354,16 @@ func TestImportOnAManagedDeviceLeavesManagementAlone(t *testing.T) {
 	s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", false)))
 	if !s.Managed || s.Version != 1 {
 		t.Fatalf("status %+v", s)
+	}
+}
+
+func TestReleaseLimitSaysWhatThisReleaseLacks(t *testing.T) {
+	noReport := "This release sends no report: while zoyyad is stopped, `zoyya service management check` " +
+		"fails with SERVICE_UNREACHABLE (exit 4), and the admin's own checks see that."
+	if got := releaseLimit("linux"); got != noReport {
+		t.Fatalf("linux: %q", got)
+	}
+	if got := releaseLimit("darwin"); !strings.HasPrefix(got, noReport+" ") || !strings.Contains(got, "blocks nothing") {
+		t.Fatalf("darwin: %q", got)
 	}
 }

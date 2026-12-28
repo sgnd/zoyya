@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"time"
@@ -26,6 +27,18 @@ const (
 	stoppedText  = "fails open when stopped, unless the mode is silent-deny or block-all: " +
 		"then the network stays closed but for DNS and localhost"
 )
+
+// releaseLimit is what this release does not do yet on the system goos, so
+// that the honest limit is not read as more than the code does: no report
+// leaves the device, and on macOS nothing enforces the rules yet.
+func releaseLimit(goos string) string {
+	text := "This release sends no report: while zoyyad is stopped, `zoyya service management check` " +
+		"fails with SERVICE_UNREACHABLE (exit 4), and the admin's own checks see that."
+	if goos == "darwin" {
+		text += " On macOS zoyyad holds the policy but has no sensor and no firewall yet, so it blocks nothing."
+	}
+	return text
+}
 
 // policyFolder is the machine's policy folder: a path place must be in it.
 func (s *Server) policyFolder() string {
@@ -152,6 +165,7 @@ func (s *Server) managementShow(_ context.Context, c Call) (any, *out.Error) {
 		data.Reported, data.Stopped = reportedText, stoppedText
 	}
 	data.Limit = managed.HonestLimit
+	data.Release = releaseLimit(runtime.GOOS)
 	return data, nil
 }
 

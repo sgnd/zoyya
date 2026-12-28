@@ -238,4 +238,4 @@ func Remove(dir string, owner uint32) error {
 // word: `service management show` and the docs print it.
 const HonestLimit = "With a standard user account, the person cannot loosen the company rules. " +
 	"With an admin account, the rules are a strong default, not a lock: the person can stop zoyya, " +
-	"and zoyya then reports the device as unmanaged."
+	"and this release does not report that to the company."
