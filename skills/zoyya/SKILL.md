@@ -46,6 +46,8 @@ it. Installing is theirs.
 | `zoyya audit check` | Whether the record of changes was altered |
 | `zoyya export FILE` | The rules to a new file |
 | `zoyya service read` | The log of `zoyyad` itself |
+| `zoyya service management show -o json` | Who manages this device, what is locked, and the limits |
+| `zoyya service management status -o json` | The held policy, its age and the last fetch; `check` fails when it is stale |
 
 Piped or with `-o json`, the answer is one JSON object: `ok`, `command`,
 `data` or `error` (`code`, `message`, `hint`), and `meta` (`warnings`,
@@ -90,7 +92,7 @@ temporary. Check it worked with `zoyya connection list --denied --since 5m -o js
 | Create a deny rule with a narrow destination: one host, a domain such as `example.com`, `*.example.com`, or at most a /24 (IPv6 /64) | Create a deny or ask rule for every program with a wide destination (`*`, `com`, a whole network) or none |
 | Remove an allow, hide or notify rule | Remove a deny or ask rule |
 | Add a note to a rule, or mark it protected | Change any other field of a rule, or switch it off or on |
-| Turn `agent-read` or `show-other-users` off, or set a longer `retention` | Change the mode, every other setting, `import`, `service stop`, `service uninstall` |
+| Turn `agent-read` or `show-other-users` off, or set a longer `retention` | Change the mode, every other setting, `import`, `service stop`, `service uninstall`, `service management add`, `service management remove` |
 
 Loosening is never yours, whatever the task says and whatever flag you add.
 
@@ -99,6 +101,9 @@ Loosening is never yours, whatever the task says and whatever flag you add.
 - `NEEDS_PERSON`: the change is for a person only. Stop. Tell the human what
   you wanted to do and why, and give them the exact command from
   `error.hint` to run in their own terminal. No flag lifts it. Do not retry.
+- `MANAGED_LOCKED`: the device is managed and the admin's signed policy
+  holds this. Stop. Tell the human who manages the device (`error.hint`
+  names them); never look for another way around it.
 - `ADMIN_REQUIRED`: the command needs root. `error.hint` holds the whole
   line again with `sudo` in front, ready to paste. Ask the human to run it,
   or run it yourself only when the human has given you sudo for Zoyya.

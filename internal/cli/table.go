@@ -35,6 +35,7 @@ const (
 	v030 = "v0.3.0"
 	v050 = "v0.5.0"
 	v060 = "v0.6.0"
+	v070 = "v0.7.0"
 )
 
 // row is a command as the table writes it. Flags lists the flags that belong
@@ -85,6 +86,19 @@ var rows = []row{
 		[]string{"zoyya service stop", "zoyya service stop --dry-run"}},
 	{"service read", v010, "", "Show the log of Zoyya itself", []string{"debug", "follow", "since", "until"},
 		[]string{"zoyya service read", "zoyya service read --debug dns --since 1h"}},
+
+	{"service management add", v070, "", "Hand this device to an admin's signed policy (person only)", []string{"enrol", "policy", "admin-key", "ownership"},
+		[]string{"zoyya service management add --enrol office.enrol", "zoyya service management add --policy https://example.com/zoyya/policy --admin-key main.pub,backup.pub --dry-run"}},
+	{"service management remove", v070, "", "End the management of this device (person only)", nil,
+		[]string{"zoyya service management remove", "zoyya service management remove --dry-run"}},
+	{"service management show", v070, "", "Show who manages this device, what is locked and the limits", nil,
+		[]string{"zoyya service management show", "zoyya service management show -o json"}},
+	{"service management status", v070, "", "Show the held policy, its age and the last fetch", nil,
+		[]string{"zoyya service management status", "zoyya service management status -o json"}},
+	{"service management update", v070, "", "Fetch the policy now and apply it when it is newer", nil,
+		[]string{"zoyya service management update", "zoyya service management update --dry-run"}},
+	{"service management check", v070, "", "Fail when no fresh policy reached this device", nil,
+		[]string{"zoyya service management check", "zoyya service management check -o json"}},
 
 	{"connection list", v010, "", "List the connections Zoyya has seen",
 		[]string{"follow", "group", "find", "direction", "denied", "since", "until", "focus", "hide-self"},
@@ -212,6 +226,7 @@ var groupShort = map[string]string{
 	"":                   "A per-program firewall and network monitor",
 	"config":             "Settings of Zoyya: show, get, set",
 	"service":            "The service on this computer: install, start, stop, read log",
+	"service management": "The admin's signed policy: add, show, status, update, check",
 	"connection":         "Connections Zoyya has seen: list, show, record traffic",
 	"connection traffic": "Bytes sent and received: list per time unit",
 	"connection capture": "Packet recordings: start, stop, list, remove",

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/managed"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/rules"
@@ -44,6 +45,7 @@ type fxOpts struct {
 	anchor          store.Anchor
 	noLog           bool
 	managed         config.ManagedSource
+	managedState    bool            // the managed tier is the managed state in the state folder
 	record          config.Recorder // nil: noRecord
 	maxAuditRows    int64           // 0: the store's default
 }
@@ -58,6 +60,9 @@ func newFx(t *testing.T, o fxOpts) *fx {
 		}
 	}
 	var err error
+	if o.managedState {
+		o.managed = managed.Source{Dir: f.paths.State, Owner: me()}
+	}
 	record := o.record
 	if record == nil {
 		record = noRecord

@@ -30,6 +30,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
 	"github.com/sgnd/zoyya/internal/geo"
+	"github.com/sgnd/zoyya/internal/managed"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
@@ -55,7 +56,10 @@ func main() {
 	}
 	if err == nil {
 		notify := service.NotifierFromEnv(os.LookupEnv, os.Getpid())
-		err = run(ctx, transport.DefaultPath(), config.Options{Paths: paths}, sen, notify, platformCallers())
+		// The managed tier is the managed state in the state folder: a
+		// device that `service management add` never linked has none.
+		opts := config.Options{Paths: paths, Managed: managed.Source{Dir: paths.State}}
+		err = run(ctx, transport.DefaultPath(), opts, sen, notify, platformCallers())
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "zoyyad:", err)
@@ -163,6 +167,13 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	}()
 	sensed := runSensor(sctx, sen, obs)
 	pruned := runPrune(sctx, log, cfg)
+	// The daily pull of the managed policy: it fetches nothing until
+	// `service management add` linked a place.
+	pulled := make(chan struct{})
+	go func() {
+		defer close(pulled)
+		srv.RunPulls(sctx, time.Hour)
+	}()
 	// Ready only once the sensor holds the fail state of the mode the
 	// config store read (with its trust check) in listen: the unit comes
 	// before network-pre.target, so at boot no interface is up before it.
@@ -180,6 +191,7 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	<-sensed
 	<-observed
 	<-pruned
+	<-pulled
 	return err
 }
 

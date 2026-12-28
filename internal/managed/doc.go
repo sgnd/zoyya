@@ -21,6 +21,11 @@
 // only tighten a managed one, the stricter mode is in force, and a managed
 // setting is locked.
 //
-// Not here yet: linking and fetching (the service management commands),
-// quarantine, break-glass codes, jobs and the device key.
+// Linking and fetching: an enrol file (ParseEnrol) or a place and keys
+// link the device; a place is a file directly in the machine's policy
+// folder or an https URL (ParsePlace); package fetch reads it with bounds. Pull
+// applies a newer signed policy and keeps the held one on every failure;
+// Stale and Expired are the freshness rule.
+//
+// Not here yet: quarantine, break-glass codes, jobs and the device key.
 package managed

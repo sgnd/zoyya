@@ -4,8 +4,8 @@
 # makes per architecture, prints the size of zoyya and zoyyad for each, and
 # the median of 20 starts of `zoyya version` and of `zoyya status` (no
 # zoyyad running, so status answers at once) for the architecture of this
-# machine. It fails when a binary grows past +20% or a median start past
-# +50%.
+# machine. It fails when zoyya grows past +20%, zoyyad past +34% (see
+# zoyyad_margin), or a median start past +50%.
 #
 #   packaging/budgets.sh DIR PUBLISHED CANDIDATE
 set -uo pipefail
@@ -14,6 +14,11 @@ dir=$(cd "${1:?usage: budgets.sh DIR PUBLISHED CANDIDATE}" && pwd)
 pub=${2:?}
 cand=${3:?}
 size_margin=120 # percent of the published size
+# zoyyad's margin, raised 2026-12-28 from 120: the signed policy fetch of
+# `service management` links net/http (about 2.1 MB). A parser of our own
+# on a root daemon is the larger risk. 134 is the size measured then
+# (127% of v0.2.0 on amd64, 126% on arm64) plus about 5%.
+zoyyad_margin=134
 time_margin=150 # percent of the published median
 case $(uname -m) in
 x86_64) here=amd64 ;;
@@ -55,9 +60,8 @@ echo "## Code size, bytes ($pub -> $cand)"
 for arch in amd64 arm64; do
 	p=$(unpack "$pub" "$arch")
 	c=$(unpack "$cand" "$arch")
-	for b in zoyya zoyyad; do
-		judge "$b $arch" "$(stat -c %s "$p/$b")" "$(stat -c %s "$c/$b")" "$size_margin" bytes
-	done
+	judge "zoyya $arch" "$(stat -c %s "$p/zoyya")" "$(stat -c %s "$c/zoyya")" "$size_margin" bytes
+	judge "zoyyad $arch" "$(stat -c %s "$p/zoyyad")" "$(stat -c %s "$c/zoyyad")" "$zoyyad_margin" bytes
 done
 
 echo "## Start time, median of 20 runs, microseconds, $here ($pub -> $cand)"

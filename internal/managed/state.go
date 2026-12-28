@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -41,7 +43,35 @@ type Device struct {
 	keys   []PublicKey
 	policy *Policy
 	floor  time.Time
+	link   Linked
 }
+
+// Linked is what `service management add` chose and what the pulls saw.
+// It changes nothing the policy enforces.
+type Linked struct {
+	Place     Place     `json:"place"`     // where a new policy comes from; "": none, no pull
+	Ownership string    `json:"ownership"` // OwnershipCompany or OwnershipPersonal
+	At        time.Time `json:"at"`        // when the device was linked
+	Fetched   time.Time `json:"fetched"`   // the last fetch, good or not; zero: none yet
+	Good      time.Time `json:"good"`      // the last fetch that reached the place and gave a file that checks
+	Result    string    `json:"result"`    // what the last fetch did, in plain words
+}
+
+// The owners of a device, for --ownership.
+const (
+	OwnershipCompany  = "company"
+	OwnershipPersonal = "personal"
+)
+
+// WithLink returns d with l; d does not change.
+func (d *Device) WithLink(l Linked) *Device {
+	next := *d
+	next.link = l
+	return &next
+}
+
+// Linked is what `service management add` chose and what the pulls saw.
+func (d *Device) Linked() Linked { return d.link }
 
 // Link starts management with a policy and the admin keys to pin, at least
 // MinKeys of them. The policy must check against those keys; its version
@@ -63,7 +93,8 @@ func Link(policy []byte, keys []PublicKey) (*Device, error) {
 	if err := notFuture(p); err != nil {
 		return nil, err
 	}
-	d := &Device{keys: slices.Clone(keys), policy: p, floor: p.IssuedAt}
+	d := &Device{keys: slices.Clone(keys), policy: p, floor: p.IssuedAt,
+		link: Linked{Ownership: OwnershipCompany, At: clock().UTC()}}
 	if p.Keys != nil {
 		d.keys = slices.Clone(p.Keys)
 	}
@@ -97,7 +128,7 @@ func (d *Device) Apply(data []byte) (*Device, error) {
 		return nil, outdated("issued at %s, before the newest time this device has seen, %s",
 			p.IssuedAt.Format(time.RFC3339), d.floor.Format(time.RFC3339))
 	}
-	next := &Device{keys: d.keys, policy: p, floor: d.floor}
+	next := &Device{keys: d.keys, policy: p, floor: d.floor, link: d.link}
 	if p.IssuedAt.After(next.floor) {
 		next.floor = p.IssuedAt
 	}
@@ -139,11 +170,12 @@ type stateJSON struct {
 	Keys   []string  `json:"keys"`
 	Policy string    `json:"policy"` // the held signed file, as read
 	Floor  time.Time `json:"floor"`
+	Link   Linked    `json:"link"`
 }
 
 // Save writes d to dir/StateFile, mode 0600, after the trust check of dir.
 func Save(dir string, owner uint32, d *Device) error {
-	s := stateJSON{Policy: string(d.policy.raw), Floor: d.floor.UTC()}
+	s := stateJSON{Policy: string(d.policy.raw), Floor: d.floor.UTC(), Link: d.link}
 	for _, k := range d.keys {
 		s.Keys = append(s.Keys, k.String())
 	}
@@ -170,7 +202,7 @@ func Load(dir string, owner uint32) (*Device, error) {
 	if len(s.Keys) < MinKeys || len(s.Keys) > MaxKeys {
 		return nil, fmt.Errorf("%s: %d pinned keys, want %d to %d", StateFile, len(s.Keys), MinKeys, MaxKeys)
 	}
-	d := &Device{floor: s.Floor.UTC()}
+	d := &Device{floor: s.Floor.UTC(), link: s.Link}
 	for i, t := range s.Keys {
 		k, err := ParsePublicKey(t)
 		if err != nil {
@@ -184,8 +216,26 @@ func Load(dir string, owner uint32) (*Device, error) {
 	if d.policy, err = Parse([]byte(s.Policy)); err != nil {
 		return nil, fmt.Errorf("%s: the held policy: %w", StateFile, err)
 	}
+	if o := d.link.Ownership; o != OwnershipCompany && o != OwnershipPersonal {
+		return nil, fmt.Errorf("%s: ownership %.20q is neither company nor personal", StateFile, o)
+	}
 	if d.policy.IssuedAt.After(d.floor) {
 		return nil, fmt.Errorf("%s: the held policy is newer than the floor", StateFile)
 	}
 	return d, nil
 }
+
+// Remove deletes dir/StateFile, after the trust check of dir: the device is
+// no longer managed. A missing file gives an error matching os.ErrNotExist.
+func Remove(dir string, owner uint32) error {
+	if _, err := config.ReadPrivate(dir, StateFile, maxStateBytes, owner); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, StateFile))
+}
+
+// HonestLimit is the limit of management on a device, decided word for
+// word: `service management show` and the docs print it.
+const HonestLimit = "With a standard user account, the person cannot loosen the company rules. " +
+	"With an admin account, the rules are a strong default, not a lock: the person can stop zoyya, " +
+	"and zoyya then reports the device as unmanaged."

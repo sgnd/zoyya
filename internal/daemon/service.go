@@ -22,6 +22,9 @@ func (s *Server) serviceStopNeed(_ context.Context, c Call) (Need, *out.Error) {
 	if oe := decodeArgs(c.Request.Args, &struct{}{}); oe != nil {
 		return Need{}, oe
 	}
+	if oe := s.refuseWhileManaged("`service stop`"); oe != nil {
+		return Need{}, oe
+	}
 	return Need{
 		Tier:    tier.TierPerson,
 		Command: "sudo zoyya service stop",
@@ -51,6 +54,9 @@ func (s *Server) serviceStop(ctx context.Context, c Call) (any, *out.Error) {
 func (s *Server) serviceUninstallNeed(_ context.Context, c Call) (Need, *out.Error) {
 	var a uninstallArgs
 	if oe := decodeArgs(c.Request.Args, &a); oe != nil {
+		return Need{}, oe
+	}
+	if oe := s.refuseWhileManaged("`service uninstall`"); oe != nil {
 		return Need{}, oe
 	}
 	need := Need{

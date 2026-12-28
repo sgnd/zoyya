@@ -179,7 +179,7 @@ func findRule(snap *config.Snapshot, name string, change bool) (rules.RuleRef, *
 				continue
 			}
 			if change {
-				return rules.RuleRef{}, out.Errf(out.ServiceDenied, "ask whoever manages this computer to change it",
+				return rules.RuleRef{}, out.Errf(out.ManagedLocked, "ask whoever manages this computer to change it",
 					"rule %.64q is set by the managed policy and a local change cannot override it", name)
 			}
 			return rules.RuleRef{Origin: rules.OriginManaged, Number: i + 1, Rule: r}, nil
