@@ -197,7 +197,7 @@ A company can manage a device with a policy file its admin signs. `sudo zoyya se
 - `zoyyad` pulls the policy once a day, and at its start when a day has passed; `sudo zoyya service management update` pulls now. A newer version signed by the pinned keys applies. When the place is down, or gives a file that does not check, is older, or is not signed by a pinned key, the held policy stays in force and the status says why: the device never fails open because its source is down.
 - On a managed device `service stop`, `service uninstall`, a second `service management add` and a local change to a managed rule or setting answer `MANAGED_LOCKED` (exit 6). `sudo zoyya service management remove` (person-only) ends management; with every admin key lost it is the only way out.
 
-With a standard user account, the person cannot loosen the company rules. With an admin account, the rules are a strong default, not a lock: the person can stop zoyya, and zoyya then reports the device as unmanaged.
+With a standard user account, the person cannot loosen the company rules. With an admin account, the rules are a strong default, not a lock: the person can stop zoyya, and this release does not report that to the company.
 
 What that means on each system, in this release:
 

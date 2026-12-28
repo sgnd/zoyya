@@ -207,7 +207,7 @@ func TestManagedDeviceRefusesWhatDropsManagement(t *testing.T) {
 
 func TestManagementShowPrintsTheHonestLimit(t *testing.T) {
 	want := "With a standard user account, the person cannot loosen the company rules. With an admin account, " +
-		"the rules are a strong default, not a lock: the person can stop zoyya, and zoyya then reports the device as unmanaged."
+		"the rules are a strong default, not a lock: the person can stop zoyya, and this release does not report that to the company."
 	_, h, _ := linkedFx(t, nil)
 	d := decodeData[api.ManagementData](t, h.mustCall(request("service management show", true)))
 	if d.Limit != want || d.Admin != "Example IT" || d.Rules != 1 || d.Reported == "" || d.Stopped == "" {
