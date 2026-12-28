@@ -13,6 +13,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/managed"
+	"github.com/sgnd/zoyya/internal/managed/fetch"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
@@ -36,7 +37,7 @@ func (s *Server) fetch(ctx context.Context, p managed.Place) ([]byte, error) {
 	if s.cfg.Fetch != nil {
 		return s.cfg.Fetch(ctx, p)
 	}
-	return managed.Fetcher{Folder: s.policyFolder()}.Fetch(ctx, p)
+	return fetch.Fetcher{Folder: s.policyFolder(), Owner: s.cfg.Owner}.Fetch(ctx, p)
 }
 
 // held reads the managed state. A device with no state is not managed

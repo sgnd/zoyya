@@ -2,14 +2,9 @@ package managed
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,124 +31,6 @@ func TestParsePlace(t *testing.T) {
 		_, err := ParsePlace(bad, folder)
 		wantCode(t, err, out.CodeUsage)
 	}
-}
-
-func writePolicy(t *testing.T, dir string, data []byte) Place {
-	t.Helper()
-	p := filepath.Join(dir, "policy")
-	if err := os.WriteFile(p, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return Place(p)
-}
-
-func TestFetchFile(t *testing.T) {
-	dir := t.TempDir()
-	f := Fetcher{Folder: dir}
-	want := Sign(body("p1", 1, t0), newKey(t))
-	p := writePolicy(t, dir, want)
-	got, err := f.Fetch(context.Background(), p)
-	if err != nil || string(got) != string(want) {
-		t.Fatalf("got %d bytes, %v", len(got), err)
-	}
-
-	t.Run("a missing file", func(t *testing.T) {
-		_, err := f.Fetch(context.Background(), Place(filepath.Join(dir, "none")))
-		wantCode(t, err, out.ManagedUnreachable)
-	})
-	t.Run("a link", func(t *testing.T) {
-		l := filepath.Join(dir, "link")
-		if err := os.Symlink(string(p), l); err != nil {
-			t.Fatal(err)
-		}
-		_, err := f.Fetch(context.Background(), Place(l))
-		wantCode(t, err, out.ManagedUnreachable)
-	})
-	t.Run("a file outside the folder", func(t *testing.T) {
-		_, err := f.Fetch(context.Background(), writePolicy(t, t.TempDir(), want))
-		wantCode(t, err, out.CodeUsage)
-	})
-	t.Run("a large file is cut one byte past the bound", func(t *testing.T) {
-		big := writePolicy(t, dir, make([]byte, 3*MaxPolicyBytes))
-		got, err := f.Fetch(context.Background(), big)
-		if err != nil || len(got) != MaxPolicyBytes+1 {
-			t.Fatalf("got %d bytes, %v", len(got), err)
-		}
-		_, err = Parse(got)
-		wantCode(t, err, out.ManagedInvalid)
-	})
-}
-
-// tlsServer serves h over TLS and returns a fetcher whose client trusts it.
-func tlsServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, Fetcher) {
-	t.Helper()
-	srv := httptest.NewTLSServer(h)
-	t.Cleanup(srv.Close)
-	roots := x509.NewCertPool()
-	roots.AddCert(srv.Certificate())
-	return srv, Fetcher{Client: NewClient(&tls.Config{RootCAs: roots})}
-}
-
-func TestFetchURL(t *testing.T) {
-	want := Sign(body("p1", 1, t0), newKey(t))
-	var hits int
-	srv, f := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		switch r.URL.Path {
-		case "/policy":
-			_, _ = w.Write(want)
-		case "/to-http":
-			http.Redirect(w, r, "http://"+r.Host+"/policy", http.StatusFound)
-		case "/loop":
-			http.Redirect(w, r, "/loop", http.StatusFound)
-		case "/big":
-			_, _ = w.Write(make([]byte, 2*MaxPolicyBytes))
-		case "/secret":
-			http.Error(w, "the body of an error page", http.StatusForbidden)
-		}
-	})
-	got, err := f.Fetch(context.Background(), Place(srv.URL+"/policy"))
-	if err != nil || string(got) != string(want) {
-		t.Fatalf("got %d bytes, %v", len(got), err)
-	}
-
-	t.Run("a redirect to http", func(t *testing.T) {
-		_, err := f.Fetch(context.Background(), Place(srv.URL+"/to-http"))
-		wantCode(t, err, out.ManagedUnreachable)
-	})
-	t.Run("a redirect loop stops", func(t *testing.T) {
-		hits = 0
-		_, err := f.Fetch(context.Background(), Place(srv.URL+"/loop"))
-		wantCode(t, err, out.ManagedUnreachable)
-		if hits > maxRedirects+1 {
-			t.Fatalf("%d requests", hits)
-		}
-	})
-	t.Run("a large answer is cut one byte past the bound", func(t *testing.T) {
-		got, err := f.Fetch(context.Background(), Place(srv.URL+"/big"))
-		if err != nil || len(got) != MaxPolicyBytes+1 {
-			t.Fatalf("got %d bytes, %v", len(got), err)
-		}
-	})
-	t.Run("an error answer is not repeated", func(t *testing.T) {
-		_, err := f.Fetch(context.Background(), Place(srv.URL+"/secret?token=abc"))
-		wantCode(t, err, out.ManagedUnreachable)
-		if strings.Contains(err.Error(), "error page") || strings.Contains(err.Error(), "token") {
-			t.Fatalf("the error repeats the answer or the query: %v", err)
-		}
-	})
-	t.Run("a server the system does not trust", func(t *testing.T) {
-		_, err := Fetcher{}.Fetch(context.Background(), Place(srv.URL+"/policy"))
-		wantCode(t, err, out.ManagedUnreachable)
-	})
-	t.Run("a server that does not answer in time", func(t *testing.T) {
-		slow, f := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		})
-		f.Client.Timeout = 50 * time.Millisecond
-		_, err := f.Fetch(context.Background(), Place(slow.URL+"/policy"))
-		wantCode(t, err, out.ManagedUnreachable)
-	})
 }
 
 func TestParseEnrol(t *testing.T) {
@@ -210,7 +87,7 @@ func TestPull(t *testing.T) {
 	d := linked(t, a, b)
 	d = d.WithLink(Linked{Place: "https://example.com/p", Ownership: OwnershipCompany, At: t0})
 	now := clock()
-	down := unreachable("the policy at example.com did not answer")
+	down := Unreachable("the policy at example.com did not answer")
 	v2 := Sign(body("p2", 2, t0.Add(time.Hour)), a)
 	forged := Sign(body("p3", 3, t0.Add(2*time.Hour)), newKey(t))
 	old := Sign(body("p0", 1, t0.Add(-time.Hour)), a)

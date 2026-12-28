@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/daemon/api"
@@ -53,6 +54,12 @@ func TestManagementAddReadsTheKeyFiles(t *testing.T) {
 	}
 	if strings.Contains(r.stdout, main.Marshal()) {
 		t.Fatal("the answer repeats the private key")
+	}
+}
+
+func TestManagementWordsMatchManaged(t *testing.T) {
+	if maxEnrolBytes != managed.MaxEnrolBytes || privateKeyWord != managed.PrivateKeyWord || managed.StaleAfter != 7*24*time.Hour {
+		t.Fatal("the command line's copy of a managed word or bound is out of date")
 	}
 }
 

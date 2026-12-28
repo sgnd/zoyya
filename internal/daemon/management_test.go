@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package daemon
 
 import (
@@ -13,7 +15,9 @@ import (
 
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/managed"
+	"github.com/sgnd/zoyya/internal/managed/fetch"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 )
 
 // adminKeys are the two admin keys of a test: the main and the backup.
@@ -228,7 +232,7 @@ func TestManagementUpdateKeepsTheHeldPolicyWhenTheSourceIsDown(t *testing.T) {
 			if down.Load() {
 				return nil, out.Errf(out.ManagedUnreachable, "x", "the policy place did not answer")
 			}
-			return managed.Fetcher{Folder: filepath.Dir(string(p))}.Fetch(ctx, p)
+			return fetch.Fetcher{Folder: filepath.Dir(string(p)), Owner: me()}.Fetch(ctx, p)
 		}
 	})
 	down.Store(true)
@@ -307,7 +311,7 @@ func TestPullsRunDaily(t *testing.T) {
 	_, h, _ := linkedFx(t, func(c *Config) {
 		c.Fetch = func(ctx context.Context, p managed.Place) ([]byte, error) {
 			calls.Add(1)
-			return managed.Fetcher{Folder: filepath.Dir(string(p))}.Fetch(ctx, p)
+			return fetch.Fetcher{Folder: filepath.Dir(string(p)), Owner: me()}.Fetch(ctx, p)
 		}
 	})
 	start := calls.Load()
@@ -324,5 +328,30 @@ func TestPullsRunDaily(t *testing.T) {
 	run()
 	if calls.Load() != start+1 {
 		t.Fatalf("%d pulls after a day; want 1", calls.Load()-start)
+	}
+}
+
+// An import on a managed device adds local rules only: an allow for the
+// managed deny's host leaves the managed state and the managed rule as
+// they were, and the managed deny still comes first.
+func TestImportOnAManagedDeviceLeavesManagementAlone(t *testing.T) {
+	f, h, _ := linkedFx(t, nil)
+	before, err := os.ReadFile(filepath.Join(f.paths.State, managed.StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := h.mustCall(importReq(false, imp(map[string]string{"host": "bad.example", "action": "allow"})))
+	decodeData[api.ImportData](t, resp)
+	after, err := os.ReadFile(filepath.Join(f.paths.State, managed.StateFile))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("the import changed the managed state: %v", err)
+	}
+	m := f.cfg.Current().ManagedRules().Rules
+	if len(m) != 1 || m[0].Action != rules.ActionDeny {
+		t.Fatalf("managed rules after import %+v", m)
+	}
+	s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", false)))
+	if !s.Managed || s.Version != 1 {
+		t.Fatalf("status %+v", s)
 	}
 }

@@ -32,7 +32,7 @@ func Pull(ctx context.Context, d *Device, fetch FetchFunc, now time.Time) (*Devi
 	l.Fetched = now.UTC()
 	if l.Place == "" {
 		l.Result = "no policy place"
-		return d.WithLink(l), false, unreachable("this device has no policy place")
+		return d.WithLink(l), false, Unreachable("this device has no policy place")
 	}
 	data, err := fetch(ctx, l.Place)
 	if err != nil {

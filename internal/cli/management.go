@@ -1,15 +1,21 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
 	"github.com/sgnd/zoyya/internal/daemon/api"
-	"github.com/sgnd/zoyya/internal/managed"
 	"github.com/sgnd/zoyya/internal/out"
+)
+
+// The command line does not link internal/managed, which brings the
+// signature code: these are its enrol bound and the word of a private key
+// file (a test pins both to managed's).
+const (
+	maxEnrolBytes  = 64 << 10
+	privateKeyWord = "zoyya-signing-key"
 )
 
 // readSmall reads a file the person names, at most max bytes.
@@ -34,7 +40,7 @@ func readSmall(path string, max int64, what string) (string, *out.Error) {
 func managementArgs(c call) (api.ManagementArgs, *out.Error) {
 	a := api.ManagementArgs{Policy: c.in.flags["policy"], Ownership: c.in.flags["ownership"]}
 	if p := c.in.flags["enrol"]; p != "" {
-		text, oe := readSmall(p, managed.MaxEnrolBytes, "enrol file")
+		text, oe := readSmall(p, maxEnrolBytes, "enrol file")
 		if oe != nil {
 			return a, oe
 		}
@@ -46,7 +52,7 @@ func managementArgs(c call) (api.ManagementArgs, *out.Error) {
 			if oe != nil {
 				return a, oe
 			}
-			if _, err := managed.ParsePublicKey(text); errors.Is(err, managed.ErrPrivateKey) {
+			if f := strings.Fields(text); len(f) > 0 && f[0] == privateKeyWord {
 				return a, out.Errf(out.ManagedInvalid, "this is a private key; use the .pub file",
 					"%.256q is a private key", p)
 			}
@@ -176,7 +182,7 @@ func managementText(command string, d api.ManagementData) string {
 			case d.Expired:
 				fresh = "past its policy-max-age"
 			case d.Stale:
-				fresh = "stale: no good fetch for " + managed.StaleAfter.String()
+				fresh = "stale: no good fetch for 7 days"
 			}
 			w.line("state", fresh)
 		}
