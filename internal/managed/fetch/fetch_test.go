@@ -201,7 +201,10 @@ func TestFetchTimeBound(t *testing.T) {
 	f := Fetcher{Client: c}
 	for _, path := range []string{"/silent", "/drip"} {
 		start := time.Now()
-		_, err := f.Fetch(context.Background(), managed.Place(srv.URL+path))
+		b, err := f.Fetch(context.Background(), managed.Place(srv.URL+path))
+		if err == nil {
+			t.Fatalf("%s: got %d bytes and no error, want MANAGED_UNREACHABLE", path, len(b))
+		}
 		wantCode(t, err, out.ManagedUnreachable)
 		if d := time.Since(start); d > 5*time.Second {
 			t.Fatalf("%s took %v", path, d)

@@ -84,6 +84,13 @@ func (f Fetcher) Fetch(ctx context.Context, p managed.Place) ([]byte, error) {
 		c = defaultClient
 	}
 	u, _ := url.Parse(string(p))
+	if c.Timeout > 0 {
+		// The client's own bound can end a body read with a clean EOF; a
+		// context of the same length lets the read below tell the two apart.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(p), nil)
 	if err != nil {
 		return nil, managed.Unreachable("the policy URL cannot be asked")
@@ -102,6 +109,9 @@ func (f Fetcher) Fetch(ctx context.Context, p managed.Place) ([]byte, error) {
 		return nil, managed.Unreachable("the policy at %s answered %d, not 200", u.Host, resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, managed.MaxPolicyBytes+1))
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, managed.Unreachable("the policy at %s broke off: %.200s", u.Host, err)
 	}
