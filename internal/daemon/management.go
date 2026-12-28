@@ -136,7 +136,22 @@ func (s *Server) managementData(d *managed.Device, now time.Time) api.Management
 	for _, k := range d.Keys() {
 		data.Keys = append(data.Keys, k.Fingerprint())
 	}
+	data.DeviceKey, data.DeviceKeyPublic = s.devicePublic()
 	return data
+}
+
+// devicePublic is the fingerprint and public text of the device key, or
+// nothing when there is none. It only reads: the key is made by add.
+func (s *Server) devicePublic() (fingerprint, text string) {
+	k, err := managed.LoadDeviceKey(s.cfg.Paths.State, s.cfg.Owner)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.cfg.Log.Error("zoyyad could not read the device key", "error", err)
+		}
+		return "", ""
+	}
+	p := k.Public()
+	return p.Fingerprint(), p.String()
 }
 
 // heldOrRefuse reads the state for a read command.
@@ -345,6 +360,12 @@ func (s *Server) managementAdd(ctx context.Context, c Call) (any, *out.Error) {
 	// argument name is given once.
 	for i, f := range fingerprintsOf(plan.Keys) {
 		args = append(args, store.Arg{Name: "pinned-" + strconv.Itoa(i+1), Value: f})
+	}
+	// The device key is made on the first link and kept after: a later link
+	// signs with the same key.
+	if _, _, err := managed.EnsureDeviceKey(s.cfg.Paths.State, s.cfg.Owner); err != nil {
+		s.cfg.Log.Error("zoyyad could not make the device key", "error", err)
+		return nil, out.Errf(out.ServiceDenied, "read the log with `zoyya service read`", "zoyyad could not make the device key")
 	}
 	if oe := s.recordService(ctx, c, "service management add", args, "managed"); oe != nil {
 		return nil, oe

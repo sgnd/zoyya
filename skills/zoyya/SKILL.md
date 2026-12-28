@@ -46,7 +46,7 @@ it. Installing is theirs.
 | `zoyya audit check` | Whether the record of changes was altered |
 | `zoyya export FILE` | The rules to a new file |
 | `zoyya service read` | The log of `zoyyad` itself |
-| `zoyya service management show -o json` | Who manages this device, what is locked, and the limits |
+| `zoyya service management show -o json` | Who manages this device, what is locked, its device key and the limits |
 | `zoyya service management status -o json` | The held policy, its age and the last fetch; `check` fails when it is stale |
 
 Piped or with `-o json`, the answer is one JSON object: `ok`, `command`,

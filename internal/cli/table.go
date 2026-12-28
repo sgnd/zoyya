@@ -91,7 +91,7 @@ var rows = []row{
 		[]string{"zoyya service management add --enrol office.enrol", "zoyya service management add --policy https://example.com/zoyya/policy --admin-key main.pub,backup.pub --dry-run"}},
 	{"service management remove", v070, "", "End the management of this device (person only)", nil,
 		[]string{"zoyya service management remove", "zoyya service management remove --dry-run"}},
-	{"service management show", v070, "", "Show who manages this device, what is locked and the limits", nil,
+	{"service management show", v070, "", "Show who manages this device, what is locked, its key and the limits", nil,
 		[]string{"zoyya service management show", "zoyya service management show -o json"}},
 	{"service management status", v070, "", "Show the held policy, its age and the last fetch", nil,
 		[]string{"zoyya service management status", "zoyya service management status -o json"}},
