@@ -171,6 +171,7 @@ func managementText(command string, d api.ManagementData) string {
 				w.more(k)
 			}
 		}
+		line("device key", d.DeviceKey)
 		line("linked", d.LinkedAt)
 		line("fetched", d.Fetched)
 		line("good", d.Good)

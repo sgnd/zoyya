@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -218,6 +219,40 @@ func TestManagementShowPrintsTheHonestLimit(t *testing.T) {
 	d = decodeData[api.ManagementData](t, h2.mustCall(request("service management show", true)))
 	if d.Managed || d.Limit != want || d.Release != releaseLimit(runtime.GOOS) {
 		t.Fatalf("show unmanaged %+v", d)
+	}
+}
+
+// The first link makes the device key; show reads it and never makes one;
+// a later link keeps it.
+func TestManagementAddMakesTheDeviceKey(t *testing.T) {
+	plain := newFx(t, fxOpts{managedState: true})
+	h0 := start(t, plain.config(nil), nil)
+	if d := decodeData[api.ManagementData](t, h0.mustCall(request("service management show", true))); d.DeviceKey != "" {
+		t.Fatalf("unmanaged show has a device key %q", d.DeviceKey)
+	}
+	if _, err := managed.LoadDeviceKey(plain.paths.State, me()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("show made a device key: %v", err)
+	}
+
+	f, h, admin := linkedFx(t, nil)
+	k, err := managed.LoadDeviceKey(f.paths.State, me())
+	if err != nil {
+		t.Fatalf("add made no device key: %v", err)
+	}
+	d := decodeData[api.ManagementData](t, h.mustCall(request("service management show", true)))
+	if d.DeviceKey != k.Public().Fingerprint() || d.DeviceKeyPublic != k.Public().String() {
+		t.Fatalf("show device key %q, want %q", d.DeviceKey, k.Public().Fingerprint())
+	}
+	if s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", true))); s.DeviceKey != d.DeviceKey {
+		t.Fatalf("status device key %q", s.DeviceKey)
+	}
+
+	decodeData[api.ManagementData](t, h.mustCall(request("service management remove", false)))
+	place := f.putPolicy(policyAt(1, admin.main))
+	again := decodeData[api.ManagementData](t, h.mustCall(mgmtReq("service management add",
+		api.ManagementArgs{Policy: place, AdminKeys: admin.pub()}, false)))
+	if again.DeviceKey != d.DeviceKey {
+		t.Fatalf("a new link made a new device key: %q, was %q", again.DeviceKey, d.DeviceKey)
 	}
 }
 

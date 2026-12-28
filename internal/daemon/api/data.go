@@ -139,32 +139,34 @@ type ManagementArgs struct {
 // ManagementData is the answer of the `service management` commands. Times
 // are RFC 3339 in UTC, "" when there is none.
 type ManagementData struct {
-	Action    string   `json:"action,omitempty"` // add, remove, update; "" for a read
-	Managed   bool     `json:"managed"`
-	Admin     string   `json:"admin,omitempty"` // who manages the device, from the policy
-	Place     string   `json:"place,omitempty"` // where a new policy comes from
-	Ownership string   `json:"ownership,omitempty"`
-	PolicyID  string   `json:"policy_id,omitempty"`
-	Version   int64    `json:"version,omitempty"`
-	IssuedAt  string   `json:"issued_at,omitempty"`
-	MaxAge    string   `json:"max_age,omitempty"` // policy-max-age; "" no limit
-	Keys      []string `json:"keys,omitempty"`    // fingerprints of the pinned admin keys
-	LinkedAt  string   `json:"linked_at,omitempty"`
-	Fetched   string   `json:"fetched,omitempty"`   // the last fetch
-	Good      string   `json:"good,omitempty"`      // the last fetch that gave a policy that checks
-	Result    string   `json:"result,omitempty"`    // what the last fetch did
-	NextPull  string   `json:"next_pull,omitempty"` // when zoyyad pulls next
-	Stale     bool     `json:"stale"`               // no good fetch within StaleAfter
-	Expired   bool     `json:"expired"`             // the held policy is past its policy-max-age
-	Mode      string   `json:"mode,omitempty"`      // the managed mode; "" none
-	Rules     int      `json:"rules"`               // managed rules
-	Settings  []string `json:"settings,omitempty"`  // managed setting keys: locked for the person
-	Reported  string   `json:"reported,omitempty"`  // what leaves the device for the admin
-	Stopped   string   `json:"stopped,omitempty"`   // what happens to the rules while zoyyad is stopped
-	Limit     string   `json:"limit,omitempty"`     // the honest limit, word for word
-	Release   string   `json:"release,omitempty"`   // what this release does not do yet on this system
-	Changed   bool     `json:"changed,omitempty"`   // update: a newer policy is held
-	DryRun    bool     `json:"dry_run,omitempty"`
+	Action          string   `json:"action,omitempty"` // add, remove, update; "" for a read
+	Managed         bool     `json:"managed"`
+	Admin           string   `json:"admin,omitempty"` // who manages the device, from the policy
+	Place           string   `json:"place,omitempty"` // where a new policy comes from
+	Ownership       string   `json:"ownership,omitempty"`
+	PolicyID        string   `json:"policy_id,omitempty"`
+	Version         int64    `json:"version,omitempty"`
+	IssuedAt        string   `json:"issued_at,omitempty"`
+	MaxAge          string   `json:"max_age,omitempty"`           // policy-max-age; "" no limit
+	Keys            []string `json:"keys,omitempty"`              // fingerprints of the pinned admin keys
+	DeviceKey       string   `json:"device_key,omitempty"`        // fingerprint of this device's own key; "" none yet
+	DeviceKeyPublic string   `json:"device_key_public,omitempty"` // its public text, for a verifier
+	LinkedAt        string   `json:"linked_at,omitempty"`
+	Fetched         string   `json:"fetched,omitempty"`   // the last fetch
+	Good            string   `json:"good,omitempty"`      // the last fetch that gave a policy that checks
+	Result          string   `json:"result,omitempty"`    // what the last fetch did
+	NextPull        string   `json:"next_pull,omitempty"` // when zoyyad pulls next
+	Stale           bool     `json:"stale"`               // no good fetch within StaleAfter
+	Expired         bool     `json:"expired"`             // the held policy is past its policy-max-age
+	Mode            string   `json:"mode,omitempty"`      // the managed mode; "" none
+	Rules           int      `json:"rules"`               // managed rules
+	Settings        []string `json:"settings,omitempty"`  // managed setting keys: locked for the person
+	Reported        string   `json:"reported,omitempty"`  // what leaves the device for the admin
+	Stopped         string   `json:"stopped,omitempty"`   // what happens to the rules while zoyyad is stopped
+	Limit           string   `json:"limit,omitempty"`     // the honest limit, word for word
+	Release         string   `json:"release,omitempty"`   // what this release does not do yet on this system
+	Changed         bool     `json:"changed,omitempty"`   // update: a newer policy is held
+	DryRun          bool     `json:"dry_run,omitempty"`
 }
 
 // The status of one check of `doctor`.

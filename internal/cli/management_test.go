@@ -72,3 +72,15 @@ func TestManagementShowPrintsTheLimit(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestManagementShowPrintsTheDeviceKey(t *testing.T) {
+	d := okData(api.ManagementData{Managed: true, Admin: "Example IT", Version: 3,
+		DeviceKey: "sha256:abc", DeviceKeyPublic: "zoyya-device-pub " + managed.Alg + " AAAA"})
+	r := runWith(t, d, true, caller.Person, "service", "management", "show")
+	if r.code != 0 || !strings.Contains(r.stdout, "device key  sha256:abc\n") {
+		t.Fatalf("%+v", r)
+	}
+	if strings.Contains(r.stdout, "AAAA") {
+		t.Fatal("the text prints the whole public key; it belongs in the JSON")
+	}
+}
