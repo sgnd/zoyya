@@ -199,6 +199,16 @@ A company can manage a device with a policy file its admin signs. `sudo zoyya se
 
 With a standard user account, the person cannot loosen the company rules. With an admin account, the rules are a strong default, not a lock: the person can stop zoyya, and zoyya then reports the device as unmanaged.
 
+What that means on each system, in this release:
+
+| System | Standard account | Admin account | While `zoyyad` is stopped |
+|---|---|---|---|
+| Linux | Cannot loosen a managed rule, mode or setting (`MANAGED_LOCKED`), and cannot run `service stop`, `service uninstall` or `service management remove`: they need admin rights. The held policy is root's, mode 600 | `zoyya service stop` and `service uninstall` answer `MANAGED_LOCKED`, but `sudo zoyya service management remove` ends management, and root can stop the unit or remove the package | The rules fail open, unless the mode is `silent-deny` or `block-all`: then the network stays closed but for DNS and localhost (see [Daemon](#daemon)) |
+| macOS | `zoyyad` holds the policy and refuses the same changes, but it has no sensor and no firewall yet, so the rules block nothing | `zoyyad` cannot yet tell a person from a program here, so it refuses every person-only command (`NEEDS_PERSON`), `service management remove` too; root can still stop `zoyyad` or delete its files | Nothing changes: nothing was blocked |
+| Windows | Not built: `zoyyad` does not start (`PLATFORM_UNSUPPORTED`) | Not built | Not built |
+
+This release sends no report to the admin. While `zoyyad` is stopped, `zoyya service management check` fails with `SERVICE_UNREACHABLE` (exit 4), and that is how the admin's own checks see a stopped device. `service management show` prints this line under the limit, and on macOS adds that the rules block nothing yet. A lock an admin account cannot undo needs the system's own management channel (Apple's or Microsoft's), which Zoyya does not use yet.
+
 ### What Zoyya sends or fetches
 
 | What | When | Where to |

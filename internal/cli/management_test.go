@@ -65,9 +65,9 @@ func TestManagementWordsMatchManaged(t *testing.T) {
 
 func TestManagementShowPrintsTheLimit(t *testing.T) {
 	d := okData(api.ManagementData{Managed: true, Admin: "Example IT", Version: 3, Rules: 2, Mode: "silent-deny",
-		Reported: "nothing", Stopped: "fails open when stopped", Limit: managed.HonestLimit})
+		Reported: "nothing", Stopped: "fails open when stopped", Limit: managed.HonestLimit, Release: "This release sends no report."})
 	r := runWith(t, d, true, caller.Person, "service", "management", "show")
-	if r.code != 0 || !strings.Contains(r.stdout, managed.HonestLimit) || !strings.Contains(r.stdout, "Example IT") ||
+	if r.code != 0 || !strings.Contains(r.stdout, managed.HonestLimit+"\nThis release sends no report.\n") || !strings.Contains(r.stdout, "Example IT") ||
 		!strings.Contains(r.stdout, "2 rules, mode silent-deny") {
 		t.Fatalf("%+v", r)
 	}
