@@ -1482,10 +1482,18 @@ func TestAStrictModeHoldsWhenTheSensorCannotLoad(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
 	go func() { errc <- s.Run(ctx, p) }()
+	// A failed check must not leave Run writing tables into the next test.
+	ran := true
+	defer func() {
+		if ran {
+			cancel()
+			<-errc
+		}
+	}()
 	select {
 	case <-s.Armed():
 	case err := <-errc:
-		cancel()
+		ran = false
 		t.Fatalf("Run ended before zoyyad was ready: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("not ready after a failed load")
@@ -1497,6 +1505,7 @@ func TestAStrictModeHoldsWhenTheSensorCannotLoad(t *testing.T) {
 		t.Fatalf("a connect to %s passed while the sensor could not load", r.Dst)
 	}
 	cancel()
+	ran = false
 	if err := <-errc; err == nil {
 		t.Fatal("Run started with a cgroup that does not exist")
 	}
@@ -1528,6 +1537,13 @@ func TestAStrictModeAfterAFailedLoadStillOpensEveryWayBack(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			errc := make(chan error, 1)
 			go func() { errc <- s.Run(ctx, p) }()
+			ran := true
+			defer func() {
+				if ran {
+					cancel()
+					<-errc
+				}
+			}()
 			waitRules := func(want bool, what string) {
 				t.Helper()
 				for end := time.Now().Add(5 * time.Second); (holdingRules(t, netns) > 0) != want; time.Sleep(50 * time.Millisecond) {
@@ -1550,6 +1566,7 @@ func TestAStrictModeAfterAFailedLoadStillOpensEveryWayBack(t *testing.T) {
 			p.set(sensor.FailState{Closed: true})
 			waitRules(true, "after the switch back to block-all")
 			cancel()
+			ran = false
 			if err := <-errc; err == nil {
 				t.Fatal("Run gave no error for a sensor that could not load")
 			}
