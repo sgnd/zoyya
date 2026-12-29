@@ -543,8 +543,12 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { sweepUntil(sweepCtx, sweepEvery, host, table) })
 	own := newSockOwners(sockBytesSize)
+	var silent *silentWatch
 	if ts, ok := sink.(sensor.TrafficSink); ok && counting {
-		wg.Go(func() { s.countUntil(sweepCtx, m.sockBytes, own, ts) })
+		if _, ok := sink.(sensor.SilentSink); ok {
+			silent = newSilentWatch()
+		}
+		wg.Go(func() { s.countUntil(sweepCtx, m.sockBytes, own, silent, ts) })
 	}
 	defer func() { // before the host and the maps close
 		stopSweep()
@@ -554,7 +558,7 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	stop := context.AfterFunc(ctx, func() { _ = rd.Close() })
 	defer stop()
 	recs := &records{host: host, lineage: lineage, sink: sink, procLost: func() (uint64, error) { return perCPUSum(m.procLost, 0) },
-		dns: dns, sends: s.sends, owners: own}
+		dns: dns, sends: s.sends, owners: own, silent: silent}
 	if s.queue == nil {
 		s.arm() // the fail map, the standing deny maps and every link are in place
 		return s.read(rd, recs)
@@ -755,12 +759,12 @@ func sweepUntil(ctx context.Context, every time.Duration, p procs, t execTable) 
 // countUntil reads the byte counts every sensor.TrafficEvery, and once more
 // when ctx ends, and gives them to sink. A read that fails is written to
 // the log and tried again at the next tick: its bytes stay in the map.
-func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, sink sensor.TrafficSink) {
+func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, silent *silentWatch, sink sensor.TrafficSink) {
 	tick := time.NewTicker(sensor.TrafficEvery)
 	defer tick.Stop()
 	var d byteDeltas
 	read := func() {
-		if err := s.readTraffic(m, &d, own, sink); err != nil {
+		if err := s.readTraffic(m, &d, own, silent, sink); err != nil {
 			s.logf("zoyyad: reading the byte counts: %v", err)
 		}
 	}
@@ -778,8 +782,19 @@ func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, s
 // readTraffic reads the bytes map, gives sink what each socket sent and
 // received since the last read, with its owner, and removes the entries
 // that did not grow. A removed entry that is still in use is made again
-// by its next packet, and counts from zero.
-func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, sink sensor.TrafficSink) error {
+// by its next packet, and counts from zero. With silent, it first looks up
+// which watched sockets are gone, then gives sink the ones the counts
+// prove sent nothing (sensor.SilentSink).
+func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, silent *silentWatch, sink sensor.TrafficSink) error {
+	var closed map[uint64]bool
+	if silent != nil {
+		closed = make(map[uint64]bool)
+		for _, c := range silent.cookies() {
+			if s.socketGone(c) {
+				closed[c] = true
+			}
+		}
+	}
 	counts := make(map[uint64]byteCount)
 	var (
 		k uint64
@@ -791,6 +806,13 @@ func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, sink s
 	}
 	if err := it.Err(); err != nil {
 		return err
+	}
+	if silent != nil {
+		if quiet := silent.settle(closed, counts, len(counts) >= sockBytesFull, time.Now()); len(quiet) > 0 {
+			if ss, ok := sink.(sensor.SilentSink); ok {
+				ss.Silent(quiet)
+			}
+		}
 	}
 	deltas, idle := d.step(counts)
 	for _, c := range idle {
@@ -918,6 +940,20 @@ func (s *Sensor) read(rd *ringbuf.Reader, recs *records) error {
 			return s.failed(err)
 		}
 	}
+}
+
+// socketGone tells that the sock map holds no entry for cookie: the socket
+// was released, or the LRU dropped it. A lookup that fails otherwise, or a
+// sensor that does not run, proves nothing and gives false. It reads the
+// map only, unlike Socket, which proves the program too.
+func (s *Sensor) socketGone(cookie uint64) bool {
+	var e sockEntry
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil {
+		return false
+	}
+	return errors.Is(s.live.sockMap.Lookup(cookie, &e), ebpf.ErrKeyNotExist)
 }
 
 // errNotRunning: the sensor's programs are not attached, so the kernel

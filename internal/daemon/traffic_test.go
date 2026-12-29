@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -132,5 +133,41 @@ func TestAddBytesHoldsAtItsMost(t *testing.T) {
 	}
 	if got := addBytes(2, 3); got != 5 {
 		t.Fatalf("addBytes = %d", got)
+	}
+}
+
+// Only the row of a UDP connect is linked to its socket: a TCP connect or
+// a UDP send with an address named by the sensor stays unmarked.
+func TestObserverMarksTheRowOfASilentUDPConnect(t *testing.T) {
+	st, _ := openLog(t)
+	o := &Observer{Log: st}
+	curl := sensor.Program{Path: "/usr/bin/curl", Shown: "/usr/bin/curl", Why: sensor.WhyProven}
+	for i, ev := range []sensor.Event{
+		{Cookie: 7, Protocol: 17, Port: 443},
+		{Cookie: 8, Protocol: 6, Port: 443},
+		{Cookie: 9, Protocol: 17, Port: 53, Send: true},
+	} {
+		ev.Seen, ev.UID, ev.Comm, ev.Program = time.Now(), 1000, "curl", curl
+		ev.IP = netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
+		o.Observe(ev)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for st.Stats().Written < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("stats %+v", st.Stats())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	o.Silent([]uint64{7, 8, 9})
+	p, err := st.Connections(context.Background(), store.ConnectionQuery{Follow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []bool
+	for _, r := range p.Rows {
+		got = append(got, r.AddressCheck)
+	}
+	if len(got) != 3 || !got[0] || got[1] || got[2] {
+		t.Fatalf("address checks %v; want only the UDP connect", got)
 	}
 }

@@ -50,6 +50,19 @@ func (o *Observer) Traffic(ts []sensor.Traffic) {
 	}
 }
 
+// Silent counts, on the row of each UDP socket's connect, one connect that
+// sent nothing (sensor.SilentSink), so the row can show an address check.
+// It runs on the sensor's traffic goroutine; a write that fails leaves the
+// rows unmarked, which claims nothing.
+func (o *Observer) Silent(cookies []uint64) {
+	if o.Log == nil || len(cookies) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), trafficWriteTime)
+	defer cancel()
+	_ = o.Log.Silent(ctx, cookies) // a mark only: nothing on the network depends on it
+}
+
 // trafficBatch is the most rows one write takes; a read of the whole bytes
 // map makes a few such writes.
 const trafficBatch = 1024
