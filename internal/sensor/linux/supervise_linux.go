@@ -137,7 +137,7 @@ func holdStepFor(held bool, f sensor.FailState) holdStep {
 
 // followAfterFailure keeps the queue's table at the mode in force after
 // the sensor failed, until ctx ends: written for a strict mode, removed for
-// an open one. At the end it does what a queue's end does: the table stays
+// an open one. It closes Armed after its first step. At the end it does what a queue's end does: the table stays
 // for a strict mode while the unit is enabled, and goes otherwise.
 func (s *Sensor) followAfterFailure(ctx context.Context) {
 	// The first tick sets the table to the mode whatever it holds: a strict
@@ -157,6 +157,9 @@ func (s *Sensor) followAfterFailure(ctx context.Context) {
 				held = false
 			}
 		}
+		// Ready only once the first step is done: a table read before it
+		// could meet the first tick's rewrite.
+		s.arm()
 		select {
 		case <-ctx.Done():
 			enabled := func() bool { return unitEnabled(s.logf) }

@@ -322,7 +322,6 @@ func (s *Sensor) Run(ctx context.Context, sink sensor.Sink) error {
 		// the table follows the mode until it stops: every way back opens,
 		// and the queue's doctor line fails, so status says degraded.
 		s.loadFailed(err)
-		s.arm()
 		s.logf("zoyyad: the sensor does not run: %v; the queue's table follows the mode until zoyyad stops", err)
 		s.followAfterFailure(ctx)
 	}
