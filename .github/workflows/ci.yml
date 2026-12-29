@@ -294,7 +294,7 @@ jobs:
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
   # so the rehearsal has an upgrade to make, and this commit once more as
-  # 0.3.0~ci1, above the published v0.2.0, for rehearse-published.
+  # 99.0.0~ci1, above every published release, for rehearse-published.
   packages:
     runs-on: ubuntu-24.04
     steps:
@@ -312,7 +312,7 @@ jobs:
         run: |
           packaging/build.sh 0.0.0~ci1 dist
           packaging/build.sh 0.0.0~ci2 dist
-          packaging/build.sh 0.3.0~ci1 dist
+          packaging/build.sh 99.0.0~ci1 dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: packages
@@ -374,14 +374,15 @@ jobs:
         run: |
           gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya_0.2.0_linux_*.tar.gz'
           (cd published && sha256sum --check --ignore-missing SHA256SUMS)
-          cp dist/zoyya_0.3.0~ci1_linux_*.tar.gz published/
+          cp dist/zoyya_99.0.0~ci1_linux_*.tar.gz published/
       - name: Code size and start time
-        run: packaging/budgets.sh published 0.2.0 0.3.0~ci1
+        run: packaging/budgets.sh published 0.2.0 99.0.0~ci1
 
   # The upgrade from the published release and the rollback to it
-  # (packaging/rehearse-published.sh), on a fresh runner: the v0.2.0 deb from
-  # the GitHub release, checked against its SHA256SUMS, then this commit,
-  # then v0.2.0 again.
+  # (packaging/rehearse-published.sh), on a fresh runner: the deb of the
+  # newest published release (packaging/newest-release.sh; v0.4.3 when the
+  # API cannot be read) from the GitHub release, checked against its
+  # SHA256SUMS, then this commit, then that release again.
   rehearse-published:
     name: rehearse published deb
     needs: packages
@@ -395,20 +396,22 @@ jobs:
         with:
           name: packages
           path: dist
-      - name: Fetch the published v0.2.0
+      - name: Fetch the newest published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya_0.2.0_amd64.deb'
-          cp dist/zoyya_0.3.0~ci1_amd64.deb published/
+          pub=$(packaging/newest-release.sh 0.4.3)
+          echo "PUB=$pub" >>"$GITHUB_ENV"
+          gh release download "v$pub" --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern "zoyya_${pub}_amd64.deb"
+          cp dist/zoyya_99.0.0~ci1_amd64.deb published/
       - name: A wrong checksum stops before any install
         shell: bash
         run: |
           mkdir bad
-          cp published/zoyya_0.2.0_amd64.deb published/zoyya_0.3.0~ci1_amd64.deb bad/
+          cp "published/zoyya_${PUB}_amd64.deb" published/zoyya_99.0.0~ci1_amd64.deb bad/
           sed 's/^[0-9a-f]\{8\}/00000000/' published/SHA256SUMS >bad/SHA256SUMS
           set +e
-          sudo packaging/rehearse-published.sh deb bad 0.2.0 0.3.0~ci1 2>&1 | tee bad.log
+          sudo packaging/rehearse-published.sh deb bad "$PUB" 99.0.0~ci1 2>&1 | tee bad.log
           rc=${PIPESTATUS[0]}
           set -e
           if [ "$rc" = 0 ]; then echo "the rehearsal went on past a wrong checksum"; exit 1; fi
@@ -417,7 +420,7 @@ jobs:
           ! grep -q 'apt-get install' bad.log
       - name: Rehearse
         shell: bash
-        run: sudo packaging/rehearse-published.sh deb published 0.2.0 0.3.0~ci1 2>&1 | tee walk-published-deb.log
+        run: sudo packaging/rehearse-published.sh deb published "$PUB" 99.0.0~ci1 2>&1 | tee walk-published-deb.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -476,17 +479,20 @@ jobs:
           opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
           scp "${opts[@]}" -P 2222 dist/*.rpm packaging/rehearse.sh packaging/country.lock rehearsal@127.0.0.1:
           ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo ZOYYA_REHEARSE_STRICT=1 bash rehearse.sh rpm . 0.0.0~ci1 0.0.0~ci2' 2>&1 | tee walk-rpm.log
-      - name: Fetch the published v0.2.0
+      - name: Fetch the newest published release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.2.0 --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern 'zoyya-0.2.0-1.x86_64.rpm'
+        run: |
+          pub=$(packaging/newest-release.sh 0.4.3)
+          echo "PUB=$pub" >>"$GITHUB_ENV"
+          gh release download "v$pub" --repo sgnd/zoyya --dir published --pattern SHA256SUMS --pattern "zoyya-${pub}-1.x86_64.rpm"
       - name: Rehearse the published rpm in the VM
         shell: bash
         run: |
           opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
           ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'mkdir pub'
-          scp "${opts[@]}" -P 2222 published/SHA256SUMS published/zoyya-0.2.0-1.x86_64.rpm dist/zoyya-0.3.0~ci1-1.x86_64.rpm packaging/rehearse-published.sh rehearsal@127.0.0.1:pub/
-          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'sudo bash pub/rehearse-published.sh rpm pub 0.2.0 0.3.0~ci1' 2>&1 | tee walk-published-rpm.log
+          scp "${opts[@]}" -P 2222 published/SHA256SUMS "published/zoyya-${PUB}-1.x86_64.rpm" dist/zoyya-99.0.0~ci1-1.x86_64.rpm packaging/rehearse-published.sh rehearsal@127.0.0.1:pub/
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 "sudo bash pub/rehearse-published.sh rpm pub $PUB 99.0.0~ci1" 2>&1 | tee walk-published-rpm.log
       - name: The VM's console
         if: failure()
         run: tail -n 200 vm-console.log

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The upgrade from a published release and the rollback to it: the published
-# package installed and given a setting, the candidate installed over it, the
-# service, the setting and a new rule checked, then the published package
-# installed again by the steps of the changelog's Rollback line, and checked
-# again. Each command is printed with its output and exit code. It runs as
+# package installed, given a setting and some connections in its log, the log
+# copied, the candidate installed over it, the service, the setting, a new
+# rule and the moved log checked, then the published package installed again
+# by the changelog's steps (stop zoyyad, put the copy back, install the older
+# release), and checked again. Each command is printed with its output and exit code. It runs as
 # root, on a machine that is thrown away after (CI: a fresh runner for the
 # deb, a Fedora VM for the rpm).
 #
@@ -58,6 +59,22 @@ until_active() {
 	done
 	fail "zoyyad does not run after 30s"
 }
+db=/var/lib/zoyya/zoyya.db
+keep=$(mktemp -d)
+# logq SQL: one value from the log, read only, as zoyyad runs.
+logq() {
+	python3 -c '
+import sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+print(db.execute(sys.argv[2]).fetchone()[0])
+' "$db" "$1"
+}
+# check NAME CMD...: ok when CMD succeeds, fail when not.
+check() {
+	local name=$1
+	shift
+	if "$@"; then ok "$name"; else fail "$name"; fi
+}
 deb_of() { echo "$dir/zoyya_${1}_${arch}.deb"; }
 rpm_of() { echo "$dir/zoyya-${1}-1.${rpmarch}.rpm"; }
 # healthy: the service answers, runs the installed file, and keeps the
@@ -97,12 +114,39 @@ until_active
 expect 0 zoyya config set retention 60d -o text
 healthy "$pub" no
 
+say "Make connections, so the version 2 log has rows"
+rows=0
+for _ in $(seq 30); do
+	curl -s -o /dev/null --max-time 5 https://example.com || true
+	rows=$(logq "SELECT count(*) FROM connections" 2>/dev/null || echo 0)
+	[ "$rows" -gt 0 ] && break
+	sleep 1
+done
+check "the log of $pub holds $rows connection rows" [ "$rows" -gt 0 ]
+check "the log of $pub is at version 2" [ "$(logq "PRAGMA user_version")" = 2 ]
+first=$(logq "SELECT min(seen_at) FROM connections")
+
+say "Copy zoyya.db before the upgrade, as the changelog says"
+expect 0 systemctl stop "$unit"
+check "zoyyad left no write-ahead log, so zoyya.db alone is the whole log" \
+	bash -c "[ ! -s $db-wal ]"
+expect 0 cp -a "$db" "$keep/zoyya.db"
+expect 0 systemctl start "$unit"
+until_active
+
 say "Upgrade to the candidate ($cand) while zoyyad runs"
 case $kind in
 deb) expect 0 apt-get install -y "$(deb_of "$cand")" ;;
 rpm) expect 0 dnf --disablerepo='*' install -y "$(rpm_of "$cand")" ;;
 esac
 healthy "$cand" no
+check "the log is at version 3" [ "$(logq "PRAGMA user_version")" = 3 ]
+check "the oldest connection row of $pub is still there" \
+	[ "$(logq "SELECT count(*) FROM connections WHERE seen_at <= '$first'")" -ge 1 ]
+check "the log keeps at least the $rows rows it had" \
+	[ "$(logq "SELECT count(*) FROM connections")" -ge "$rows" ]
+expect 0 zoyya audit check
+check "the copy zoyya.db-v2 is gone once the log checks" [ ! -e "$db-v2" ]
 expect 0 zoyya rule create --program /usr/bin/curl --host example.com --action deny -o text
 healthy "$cand" yes
 expect 0 zoyya rule list -o text
@@ -110,6 +154,9 @@ has example.com
 
 say "Roll back to $pub by the changelog's steps"
 expect 0 zoyya config set mode silent-allow -o text
+expect 0 systemctl stop "$unit"
+expect 0 rm -f "$db" "$db-wal" "$db-shm"
+expect 0 cp -a "$keep/zoyya.db" "$db"
 case $kind in
 deb) expect 0 apt-get install -y --allow-downgrades "$(deb_of "$pub")" ;;
 rpm) expect 0 dnf --disablerepo='*' downgrade -y "$(rpm_of "$pub")" ;;
@@ -117,7 +164,14 @@ esac
 expect 0 rm -r /sys/fs/bpf/zoyya
 expect 0 systemctl restart "$unit"
 healthy "$pub" yes
+check "the log of $pub is back at version 2" [ "$(logq "PRAGMA user_version")" = 2 ]
+check "the older zoyyad reads its $rows connection rows" \
+	[ "$(logq "SELECT count(*) FROM connections")" -ge "$rows" ]
+expect 0 zoyya connection list -n 1 -o json
+expect 0 zoyya audit check
 expect 0 journalctl -u "$unit" -b --no-pager -o cat -n 50
+
+rm -rf "$keep"
 
 say "Result"
 if [ "$failures" = 0 ]; then
