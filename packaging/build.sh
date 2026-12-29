@@ -9,7 +9,8 @@
 # Usage: packaging/build.sh VERSION OUT
 # VERSION is a release's number without the v (0.1.0), or a CI build's
 # (0.0.0~ci2). Needs Go, GNU tar, dpkg-deb and rpmbuild; Ubuntu's packages
-# dpkg and rpm give the last two. Nothing is signed: the release carries the
+# dpkg and rpm give the last two. A release candidate's version X.Y.Z~rcN
+# names its files X.Y.Z-rc.N. Nothing is signed: the release carries the
 # checksums.
 set -euo pipefail
 
@@ -101,5 +102,10 @@ for arch in amd64 arm64; do
 done
 
 cd "$out"
+# GitHub may rename "~" in a release file's name, so a release candidate's
+# files are named X.Y.Z-rc.N; the version inside the packages stays X.Y.Z~rcN.
+if [[ $version == *~rc* ]]; then
+	for f in *"$version"*; do mv -- "$f" "${f/"$version"/"${version/\~rc/-rc.}"}"; done
+fi
 sha256sum -- *.tar.gz *.deb *.rpm >SHA256SUMS
 ls -l

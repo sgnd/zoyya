@@ -1,10 +1,14 @@
 name: release
 
-# A tag vX.Y.Z builds the Linux packages of that commit (packaging/build.sh)
-# and puts them, with their SHA-256 sums, on a draft release named after the
-# tag. Each file carries a build provenance attestation (Sigstore, signed
-# with the workflow's own identity, no secret); the packages are not signed
-# with a package key. The draft is published once its notes are written and
+# A tag vX.Y.Z, or vX.Y.Z-rc.N for a release candidate, builds the Linux
+# packages of that commit (packaging/build.sh) and puts them, with their
+# SHA-256 sums, on a draft release named after the tag. The package version
+# comes from packaging/tag-version.sh: X.Y.Z, or X.Y.Z~rcN, which dpkg and
+# rpm order before X.Y.Z; the file names carry X.Y.Z-rc.N, as GitHub may
+# rename a "~" in them. A candidate's draft is a
+# prerelease and never Latest. Each file carries a build provenance
+# attestation (Sigstore, signed with the workflow's own identity, no
+# secret); the packages are not signed with a package key. The draft is published once its notes are written and
 # its files read back.
 #
 # Three jobs, so the signing permission never runs the build: `build` makes
@@ -20,7 +24,9 @@ name: release
 
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    # GitHub's tag filter is a glob, not a regex: tag-version.sh refuses
+    # every tag these let through that is not vX.Y.Z or vX.Y.Z-rc.N.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"]
 
 permissions:
   contents: read
@@ -47,7 +53,10 @@ jobs:
       - name: Build the packages
         env:
           TAG: ${{ github.ref_name }}
-        run: packaging/build.sh "${TAG#v}" dist
+        run: |
+          out=$(packaging/tag-version.sh "$TAG") # a bad tag stops the step here
+          version=${out%%$'\n'*}
+          packaging/build.sh "$version" dist
       - name: Check the files against SHA256SUMS
         run: |
           cd dist
@@ -96,6 +105,11 @@ jobs:
     permissions:
       contents: write     # to make the draft release and add its files
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/tag-version.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
@@ -111,6 +125,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: >-
-          gh release create "$TAG" dist/* --draft --verify-tag --title "$TAG"
-          --repo "$GITHUB_REPOSITORY" --notes "Notes come before this draft is published."
+        run: |
+          out=$(packaging/tag-version.sh "$TAG")
+          kind=$(sed -n 2p <<<"$out")
+          flags=()
+          if [ "$kind" = prerelease ]; then flags=(--prerelease --latest=false); fi
+          gh release create "$TAG" dist/* --draft --verify-tag --title "$TAG" "${flags[@]}" \
+            --repo "$GITHUB_REPOSITORY" --notes "Notes come before this draft is published."
