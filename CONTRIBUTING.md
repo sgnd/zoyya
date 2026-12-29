@@ -40,6 +40,24 @@ Zoyya links code of others only under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Claus
 
 A module that fails the check is not added. Do not edit the notices file or the allow list to make it pass; a change to the allow list is a policy change of its own.
 
+## Make a release
+
+- A tag starts `.github/workflows/release.yml`. It takes two forms:
+  - `vX.Y.Z` is a release. Its packages carry the version `X.Y.Z`.
+  - `vX.Y.Z-rc.N` is a release candidate. Its packages carry `X.Y.Z~rcN`
+    (`zoyya_0.5.0~rc1_amd64.deb`), which apt and dnf order before `X.Y.Z`,
+    so the release upgrades a candidate.
+- `packaging/tag-version.sh` maps a tag to its version and refuses any other
+  tag form.
+- The workflow builds the packages, attests them and leaves a draft release.
+  A candidate's draft is a prerelease and is never marked Latest, so the
+  README's install lines keep pointing at the newest release.
+- Tags are made with the kit's `release.sh`, never with `git tag` by hand. It
+  checks the commit and CI, pushes the tag, waits for the workflow and
+  publishes the draft with its notes.
+- After a release is published, run the `verify-release` workflow with its
+  tag to download, check, install, run and remove it on clean machines.
+
 ## Security problems
 
 Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says. Do not open a public issue for it.

@@ -8,13 +8,13 @@ name: verify-release
 # for the rpm), run, and removed (packaging/verify-walk.sh).
 #
 # Run it by hand after a release is published: Actions, verify-release,
-# with the tag, such as v0.1.0.
+# with the tag, such as v0.1.0 or v0.2.0-rc.1.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "The published release to check, such as v0.1.0"
+        description: "The published release to check, such as v0.1.0 or v0.2.0-rc.1"
         required: true
         type: string
 
@@ -34,13 +34,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       SIGNER: sgnd/zoyya/.github/workflows/release.yml
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/tag-version.sh
+          sparse-checkout-cone-mode: false
       - name: Check the tag
         id: tag
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          [[ $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "tag must be vX.Y.Z" >&2; exit 1; }
-          echo "version=${TAG#v}" >>"$GITHUB_OUTPUT"
+          out=$(packaging/tag-version.sh "$TAG") # a bad tag stops the step here
+          version=${out%%$'\n'*}
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - name: Download every file of the release
         env:
           TAG: ${{ inputs.tag }}

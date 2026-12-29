@@ -7,12 +7,14 @@
 # one release a person downloads.
 #
 #   packaging/verify-walk.sh deb|rpm|archive DIR VERSION
+# VERSION is the package version: 0.5.0, or 0.5.0~rc1 for a release
+# candidate (packaging/tag-version.sh).
 set -uo pipefail
 
 kind=${1:?usage: verify-walk.sh deb|rpm|archive DIR VERSION}
 dir=$(cd "${2:?}" && pwd)
 version=${3:?}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "verify-walk.sh: bad version" >&2; exit 2; }
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(~rc[1-9][0-9]*)?$ ]] || { echo "verify-walk.sh: bad version" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "verify-walk.sh runs as root" >&2; exit 2; }
 case $(uname -m) in
 x86_64) arch=amd64 rpmarch=x86_64 ;;
