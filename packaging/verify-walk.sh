@@ -8,13 +8,14 @@
 #
 #   packaging/verify-walk.sh deb|rpm|archive DIR VERSION
 # VERSION is the package version: 0.5.0, or 0.5.0~rc1 for a release
-# candidate (packaging/tag-version.sh).
+# candidate (packaging/tag-version.sh), whose files are named 0.5.0-rc.1.
 set -uo pipefail
 
 kind=${1:?usage: verify-walk.sh deb|rpm|archive DIR VERSION}
 dir=$(cd "${2:?}" && pwd)
 version=${3:?}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(~rc[1-9][0-9]*)?$ ]] || { echo "verify-walk.sh: bad version" >&2; exit 2; }
+file=${version/\~rc/-rc.}
 [ "$(id -u)" = 0 ] || { echo "verify-walk.sh runs as root" >&2; exit 2; }
 case $(uname -m) in
 x86_64) arch=amd64 rpmarch=x86_64 ;;
@@ -47,11 +48,11 @@ say "Install by the README's line"
 case $kind in
 deb)
 	cd "$dir" || exit 1
-	expect 0 apt install -y "./zoyya_${version}_${arch}.deb"
+	expect 0 apt install -y "./zoyya_${file}_${arch}.deb"
 	;;
 rpm)
 	cd "$dir" || exit 1
-	expect 0 dnf install -y "./zoyya-${version}-1.${rpmarch}.rpm"
+	expect 0 dnf install -y "./zoyya-${file}-1.${rpmarch}.rpm"
 	;;
 archive)
 	# The runner's image ships these folders writable by every account, and
@@ -59,7 +60,7 @@ archive)
 	chmod 0755 /usr/local/bin /usr/local/share
 	work=$(mktemp -d)
 	chmod 0755 "$work"
-	expect 0 tar -xzf "$dir/zoyya_${version}_linux_${arch}.tar.gz" -C "$work"
+	expect 0 tar -xzf "$dir/zoyya_${file}_linux_${arch}.tar.gz" -C "$work"
 	cd "$work/zoyya_${version}_linux_${arch}" || exit 1
 	;;
 *) echo "verify-walk.sh: kind is deb, rpm or archive" >&2; exit 2 ;;
