@@ -45,7 +45,7 @@ Rules for AI coding agents working in this repository.
 ## Commands
 
 - The command table is `internal/cli/table.go`; the tier of each command is `internal/tier/rows.go`; the flags are in `internal/cli/flags.go`. The fields of a rule, which `rule create` and `rule edit` take as flags, are in `internal/tier/rows.go`, because the person row of `rule edit` is built from them. Add a command by adding its row, its tier and its flags in the same change: a test fails for a command without a tier, a flag outside the dictionary, or an example that does not parse.
-- Use only the verbs the table has (a closed list of 26). A new top name needs the owner's yes.
+- Use only the verbs the table has (a closed list of 26). A new top name needs a maintainer's yes.
 - Error codes are in `internal/out/codes.go`: one code, one meaning, one exit code.
 - The docs test fails when a Markdown file names a command that is not in the table, or names a synonym instead of the official word.
 - The agent skill is `skills/zoyya/SKILL.md`. A change to a command updates it in the same change: a test fails when it names a command that is not built before its section "Coming soon", or a built one inside it.
@@ -62,5 +62,5 @@ Rules for AI coding agents working in this repository.
 - Do not weaken a test, a gate or a policy to make a change pass.
 - Do not change repository settings, CI permissions or release files unless the task says so.
 - Public repository: no private details, personal data or internal paths in code, commits or pull request text.
-- Commit author is the repository owner's configured identity. Stage files by path.
+- Commit author is the maintainer's configured identity. Stage files by path.
 - Plain words. Names of files and folders follow their neighbours.
