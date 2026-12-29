@@ -185,6 +185,9 @@ type records struct {
 	// owners keeps the owner of each socket's last connect or send, whom
 	// its bytes count for; nil: none.
 	owners *sockOwners
+	// silent watches the sockets of UDP connects for the traffic loop to
+	// name those that sent nothing; nil: byte counting is off.
+	silent *silentWatch
 }
 
 // handle takes one record of the ring, seen at now. A process record goes
@@ -245,6 +248,9 @@ func (r *records) handle(raw []byte, now time.Time) error {
 	}
 	if r.owners != nil {
 		r.owners.put(ev.Cookie, owner{program: ev.Program, comm: ev.Comm, uid: ev.UID})
+	}
+	if r.silent != nil && ev.Protocol == 17 && !ev.Send && !ev.KernelSocket && !ev.KernelThread {
+		r.silent.put(ev.Cookie, now)
 	}
 	r.sink.Observe(ev)
 	return nil

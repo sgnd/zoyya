@@ -180,6 +180,8 @@ func helper(mode string) error {
 		return socketClient()
 	case "udpconnect":
 		return udpConnectClient()
+	case "addrsort":
+		return addressSortClient()
 	case "udpexec":
 		return udpConnectThenExec()
 	case "udpsend":

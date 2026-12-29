@@ -343,6 +343,10 @@ func (o *Observer) rowOf(ev sensor.Event, out names.Outcome) store.Connection {
 	if by == byRule {
 		origin, number = out.Origin.String(), out.Number
 	}
+	var socket uint64 // only a UDP connect may be an address check
+	if ev.Protocol == 17 && !ev.Send {
+		socket = ev.Cookie
+	}
 	host, source := "", "unknown"
 	if out.Host != "" {
 		host, source = out.Host, "unconfirmed"
@@ -366,6 +370,7 @@ func (o *Observer) rowOf(ev sensor.Event, out names.Outcome) store.Connection {
 		RuleOrigin: origin,
 		RuleNumber: number,
 		Mode:       string(p.Mode),
+		Socket:     socket,
 	}
 }
 

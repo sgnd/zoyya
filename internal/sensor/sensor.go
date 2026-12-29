@@ -143,6 +143,17 @@ type TrafficSink interface {
 	Traffic(ts []Traffic)
 }
 
+// SilentSink is a TrafficSink that also takes the UDP sockets whose
+// connect sent nothing: each closed before a read of the byte counts that
+// holds no byte it sent, and the counts dropped nothing. glibc connects a
+// UDP socket to each address of a name to sort them, and closes it unused.
+// A socket is named once, from the traffic goroutine, and never while byte
+// counting is off, after the counts were full, or once it stayed open
+// about 30 seconds.
+type SilentSink interface {
+	Silent(cookies []uint64)
+}
+
 // Verdict is what happens to a flow the sensor holds.
 type Verdict uint8
 
