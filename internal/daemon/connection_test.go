@@ -261,10 +261,17 @@ func TestConnectionListStopsAtTheBytesOfAPage(t *testing.T) {
 
 func TestConnectionListGroups(t *testing.T) {
 	f := sampleLog(t, "")
-	logged(t, f, connOf(9, "1000", "/usr/bin/curl", "WWW.Example.COM", "93.184.216.34", 443))
+	denied := connOf(9, "1000", "/usr/bin/curl", "WWW.Example.COM", "93.184.216.34", 443)
+	denied.Verdict, denied.DecidedBy, denied.RuleOrigin, denied.RuleNumber = "deny", "rule", "local", 1
+	logged(t, f, denied)
 	h := start(t, f.config(nil), nil)
+	// A group's last verdict is its newest row's: the rule's deny at 09:09.
 	g := func(key string, count int64, first, last string) api.ConnectionGroup {
-		return api.ConnectionGroup{Key: key, Count: count, FirstSeenAt: first, LastSeenAt: last}
+		v, by := "allow", "mode"
+		if last == "2026-12-01T09:09:00Z" {
+			v, by = "deny", "rule"
+		}
+		return api.ConnectionGroup{Key: key, Count: count, FirstSeenAt: first, LastSeenAt: last, LastVerdict: v, LastDecidedBy: by}
 	}
 	for _, tt := range []struct {
 		group string

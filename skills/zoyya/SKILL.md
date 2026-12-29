@@ -17,7 +17,10 @@ the record of changes.
 1. `zoyya schema -o json`: every command with its tier, admin need and
    release. Only the commands this skill names under "Commands" are built;
    every other one answers `NOT_BUILT` (exit 1). Do not plan work around
-   them.
+   them. Its `request_limit` is how many calls `zoyyad` takes from one
+   account: past it a call answers `SERVICE_DENIED` and changes nothing.
+   Pace many calls (one `connection show` per row) under that rate, and
+   run a refused read again after a pause.
 2. `zoyya status -o json`: whether `zoyyad` runs, the mode in force, the
    rules in force, and who `zoyyad` takes you for.
 3. `zoyya COMMAND --help` whenever you are unsure about a flag.
@@ -32,7 +35,7 @@ it. Installing is theirs.
 |---|---|
 | `zoyya status -o json` | The state of Zoyya now |
 | `zoyya doctor -o json` | Checks the install; a fix for each fault |
-| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`), `--limit N` |
+| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
 | `zoyya connection traffic list -o json` | Bytes sent and received per program over time. `--since 1h`, `--group program` |
 | `zoyya connection show ID -o json` | One connection or program, with the rule that denied it |
 | `zoyya rule list -o json` | The rules, in the order in which they win |

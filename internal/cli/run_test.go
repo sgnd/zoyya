@@ -209,14 +209,21 @@ func TestThereIsNoVersionFlag(t *testing.T) {
 
 // schemaCatalogue is the part of `zoyya schema` the site docs read.
 type schemaCatalogue struct {
-	Name        string             `json:"name"`
-	Version     string             `json:"version"`
-	Contract    int                `json:"contract"`
-	GlobalFlags []schemaFlagRow    `json:"global_flags"`
-	Envelope    map[string]string  `json:"envelope"`
-	ExitCodes   map[string]string  `json:"exit_codes"`
-	ErrorCodes  []schemaErrorRow   `json:"error_codes"`
-	Commands    []schemaCommandRow `json:"commands"`
+	Name         string             `json:"name"`
+	Version      string             `json:"version"`
+	Contract     int                `json:"contract"`
+	GlobalFlags  []schemaFlagRow    `json:"global_flags"`
+	Envelope     map[string]string  `json:"envelope"`
+	ExitCodes    map[string]string  `json:"exit_codes"`
+	ErrorCodes   []schemaErrorRow   `json:"error_codes"`
+	Commands     []schemaCommandRow `json:"commands"`
+	RequestLimit struct {
+		PerSecond       float64 `json:"per_second"`
+		Burst           int     `json:"burst"`
+		OpenConnections int     `json:"open_connections"`
+		ErrorCode       string  `json:"error_code"`
+		Meaning         string  `json:"meaning"`
+	} `json:"request_limit"`
 }
 
 type schemaFlagRow struct {
@@ -396,6 +403,18 @@ func TestSchemaMatchesTheCode(t *testing.T) {
 		}
 	}
 	sameSet(t, "envelope fields", wantFields, gotFields)
+}
+
+// The schema states zoyyad's per-account limits, the numbers its defaults
+// are made from, and the code of a refusal, so a caller can pace its calls.
+func TestSchemaStatesTheRequestLimit(t *testing.T) {
+	l := readSchema(t).RequestLimit
+	if l.PerSecond != 20 || l.Burst != 40 || l.OpenConnections != 8 {
+		t.Errorf("limit %+v, want 20 a second, a burst of 40, 8 open connections", l)
+	}
+	if l.ErrorCode != string(out.ServiceDenied) || out.ExitFor(out.ServiceDenied) != out.ExitDenied || l.Meaning == "" {
+		t.Errorf("refusal %+v", l)
+	}
 }
 
 // declaredExits reads the value of every Exit constant in internal/out from

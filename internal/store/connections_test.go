@@ -275,19 +275,19 @@ func TestConnectionGroups(t *testing.T) {
 	observe(t, s, row(7, "1000", "/usr/bin/curl", "WWW.Example.COM", "93.184.216.34", 443)) // 8
 	g := groupsOf(t, s, ConnectionQuery{Account: "1000"}, GroupProgram, 0)
 	want := []ConnectionGroup{
-		{Key: "/usr/bin/curl", Count: 3, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
-		{Key: "/opt/my app/bin/sync", Count: 1, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:03:00Z"},
-		{Key: "/usr/local/bin/curl", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
-		{Key: "unknown, no exec record (curl)", Count: 1, First: "2026-12-01T09:05:00Z", Last: "2026-12-01T09:05:00Z"},
+		{Key: "/usr/bin/curl", Count: 3, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "/opt/my app/bin/sync", Count: 1, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:03:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "/usr/local/bin/curl", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "unknown, no exec record (curl)", Count: 1, First: "2026-12-01T09:05:00Z", Last: "2026-12-01T09:05:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
 	}
 	if fmt.Sprint(g.Groups) != fmt.Sprint(want) || g.More {
 		t.Fatalf("by program\n%+v\nwant\n%+v", g, want)
 	}
 	g = groupsOf(t, s, ConnectionQuery{Focus: "curl"}, GroupServer, 0)
 	want = []ConnectionGroup{
-		{Key: "www.example.com", Count: 2, First: "2026-12-01T09:01:00Z", Last: "2026-12-01T09:07:00Z"},
-		{Key: "ample.com", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
-		{Key: "example.com", Count: 1, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:00:00Z"},
+		{Key: "www.example.com", Count: 2, First: "2026-12-01T09:01:00Z", Last: "2026-12-01T09:07:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "ample.com", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "example.com", Count: 1, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:00:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
 	}
 	if fmt.Sprint(g.Groups) != fmt.Sprint(want) {
 		t.Fatalf("by server\n%+v\nwant\n%+v", g, want)
@@ -311,6 +311,39 @@ func TestConnectionGroups(t *testing.T) {
 	}
 	if g := groupsOf(t, s, ConnectionQuery{Account: "nobody"}, GroupServer, 0); len(g.Groups) != 0 || g.More {
 		t.Fatalf("no rows: %+v", g)
+	}
+}
+
+// A group carries the verdict of its last row and what gave it: the row
+// seen last, the higher id on a tie, a fold's last repeat counting as its
+// row's time.
+func TestConnectionGroupsLastVerdict(t *testing.T) {
+	s := sample(t)
+	// Two rows at the same time: the higher id wins. The higher id holds the
+	// verdict that sorts first as text, so a text order cannot pass for it.
+	held := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443)
+	held.Verdict, held.DecidedBy = "held", "fail"
+	denied := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.36", 443)
+	denied.Verdict, denied.DecidedBy, denied.RuleOrigin, denied.RuleNumber = "deny", "rule", "local", 1
+	observe(t, s, held, denied)
+	want := map[string]string{
+		"/usr/bin/curl":        "deny rule",
+		"/usr/bin/wget":        "allow mode",
+		"/opt/my app/bin/sync": "allow mode",
+	}
+	for _, g := range groupsOf(t, s, ConnectionQuery{}, GroupProgram, 0).Groups {
+		if w, ok := want[g.Key]; ok && g.LastVerdict+" "+g.LastDecidedBy != w {
+			t.Errorf("%s: last %q %q, want %s", g.Key, g.LastVerdict, g.LastDecidedBy, w)
+		}
+	}
+	c, err := s.ConnectionCountries(context.Background(), ConnectionQuery{Focus: "curl"}, fakeCountry, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range c.Groups {
+		if g.LastVerdict == "" || g.LastDecidedBy == "" {
+			t.Errorf("country %s: no last verdict: %+v", g.Key, g)
+		}
 	}
 }
 
@@ -692,9 +725,9 @@ func TestConnectionCountries(t *testing.T) {
 	}
 	g := get(ConnectionQuery{}, 0)
 	want := []ConnectionGroup{
-		{Key: "US", Count: 4, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z"},
-		{Key: "unknown", Count: 3, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:05:00Z"},
-		{Key: "NL", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z"},
+		{Key: "US", Count: 4, First: "2026-12-01T09:00:00Z", Last: "2026-12-01T09:07:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "unknown", Count: 3, First: "2026-12-01T09:03:00Z", Last: "2026-12-01T09:05:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+		{Key: "NL", Count: 1, First: "2026-12-01T09:06:00Z", Last: "2026-12-01T09:06:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
 	}
 	if fmt.Sprint(g.Groups) != fmt.Sprint(want) || g.More {
 		t.Fatalf("by country\n%+v\nwant\n%+v", g, want)

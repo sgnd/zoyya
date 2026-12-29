@@ -324,6 +324,10 @@ type ConnectionGroup struct {
 	// FirstSeenAt and LastSeenAt are the times of its first and last row.
 	FirstSeenAt string `json:"first_seen_at"`
 	LastSeenAt  string `json:"last_seen_at"`
+	// LastVerdict and LastDecidedBy are the verdict and decided_by of its
+	// last row: the one seen last, the higher id on a tie.
+	LastVerdict   string `json:"last_verdict"`
+	LastDecidedBy string `json:"last_decided_by"`
 }
 
 // ConnectionShowArgs are the arguments of `connection show`: the id of a
@@ -449,3 +453,12 @@ type NamesData struct {
 	Complete bool   `json:"complete"`
 	Message  string `json:"message"`
 }
+
+// The limits zoyyad holds each account's calls to, which `zoyya schema`
+// states so a caller can pace itself. A call past them is refused with
+// SERVICE_DENIED and changes nothing.
+const (
+	RatePerSecond   = 20 // requests of one account a second, over time
+	RateBurst       = 40 // requests of one account at once, on top of none before
+	ConnsPerAccount = 8  // open connections of one account
+)

@@ -152,7 +152,8 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		}
 		groups := make([]api.ConnectionGroup, len(page.Groups))
 		for i, g := range page.Groups {
-			groups[i] = api.ConnectionGroup{Key: g.Key, Count: g.Count, FirstSeenAt: g.First, LastSeenAt: g.Last}
+			groups[i] = api.ConnectionGroup{Key: g.Key, Count: g.Count, FirstSeenAt: g.First, LastSeenAt: g.Last,
+				LastVerdict: g.LastVerdict, LastDecidedBy: g.LastDecidedBy}
 		}
 		var cut bool
 		d.Group = a.Group
