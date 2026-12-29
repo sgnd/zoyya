@@ -490,8 +490,10 @@ jobs:
         shell: bash
         run: |
           opts=(-i vmkey -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'mkdir pub'
+          # The script reads the candidate's log version from ../internal/store/schema.go.
+          ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 'mkdir -p pub internal/store'
           scp "${opts[@]}" -P 2222 published/SHA256SUMS "published/zoyya-${PUB}-1.x86_64.rpm" dist/zoyya-99.0.0~ci1-1.x86_64.rpm packaging/rehearse-published.sh rehearsal@127.0.0.1:pub/
+          scp "${opts[@]}" -P 2222 internal/store/schema.go rehearsal@127.0.0.1:internal/store/
           ssh "${opts[@]}" -p 2222 rehearsal@127.0.0.1 "sudo bash pub/rehearse-published.sh rpm pub $PUB 99.0.0~ci1" 2>&1 | tee walk-published-rpm.log
       - name: The VM's console
         if: failure()
