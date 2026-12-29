@@ -11,7 +11,9 @@
 #   packaging/rehearse-published.sh deb|rpm DIR PUBLISHED CANDIDATE
 #
 # DIR holds the published package with its SHA256SUMS, checked here, and the
-# candidate package that packaging/build.sh made.
+# candidate package that packaging/build.sh made. The log version of the
+# published release is read from the log it writes; the candidate's is the
+# last migration of internal/store/schema.go in this tree.
 set -uo pipefail
 
 kind=${1:?usage: rehearse-published.sh deb|rpm DIR PUBLISHED CANDIDATE}
@@ -26,6 +28,10 @@ aarch64) arch=arm64 rpmarch=aarch64 ;;
 esac
 unit=zoyyad.service
 failures=0
+# candv: the log version the candidate writes, the last of its migrations.
+candv=$(sed -n 's/^var migrations = .*{\([0-9][0-9]*\), schemaV[0-9]*}}$/\1/p' \
+	"$(dirname "$0")/../internal/store/schema.go")
+[ -n "$candv" ] || { echo "rehearse-published.sh: no log version in internal/store/schema.go" >&2; exit 2; }
 
 say() { printf '\n## %s\n' "$*"; }
 ok() { printf 'ok: %s\n' "$*"; }
@@ -114,7 +120,7 @@ until_active
 expect 0 zoyya config set retention 60d -o text
 healthy "$pub" no
 
-say "Make connections, so the version 2 log has rows"
+say "Make connections, so the published log has rows"
 rows=0
 for _ in $(seq 30); do
 	curl -s -o /dev/null --max-time 5 https://example.com || true
@@ -123,7 +129,10 @@ for _ in $(seq 30); do
 	sleep 1
 done
 check "the log of $pub holds $rows connection rows" [ "$rows" -gt 0 ]
-check "the log of $pub is at version 2" [ "$(logq "PRAGMA user_version")" = 2 ]
+# pubv: the log version the published release writes.
+pubv=$(logq "PRAGMA user_version")
+check "the log of $pub is at version $pubv, at most the candidate's $candv" \
+	bash -c '[ "$1" -ge 1 ] && [ "$1" -le "$2" ]' _ "$pubv" "$candv"
 first=$(logq "SELECT min(seen_at) FROM connections")
 
 say "Copy zoyya.db before the upgrade, as the changelog says"
@@ -140,13 +149,13 @@ deb) expect 0 apt-get install -y "$(deb_of "$cand")" ;;
 rpm) expect 0 dnf --disablerepo='*' install -y "$(rpm_of "$cand")" ;;
 esac
 healthy "$cand" no
-check "the log is at version 3" [ "$(logq "PRAGMA user_version")" = 3 ]
+check "the log is at version $candv" [ "$(logq "PRAGMA user_version")" = "$candv" ]
 check "the oldest connection row of $pub is still there" \
 	[ "$(logq "SELECT count(*) FROM connections WHERE seen_at <= '$first'")" -ge 1 ]
 check "the log keeps at least the $rows rows it had" \
 	[ "$(logq "SELECT count(*) FROM connections")" -ge "$rows" ]
 expect 0 zoyya audit check
-check "the copy zoyya.db-v2 is gone once the log checks" [ ! -e "$db-v2" ]
+check "the copy zoyya.db-v$pubv is gone once the log checks" [ ! -e "$db-v$pubv" ]
 expect 0 zoyya rule create --program /usr/bin/curl --host example.com --action deny -o text
 healthy "$cand" yes
 expect 0 zoyya rule list -o text
@@ -164,7 +173,7 @@ esac
 expect 0 rm -r /sys/fs/bpf/zoyya
 expect 0 systemctl restart "$unit"
 healthy "$pub" yes
-check "the log of $pub is back at version 2" [ "$(logq "PRAGMA user_version")" = 2 ]
+check "the log of $pub is back at version $pubv" [ "$(logq "PRAGMA user_version")" = "$pubv" ]
 check "the older zoyyad reads its $rows connection rows" \
 	[ "$(logq "SELECT count(*) FROM connections")" -ge "$rows" ]
 expect 0 zoyya connection list -n 1 -o json
