@@ -9,7 +9,7 @@ import (
 	"github.com/sgnd/zoyya/internal/tier"
 )
 
-// The top level is a closed list of 18 names. A new top name needs the owner's yes.
+// The top level is a closed list of 18 names. A new top name needs a maintainer's yes.
 var wantTopLevel = []string{
 	"status", "config", "run", "export", "import", "update", "version", "schema",
 	"service", "connection", "request", "rule", "profile", "hostlist", "dns",
