@@ -54,6 +54,9 @@ type Connection struct {
 	// folded into, nor folds into another.
 	Count      uint64
 	LastSeenAt time.Time
+	// Socket is the cookie of the socket of a UDP connect, so that Silent
+	// can count it on the row; 0: none. It is not written.
+	Socket uint64
 }
 
 // Stats count what became of the connection rows.
@@ -259,6 +262,13 @@ func (s *Store) insertConnections(ctx context.Context, batch []Connection) (fold
 			clear(s.folds)
 		}
 	}()
+	// The links of the batch's sockets to their rows count only once the
+	// rows are on disk: a rolled-back id is given to the next row.
+	type link struct {
+		socket uint64
+		id     int64
+	}
+	var links []link
 	now := s.now()
 	for _, c := range batch {
 		pid, err := programID(ctx, tx, c.Program, now)
@@ -310,6 +320,9 @@ func (s *Store) insertConnections(ctx context.Context, batch []Connection) (fold
 			}
 			if n == 1 {
 				folded++
+				if c.Socket != 0 {
+					links = append(links, link{c.Socket, r.id})
+				}
 				continue
 			}
 		}
@@ -330,10 +343,16 @@ func (s *Store) insertConnections(ctx context.Context, batch []Connection) (fold
 		}
 		if !summary {
 			s.remember(k, foldRow{id: id, at: seen})
+			if c.Socket != 0 {
+				links = append(links, link{c.Socket, id})
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	for _, l := range links {
+		s.sockets.put(l.socket, l.id)
 	}
 	return folded, nil
 }
@@ -414,6 +433,10 @@ type ConnectionRow struct {
 	RuleOrigin string `json:"rule_origin,omitempty"`
 	RuleNumber int    `json:"rule_number,omitempty"`
 	Mode       string `json:"mode"`
+	// AddressCheck: every connect of the row was a UDP connect whose socket
+	// closed with nothing sent, as glibc does to sort the addresses of a
+	// name. False when that is not proven.
+	AddressCheck bool `json:"address_check,omitempty"`
 }
 
 // ConnectionPage is one answer of Connections.
@@ -489,14 +512,16 @@ func (q ConnectionQuery) where() (string, []any) {
 }
 
 const connectionColumns = `c.id, c.seen_at, c.account, p.path, p.sha256, c.parents, c.direction, c.host,
-	c.host_source, c.ip, c.port, c.protocol, c.verdict, c.decided_by, c.rule_origin, c.rule_number, c.mode`
+	c.host_source, c.ip, c.port, c.protocol, c.verdict, c.decided_by, c.rule_origin, c.rule_number, c.mode,
+	c.silent_count > 0 AND c.silent_count >= c.repeat_count`
 
 func scanConnection(rows interface{ Scan(...any) error }) (ConnectionRow, error) {
 	var r ConnectionRow
 	var parents string
 	var number sql.NullInt64
 	if err := rows.Scan(&r.ID, &r.SeenAt, &r.Account, &r.Program, &r.SHA256, &parents, &r.Direction, &r.Host,
-		&r.HostSource, &r.IP, &r.Port, &r.Protocol, &r.Verdict, &r.DecidedBy, &r.RuleOrigin, &number, &r.Mode); err != nil {
+		&r.HostSource, &r.IP, &r.Port, &r.Protocol, &r.Verdict, &r.DecidedBy, &r.RuleOrigin, &number, &r.Mode,
+		&r.AddressCheck); err != nil {
 		return r, err
 	}
 	if number.Valid && number.Int64 > 0 && number.Int64 <= math.MaxInt32 {
