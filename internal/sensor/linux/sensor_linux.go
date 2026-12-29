@@ -138,8 +138,8 @@ type liveMaps struct {
 	execMisses          *ebpf.Map
 	execShareUID        *ebpf.Map
 	sockMap, execMap    *ebpf.Map
-	sockDropped         *ebpf.Map
 	udpReleased         *ebpf.Map
+	silent              *silentWatch // nil: no address checks
 	unmarkedFull        *ebpf.Map
 	dnsLost, dnsDropped *ebpf.Map
 	fail                *ebpf.Map  // Beat writes it
@@ -203,7 +203,10 @@ func (s *Sensor) Checks() []sensor.Check {
 		// from here.
 		checks = append(checks, lostCheck(perCPUSum(m.connLost, 0)), lostProcCheck(perCPUSum(m.procLost, 0)),
 			sendSkippedCheck(perCPUSum(m.sendSkipped, 0)), m.execCheck(), dnsLostCheck(perCPUSum(m.dnsLost, 0)),
-			sockDroppedCheck(perCPUSum(m.sockDropped, 0)))
+		)
+		if m.silent != nil {
+			checks = append(checks, sockDroppedCheck(m.silent.dropped()))
+		}
 	}
 	if s.names != nil {
 		gave, ign := s.names.Counts()
@@ -250,7 +253,7 @@ type objectMaps struct {
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
 	sockMap, sockBytes       *ebpf.Map
-	sockDropped, udpReleased *ebpf.Map
+	udpReleased              *ebpf.Map
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
@@ -270,7 +273,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		connLostTimeMap: &m.connLostTime,
 		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
 		sockMapName: &m.sockMap, sockBytesName: &m.sockBytes, sendSkippedMap: &m.sendSkipped,
-		sockDroppedName: &m.sockDropped, udpReleasedName: &m.udpReleased,
+		udpReleasedName: &m.udpReleased,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail, failDNSMapName: &m.failDNS,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
@@ -536,7 +539,7 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
-		sockDropped: m.sockDropped, udpReleased: m.udpReleased,
+		udpReleased:  m.udpReleased,
 		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, failDNS: m.failDNS, failDNSAt: time.Now(), kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
@@ -552,6 +555,9 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	if ts, ok := sink.(sensor.TrafficSink); ok && counting {
 		if _, ok := sink.(sensor.SilentSink); ok {
 			silent = newSilentWatch()
+			s.mu.Lock()
+			s.live.silent = silent
+			s.mu.Unlock()
 		}
 		wg.Go(func() { s.countUntil(sweepCtx, m.sockBytes, own, silent, ts) })
 	}
@@ -791,20 +797,9 @@ func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, s
 // which watched sockets are gone, then gives sink the ones the counts
 // prove sent nothing (sensor.SilentSink).
 func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, silent *silentWatch, sink sensor.TrafficSink) error {
-	var (
-		closed   map[uint64]bool
-		drops    uint64
-		dropsErr error
-	)
+	var released map[uint64]bool
 	if silent != nil {
-		closed = make(map[uint64]bool)
-		for _, c := range silent.cookies() {
-			if s.released(c) {
-				closed[c] = true
-			}
-		}
-		// After the lookups: a drop counted by then taints the sockets.
-		drops, dropsErr = s.sockDrops()
+		released = s.released(silent.cookies())
 	}
 	counts := make(map[uint64]byteCount)
 	var (
@@ -818,8 +813,8 @@ func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, silent
 	if err := it.Err(); err != nil {
 		return err
 	}
-	if silent != nil && dropsErr == nil {
-		if quiet := silent.settle(drops, closed, counts, len(counts) >= sockBytesFull, time.Now()); len(quiet) > 0 {
+	if silent != nil {
+		if quiet := silent.settle(released, counts, len(counts) >= sockBytesFull, time.Now()); len(quiet) > 0 {
 			if ss, ok := sink.(sensor.SilentSink); ok {
 				ss.Silent(quiet)
 			}
@@ -953,28 +948,26 @@ func (s *Sensor) read(rd *ringbuf.Reader, recs *records) error {
 	}
 }
 
-// released tells that the sock_release program saw the UDP socket with
-// cookie released, and takes the cookie out of the map. A missing cookie,
-// a failed lookup or a sensor that does not run proves nothing: false.
-func (s *Sensor) released(cookie uint64) bool {
-	var v uint8
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.live == nil || s.live.udpReleased.Lookup(cookie, &v) != nil {
-		return false
-	}
-	_ = s.live.udpReleased.Delete(cookie) // a cookie left behind is dropped by the LRU
-	return true
-}
-
-// sockDrops is the count of sock map drops since the programs were loaded.
-func (s *Sensor) sockDrops() (uint64, error) {
+// released returns the cookies of watched that the sock_release program
+// saw released, each with whether the socket's own sock map entry was
+// there until then, and takes them out of the map. A cookie missing, or
+// whose lookup failed, is left out: it proves nothing.
+func (s *Sensor) released(watched []uint64) map[uint64]bool {
+	out := make(map[uint64]bool)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.live == nil {
-		return 0, errNotRunning
+		return out
 	}
-	return perCPUSum(s.live.sockDropped, 0)
+	var v uint8
+	for _, c := range watched {
+		if s.live.udpReleased.Lookup(c, &v) != nil {
+			continue
+		}
+		out[c] = v == udpKept
+		_ = s.live.udpReleased.Delete(c) // a cookie left behind is dropped by the LRU
+	}
+	return out
 }
 
 // errNotRunning: the sensor's programs are not attached, so the kernel

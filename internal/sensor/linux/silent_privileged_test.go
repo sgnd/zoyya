@@ -43,9 +43,10 @@ func (s *silentSink) named() []uint64 {
 	return slices.Clone(s.silent)
 }
 
-// addressSortClient runs in a network and mount namespace of its own: a
-// dummy link with 192.0.2.10/24, a hosts file that gives sortName
-// 192.0.2.20 and 192.0.2.21, then `getent ahosts sortName`, whose glibc
+// addressSortClient runs in a network and mount namespace of its own,
+// with loopback up and a hosts file that gives sortName 127.0.0.2 and
+// 127.0.0.3 (both on loopback, so no other link is needed), then
+// `getent ahosts sortName`, whose glibc
 // connects a UDP socket to each address and sends nothing. Then it makes
 // a real TCP connection over loopback, and a UDP connect that sends, and
 // says the cookies of those two.
@@ -53,17 +54,8 @@ func addressSortClient() error {
 	if err := loopbackUp(); err != nil {
 		return err
 	}
-	for _, args := range [][]string{
-		{"link", "add", "zs0", "type", "dummy"},
-		{"addr", "add", "192.0.2.10/24", "dev", "zs0"},
-		{"link", "set", "zs0", "up"},
-	} {
-		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("ip %v: %v: %s", args, err, out)
-		}
-	}
 	hosts := filepath.Join(os.Getenv("ZOYYA_SENSOR_TEST_DIR"), "hosts")
-	if err := os.WriteFile(hosts, []byte("127.0.0.1 localhost\n192.0.2.20 "+sortName+"\n192.0.2.21 "+sortName+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(hosts, []byte("127.0.0.1 localhost\n127.0.0.2 "+sortName+"\n127.0.0.3 "+sortName+"\n"), 0o644); err != nil {
 		return err
 	}
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
@@ -129,9 +121,6 @@ func TestAGlibcAddressSortIsNamedSilent(t *testing.T) {
 	if _, err := exec.LookPath("getent"); err != nil {
 		t.Skipf("no getent: %v", err)
 	}
-	if _, err := exec.LookPath("ip"); err != nil {
-		t.Skipf("no ip: %v", err)
-	}
 	path, cg := testCgroup(t)
 	sink := &silentSink{trafficSink: trafficSink{chanSink: make(chanSink, 1024)}}
 	s := New(Options{Cgroup: path})
@@ -165,7 +154,7 @@ func TestAGlibcAddressSortIsNamedSilent(t *testing.T) {
 			t.Fatalf("the sort's UDP connects: %v; want two", sorted)
 		}
 	}
-	deadline = time.Now().Add(3 * sensor.TrafficEvery)
+	deadline = time.Now().Add(5 * sensor.TrafficEvery) // named at the second read after the release
 	for {
 		named := sink.named()
 		if slices.Contains(named, res.TCPCookie) || slices.Contains(named, res.Cookie) {
