@@ -319,13 +319,15 @@ func TestConnectionGroups(t *testing.T) {
 // row's time.
 func TestConnectionGroupsLastVerdict(t *testing.T) {
 	s := sample(t)
-	denied := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443)
+	// Two rows at the same time: the higher id wins. The higher id holds the
+	// verdict that sorts first as text, so a text order cannot pass for it.
+	held := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.34", 443)
+	held.Verdict, held.DecidedBy = "held", "fail"
+	denied := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.36", 443)
 	denied.Verdict, denied.DecidedBy, denied.RuleOrigin, denied.RuleNumber = "deny", "rule", "local", 1
-	tie := row(8, "1000", "/usr/bin/curl", "example.com", "93.184.216.36", 443)
-	tie.Verdict, tie.DecidedBy = "held", "fail"
-	observe(t, s, denied, tie)
+	observe(t, s, held, denied)
 	want := map[string]string{
-		"/usr/bin/curl":        "held fail",
+		"/usr/bin/curl":        "deny rule",
 		"/usr/bin/wget":        "allow mode",
 		"/opt/my app/bin/sync": "allow mode",
 	}
