@@ -310,7 +310,7 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 	}
 	// Spot checks by hand, one per field.
 	c := d.Commands[byPath["zoyya rule group create"]]
-	if c.Noun != "rule" || c.Area != "group" || c.Verb != "create" || c.Release != "v0.5.0" || c.Tier != "change" || !c.Admin {
+	if c.Noun != "rule" || c.Area != "group" || c.Verb != "create" || c.Release != "v0.6.0" || c.Tier != "change" || !c.Admin {
 		t.Errorf("rule group create = %+v", c)
 	}
 	c = d.Commands[byPath["zoyya status"]]
