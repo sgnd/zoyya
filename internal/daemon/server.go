@@ -436,6 +436,12 @@ func (s *Server) dispatch(ctx context.Context, peer transport.Peer, req api.Requ
 			return req.Command, nil, oe
 		}
 		need, t, h = &n, max(t, n.Tier), ch.handle
+		// zoyyad sees no terminal of its caller, so a flag alone does not show
+		// that a person said yes: a protected or dangerous change takes the
+		// person check, as a person-tier change does, after its flag.
+		if t == tier.TierProtected || t == tier.TierDangerous {
+			t = tier.TierPerson
+		}
 		if req.DryRun {
 			// A dry run is never blocked and never reaches the handler: it
 			// says what the real run would do and what it would need.
@@ -541,10 +547,10 @@ func wouldNeed(k tier.Key, t, yes tier.Tier, id Identity) []string {
 	if tier.AdminOf(k) && !id.Admin {
 		need = append(need, "admin rights")
 	}
-	// For a caller that may be an AI agent, the protected and dangerous
-	// tiers are person tier (see authorise).
-	if !mayAskPerson(id.Caller) && (t == tier.TierProtected || t == tier.TierDangerous || t == tier.TierPerson) {
-		t, yes = tier.TierPerson, 0
+	// A caller that may be an AI agent is told only of the person: no flag
+	// is read from it (see authorise).
+	if !mayAskPerson(id.Caller) {
+		yes = 0
 	}
 	if t == tier.TierPerson {
 		need = append(need, "a person's yes at the person check")

@@ -16,6 +16,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
+	"github.com/sgnd/zoyya/internal/presence"
 	"github.com/sgnd/zoyya/internal/store"
 )
 
@@ -31,12 +32,13 @@ type fixture struct {
 // the command runs under sudo. It stops with the test.
 func serve(t *testing.T) fixture {
 	t.Helper()
-	return serveWith(t, "", func(int32) (string, bool) { return "", true })
+	return serveWith(t, "", func(int32) (string, bool) { return "", true }, nil)
 }
 
 // serveWith is serve with rules.toml written first (when rulesText is not
-// empty) and ancestors as zoyyad's look at the processes above a caller.
-func serveWith(t *testing.T, rulesText string, ancestors func(int32) (string, bool)) fixture {
+// empty), ancestors as zoyyad's look at the processes above a caller, and
+// person as its person check (nil: none).
+func serveWith(t *testing.T, rulesText string, ancestors func(int32) (string, bool), person presence.Checker) fixture {
 	t.Helper()
 	me := uint32(os.Geteuid())
 	base := t.TempDir()
@@ -70,7 +72,7 @@ func serveWith(t *testing.T, rulesText string, ancestors func(int32) (string, bo
 		t.Fatal(err)
 	}
 	srv, err := daemon.New(daemon.Config{
-		Version: "0.1.0", Ancestors: ancestors, Store: cfg, Audit: log, Paths: paths, Owner: me,
+		Version: "0.1.0", Ancestors: ancestors, Person: person, Store: cfg, Audit: log, Paths: paths, Owner: me,
 		PeerOf: func(c net.Conn) (transport.Peer, error) {
 			p, err := transport.PeerOf(c)
 			p.UID = 0

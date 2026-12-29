@@ -223,7 +223,8 @@ func TestRuleListShowAndCheck(t *testing.T) {
 // agent, and --yes for any other caller.
 func TestRuleEditTiers(t *testing.T) {
 	f := newFx(t, fxOpts{rules: twoRules})
-	h := start(t, f.config(nil), nil)
+	// A person at a terminal says yes at the person check.
+	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "1", map[string]string{"note": "a shell tool", "protected": "true"})))
 	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note '' --protected false" {
 		t.Fatalf("undo %q", d.Undo)
@@ -264,7 +265,8 @@ func TestRuleEditTiers(t *testing.T) {
 // for any other caller.
 func TestRuleRemoveTiers(t *testing.T) {
 	f := newFx(t, fxOpts{rules: twoRules})
-	h := start(t, f.config(nil), nil)
+	// A person at a terminal says yes at the person check.
+	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	wantCode(t, h.mustCall(removeReq(true, "1")), out.NeedsPerson)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(removeReq(true, "2")))
 	if d.Undo[0] != "sudo zoyya rule create --host example.com --action allow" {
