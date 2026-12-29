@@ -76,7 +76,22 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			run = "`" + need.Command + "`"
 		}
 	}
-	if need != nil && need.Yes != 0 {
+	// An approval flag says a person said yes, and only a caller that may be
+	// a person can say that. For a caller that may be an AI agent, a confirm
+	// tier that a flag would open is a person-tier call: no flag is read,
+	// and the agent is told to ask its person.
+	// The command the person is told to run carries the flag it needs.
+	if !mayAskPerson(id.Caller) {
+		if need != nil && need.Yes != 0 && need.Command != "" {
+			if cf, ok := confirmOf(k, need.Yes); ok && cf.Flag != "" {
+				run = "`" + need.Command + " " + cf.Flag + "`"
+			}
+		}
+		if t == tier.TierProtected || t == tier.TierDangerous {
+			t = tier.TierPerson
+		}
+	}
+	if need != nil && need.Yes != 0 && mayAskPerson(id.Caller) {
 		// Asked first, so a person is not asked for a change that will be
 		// refused anyway.
 		if oe := approved(k, need.Yes, req, need.Command); oe != nil {

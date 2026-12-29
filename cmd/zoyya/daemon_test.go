@@ -31,9 +31,24 @@ type fixture struct {
 // the command runs under sudo. It stops with the test.
 func serve(t *testing.T) fixture {
 	t.Helper()
+	return serveWith(t, "", func(int32) (string, bool) { return "", true })
+}
+
+// serveWith is serve with rules.toml written first (when rulesText is not
+// empty) and ancestors as zoyyad's look at the processes above a caller.
+func serveWith(t *testing.T, rulesText string, ancestors func(int32) (string, bool)) fixture {
+	t.Helper()
 	me := uint32(os.Geteuid())
 	base := t.TempDir()
 	paths := config.Paths{Dir: filepath.Join(base, "etc"), State: filepath.Join(base, "state")}
+	if rulesText != "" {
+		if err := os.MkdirAll(paths.Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.Dir, config.RulesFile), []byte(rulesText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg, err := config.New(context.Background(), config.Options{Paths: paths, Owner: me,
 		Record: func(context.Context, config.Change) error { return nil }})
 	if err != nil {
@@ -55,7 +70,7 @@ func serve(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	srv, err := daemon.New(daemon.Config{
-		Version: "0.1.0", Ancestors: func(int32) (string, bool) { return "", true }, Store: cfg, Audit: log, Paths: paths, Owner: me,
+		Version: "0.1.0", Ancestors: ancestors, Store: cfg, Audit: log, Paths: paths, Owner: me,
 		PeerOf: func(c net.Conn) (transport.Peer, error) {
 			p, err := transport.PeerOf(c)
 			p.UID = 0
