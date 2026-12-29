@@ -44,9 +44,10 @@ A module that fails the check is not added. Do not edit the notices file or the 
 
 - A tag starts `.github/workflows/release.yml`. It takes two forms:
   - `vX.Y.Z` is a release. Its packages carry the version `X.Y.Z`.
-  - `vX.Y.Z-rc.N` is a release candidate. Its packages carry `X.Y.Z~rcN`
-    (`zoyya_0.5.0~rc1_amd64.deb`), which apt and dnf order before `X.Y.Z`,
-    so the release upgrades a candidate.
+  - `vX.Y.Z-rc.N` is a release candidate. Its packages carry the version
+    `X.Y.Z~rcN`, which apt and dnf order before `X.Y.Z`, so the release
+    upgrades a candidate. Its files are named `X.Y.Z-rc.N`
+    (`zoyya_0.5.0-rc.1_amd64.deb`), since GitHub may rename a `~` in an upload.
 - `packaging/tag-version.sh` maps a tag to its version and refuses any other
   tag form.
 - The workflow builds the packages, attests them and leaves a draft release.

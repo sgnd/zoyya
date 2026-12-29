@@ -2,12 +2,16 @@
 
 All notable changes to Zoyya are listed here.
 
-## Unreleased
+## v0.5.0-rc.1
+
+The first release candidate of v0.5.0: managed devices, bytes per program, connections by country, and the command line built on macOS and Windows. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
 
 ### ✨ New
 
 - **Managed devices:** `zoyya service management add` links a device to a policy file a company admin signs, with an enrol file (`--enrol FILE`) or a place and at least two admin public keys (`--policy FILE|URL --admin-key main.pub,backup.pub`), and `--ownership company|personal`. It is person-only. `show`, `status`, `update`, `check` and `remove` complete the area. `zoyyad` pulls the policy daily; when its place is down the held policy stays in force. On a managed device `service stop`, `service uninstall` and a second `add` answer the new code `MANAGED_LOCKED` (exit 6), which also replaces `SERVICE_DENIED` for a local change to a managed rule or setting; a check that finds no fresh policy answers the new code `MANAGED_UNREACHABLE` (exit 4). The policy fetch is a new network call, listed in the README under "What Zoyya sends or fetches". `show` prints the limit of management and, under it, what this release does not do yet: it sends no report, and on macOS the rules block nothing. The README has a table of what a standard and an admin account can change on each system.
 - **Device key:** the first `zoyya service management add` makes a signing key of the device (Ed25519 and ML-DSA-65 together), root's and mode 600 in zoyya's state folder. It never leaves the device and is kept when management ends. `zoyya service management show` and `status` print its fingerprint, and `-o json` adds its public text. It signs nothing yet.
+- **The command line on macOS and Windows:** CI builds and tests `zoyya` on macOS and Windows. It can be built from source there; no package is published, and the sensor does not run there yet, which `zoyya doctor` says.
+- **The agent skill:** `skills/zoyya/SKILL.md` tells an AI agent how to use Zoyya, in the form of the Komando and Cops skills, true to the commands built.
 - **Bytes per program:** `zoyya connection traffic list` lists the bytes your programs sent and received, per minute, hour or day, and `--group program` sums them per program. On Linux the sensor counts each socket's bytes in the kernel and `zoyyad` writes them every 15 seconds. You read your own account's bytes, as with `zoyya connection list`; root reads every account's.
 - **Connections by country:** `zoyya connection list --group country` counts the connections per country of their address, the largest first. The country is where the address is registered or routed, not where a person is. It comes from DB-IP's IP to Country Lite database, which the deb and rpm now install under `/usr/share/zoyya/`; Zoyya looks nothing up over the network. Without the database every address is `unknown`, and `zoyya doctor` says the database is missing. IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
 - **At most 64 drops per process:** a process whose flows were dropped 64 times in 10 seconds has its further new flows of those 10 seconds to a destination it was already denied dropped at once, without a decision, so one program the rules hold back cannot keep the queue busy for others. Its flows to other destinations are still decided, so an allowed host stays reachable. These drops are counted in one row per account every 10 seconds.
@@ -18,6 +22,7 @@ All notable changes to Zoyya are listed here.
 
 ### 🔧 Changed
 
+- **Release candidates:** a tag `vX.Y.Z-rc.N` publishes a prerelease that is never Latest. Its packages carry the version `X.Y.Z~rcN`, so a later `X.Y.Z` installs over it, and its files are named `X.Y.Z-rc.N`.
 - **The log moves to version 3:** the traffic table gets an account column, so each account's bytes are kept apart. `zoyyad` copies the log to `zoyya.db-v2` before it moves it. A `zoyyad` of an older release refuses a log of version 3; to go back, put `zoyya.db-v2` back in its place, which loses what was logged since.
 - **Every rule has a stable id:** `zoyyad` gives each rule without an id one (`r-` and 16 hex digits) and writes it into `rules.toml`, once, also for a file from before ids. `rule edit`, `rule remove`, their undo lines and their hints name a rule by its id, so removing a rule above it never moves them onto another rule. A hand edit that leaves out a kept rule's id keeps it. New ids are 16 hex digits in place of 8.
 
