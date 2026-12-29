@@ -541,8 +541,8 @@ func wouldNeed(k tier.Key, t, yes tier.Tier, id Identity) []string {
 	if tier.AdminOf(k) && !id.Admin {
 		need = append(need, "admin rights")
 	}
-	// A caller that may be an AI agent cannot open a confirm tier with a
-	// flag (see authorise): it needs the person, as the person tier does.
+	// For a caller that may be an AI agent, the protected and dangerous
+	// tiers are person tier (see authorise).
 	if !mayAskPerson(id.Caller) && (t == tier.TierProtected || t == tier.TierDangerous || t == tier.TierPerson) {
 		t, yes = tier.TierPerson, 0
 	}

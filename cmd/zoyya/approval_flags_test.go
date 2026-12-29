@@ -11,13 +11,12 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 )
 
-// TestAnAgentWithEveryApprovalFlagOpensNoConfirmTier runs real commands
-// through the CLI and a real zoyyad that finds an AI agent above the caller.
-// With --yes, --allow-dangerous and --reveal all set, every confirm tier
-// stops with NEEDS_PERSON (the safety tier, which has no check yet, with
-// TIER_MISSING), rules.toml does not change, and the hint sends the agent to
-// its person, never to a flag.
-func TestAnAgentWithEveryApprovalFlagOpensNoConfirmTier(t *testing.T) {
+// TestConfirmTiersFollowThePersonCheck runs real commands through the CLI
+// and a real zoyyad that finds an AI agent above the caller, with --yes,
+// --allow-dangerous and --reveal set. Each confirm tier answers
+// NEEDS_PERSON (the safety tier, which has no check yet, TIER_MISSING),
+// rules.toml stays the same, and the hint names the person.
+func TestConfirmTiersFollowThePersonCheck(t *testing.T) {
 	rulesText := "[[rule]]\nid = \"allow-kept\"\nhost = \"kept.example\"\naction = \"allow\"\nprotected = true\n\n" +
 		"[[rule]]\nid = \"deny-curl\"\nprogram = \"/usr/bin/curl\"\naction = \"deny\"\n" +
 		strings.Repeat("\n[[rule]]\nhost = \"a.example\"\naction = \"allow\"\n", 4)
@@ -46,7 +45,7 @@ func TestAnAgentWithEveryApprovalFlagOpensNoConfirmTier(t *testing.T) {
 		code, stdout, stderr := runCmd(t, f.sock, append(c.args, all...)...)
 		ok, _, _, errCode := envelopeOf(t, stdout)
 		if ok || code == 0 {
-			t.Errorf("%s: %v ran for an agent with every flag: %s %s", c.tier, c.args, stdout, stderr)
+			t.Errorf("%s: %v ran for an agent caller: %s %s", c.tier, c.args, stdout, stderr)
 			continue
 		}
 		if c.want != "" && errCode != c.want {

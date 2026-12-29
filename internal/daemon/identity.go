@@ -76,11 +76,10 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			run = "`" + need.Command + "`"
 		}
 	}
-	// An approval flag says a person said yes, and only a caller that may be
-	// a person can say that. For a caller that may be an AI agent, a confirm
-	// tier that a flag would open is a person-tier call: no flag is read,
-	// and the agent is told to ask its person.
-	// The command the person is told to run carries the flag it needs.
+	// An approval flag stands for a person's yes, so it is read only from a
+	// caller that may be a person. For a caller that may be an AI agent, the
+	// protected and dangerous tiers are person tier: the person runs the
+	// command, and the hint names it with the flag it needs.
 	if !mayAskPerson(id.Caller) {
 		if need != nil && need.Yes != 0 && need.Command != "" {
 			if cf, ok := confirmOf(k, need.Yes); ok && cf.Flag != "" {
