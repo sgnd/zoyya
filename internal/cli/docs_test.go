@@ -424,12 +424,14 @@ func TestReadmeNamesTheNewestRelease(t *testing.T) {
 // Every part that is not built names a release after the newest one in the
 // changelog, so the agent field `release` never promises a part that a
 // published release lacks. It fails when a release catches up with a promise.
+// A release candidate vX.Y.Z-rc.N counts as release vX.Y.Z: what it lacks,
+// the final vX.Y.Z lacks too.
 func TestNotBuiltPartsNameALaterRelease(t *testing.T) {
 	cl, err := os.ReadFile("../../CHANGELOG.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^## (v[0-9]+\.[0-9]+\.[0-9]+)$`).FindSubmatch(cl)
+	m := regexp.MustCompile(`(?m)^## (v[0-9]+\.[0-9]+\.[0-9]+)(?:-rc\.[0-9]+)?$`).FindSubmatch(cl)
 	if m == nil {
 		t.Fatal("CHANGELOG.md has no release section")
 	}
