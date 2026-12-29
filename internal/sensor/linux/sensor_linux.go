@@ -138,6 +138,8 @@ type liveMaps struct {
 	execMisses          *ebpf.Map
 	execShareUID        *ebpf.Map
 	sockMap, execMap    *ebpf.Map
+	sockDropped         *ebpf.Map
+	udpReleased         *ebpf.Map
 	unmarkedFull        *ebpf.Map
 	dnsLost, dnsDropped *ebpf.Map
 	fail                *ebpf.Map  // Beat writes it
@@ -200,7 +202,8 @@ func (s *Sensor) Checks() []sensor.Check {
 		// Under the lock: Run closes the maps only after it took them away
 		// from here.
 		checks = append(checks, lostCheck(perCPUSum(m.connLost, 0)), lostProcCheck(perCPUSum(m.procLost, 0)),
-			sendSkippedCheck(perCPUSum(m.sendSkipped, 0)), m.execCheck(), dnsLostCheck(perCPUSum(m.dnsLost, 0)))
+			sendSkippedCheck(perCPUSum(m.sendSkipped, 0)), m.execCheck(), dnsLostCheck(perCPUSum(m.dnsLost, 0)),
+			sockDroppedCheck(perCPUSum(m.sockDropped, 0)))
 	}
 	if s.names != nil {
 		gave, ign := s.names.Counts()
@@ -247,6 +250,7 @@ type objectMaps struct {
 	execMap, execUIDs        *ebpf.Map
 	execMisses, execShareUID *ebpf.Map
 	sockMap, sockBytes       *ebpf.Map
+	sockDropped, udpReleased *ebpf.Map
 	kernelMarks, unmarked    *ebpf.Map
 	unmarkedFull             *ebpf.Map
 	dnsEvents, dnsLost       *ebpf.Map
@@ -266,6 +270,7 @@ func mapsOf(coll *ebpf.Collection) (objectMaps, error) {
 		connLostTimeMap: &m.connLostTime,
 		execMapName:     &m.execMap, execAccountsName: &m.execUIDs, execMissesName: &m.execMisses, execShareUIDName: &m.execShareUID,
 		sockMapName: &m.sockMap, sockBytesName: &m.sockBytes, sendSkippedMap: &m.sendSkipped,
+		sockDroppedName: &m.sockDropped, udpReleasedName: &m.udpReleased,
 		kernelMarksName: &m.kernelMarks, unmarkedName: &m.unmarked, unmarkedFullName: &m.unmarkedFull,
 		dnsEventsMap: &m.dnsEvents, dnsLostMap: &m.dnsLost, failMapName: &m.fail, failDNSMapName: &m.failDNS,
 		dnsResolversMap: &m.dnsResolvers, dnsFilterMap: &m.dnsFilter, dnsDroppedMap: &m.dnsDropped,
@@ -531,6 +536,7 @@ func (s *Sensor) run(ctx context.Context, sink sensor.Sink) error {
 	s.mu.Lock()
 	s.live = &liveMaps{connLost: m.connLost, procLost: m.procLost, connLostTime: m.connLostTime, sendSkipped: m.sendSkipped,
 		execMisses: m.execMisses, execShareUID: m.execShareUID, sockMap: m.sockMap, execMap: m.execMap,
+		sockDropped: m.sockDropped, udpReleased: m.udpReleased,
 		unmarkedFull: m.unmarkedFull, dnsLost: m.dnsLost, dnsDropped: m.dnsDropped, fail: m.fail, failDNS: m.failDNS, failDNSAt: time.Now(), kernelUDP: kernelUDP, seedMissed: missed}
 	s.mu.Unlock()
 	defer func() { // before coll.Close closes the maps
@@ -785,14 +791,20 @@ func (s *Sensor) countUntil(ctx context.Context, m *ebpf.Map, own *sockOwners, s
 // which watched sockets are gone, then gives sink the ones the counts
 // prove sent nothing (sensor.SilentSink).
 func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, silent *silentWatch, sink sensor.TrafficSink) error {
-	var closed map[uint64]bool
+	var (
+		closed   map[uint64]bool
+		drops    uint64
+		dropsErr error
+	)
 	if silent != nil {
 		closed = make(map[uint64]bool)
 		for _, c := range silent.cookies() {
-			if s.socketGone(c) {
+			if s.released(c) {
 				closed[c] = true
 			}
 		}
+		// After the lookups: a drop counted by then taints the sockets.
+		drops, dropsErr = s.sockDrops()
 	}
 	counts := make(map[uint64]byteCount)
 	var (
@@ -806,8 +818,8 @@ func (s *Sensor) readTraffic(m *ebpf.Map, d *byteDeltas, own *sockOwners, silent
 	if err := it.Err(); err != nil {
 		return err
 	}
-	if silent != nil {
-		if quiet := silent.settle(closed, counts, len(counts) >= sockBytesFull, time.Now()); len(quiet) > 0 {
+	if silent != nil && dropsErr == nil {
+		if quiet := silent.settle(drops, closed, counts, len(counts) >= sockBytesFull, time.Now()); len(quiet) > 0 {
 			if ss, ok := sink.(sensor.SilentSink); ok {
 				ss.Silent(quiet)
 			}
@@ -941,18 +953,28 @@ func (s *Sensor) read(rd *ringbuf.Reader, recs *records) error {
 	}
 }
 
-// socketGone tells that the sock map holds no entry for cookie: the socket
-// was released, or the LRU dropped it. A lookup that fails otherwise, or a
-// sensor that does not run, proves nothing and gives false. It reads the
-// map only, unlike Socket, which proves the program too.
-func (s *Sensor) socketGone(cookie uint64) bool {
-	var e sockEntry
+// released tells that the sock_release program saw the UDP socket with
+// cookie released, and takes the cookie out of the map. A missing cookie,
+// a failed lookup or a sensor that does not run proves nothing: false.
+func (s *Sensor) released(cookie uint64) bool {
+	var v uint8
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live == nil || s.live.udpReleased.Lookup(cookie, &v) != nil {
+		return false
+	}
+	_ = s.live.udpReleased.Delete(cookie) // a cookie left behind is dropped by the LRU
+	return true
+}
+
+// sockDrops is the count of sock map drops since the programs were loaded.
+func (s *Sensor) sockDrops() (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.live == nil {
-		return false
+		return 0, errNotRunning
 	}
-	return errors.Is(s.live.sockMap.Lookup(cookie, &e), ebpf.ErrKeyNotExist)
+	return perCPUSum(s.live.sockDropped, 0)
 }
 
 // errNotRunning: the sensor's programs are not attached, so the kernel

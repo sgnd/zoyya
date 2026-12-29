@@ -647,6 +647,30 @@ struct {
 	struct sock_entry *value;
 } sock_map SEC(".maps");
 
+// sock_dropped counts, per CPU, the TCP and UDP sockets whose sock map
+// entry was gone when they were released: the LRU dropped it (or the socket
+// was made before the programs and never connected). A drop is counted when
+// its socket is released, so the count lags the drop.
+struct {
+	int (*type)[BPF_MAP_TYPE_PERCPU_ARRAY];
+	int (*max_entries)[1];
+	__u32 *key;
+	__u64 *value;
+} sock_dropped SEC(".maps");
+
+// The released map holds this many sockets.
+#define UDP_RELEASED_SIZE 16384
+
+// udp_released: the cookie of each UDP socket the sock_release program saw
+// released. The daemon removes a cookie once it read it. An LRU: a dropped
+// cookie only leaves a socket not proven closed.
+struct {
+	int (*type)[BPF_MAP_TYPE_LRU_HASH];
+	int (*max_entries)[UDP_RELEASED_SIZE];
+	__u64 *key;
+	__u8 *value;
+} udp_released SEC(".maps");
+
 // kernel_marks marks each kernel socket a connect or send program saw. The
 // mark lives and dies with the socket, and nothing evicts it.
 struct {
@@ -1668,8 +1692,18 @@ SEC("cgroup/sock_release")
 int zoyya_sock_release(struct bpf_sock *ctx)
 {
 	__u64 cookie = bpf_get_socket_cookie(ctx);
+	__u32 zero = 0;
+	__u64 *n;
+	__u8 one = 1;
 
-	bpf_map_delete_elem(&sock_map, &cookie);
+	if (ctx->protocol == IPPROTO_UDP)
+		bpf_map_update_elem(&udp_released, &cookie, &one, BPF_ANY);
+	if (bpf_map_delete_elem(&sock_map, &cookie) != 0 &&
+	    (ctx->protocol == IPPROTO_TCP || ctx->protocol == IPPROTO_UDP)) {
+		n = bpf_map_lookup_elem(&sock_dropped, &zero);
+		if (n)
+			*n += 1;
+	}
 	return 1;
 }
 
