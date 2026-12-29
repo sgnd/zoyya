@@ -453,3 +453,12 @@ type NamesData struct {
 	Complete bool   `json:"complete"`
 	Message  string `json:"message"`
 }
+
+// The limits zoyyad holds each account's calls to, which `zoyya schema`
+// states so a caller can pace itself. A call past them is refused with
+// SERVICE_DENIED and changes nothing.
+const (
+	RatePerSecond   = 20 // requests of one account a second, over time
+	RateBurst       = 40 // requests of one account at once, on top of none before
+	ConnsPerAccount = 8  // open connections of one account
+)

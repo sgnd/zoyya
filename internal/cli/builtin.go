@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/tier"
 )
@@ -221,5 +222,13 @@ func runSchema(c call) (Result, *out.Error) {
 		"envelope":     schemaEnvelope,
 		"exit_codes":   schemaExitCodes,
 		"error_codes":  codes,
+		"request_limit": map[string]any{
+			"per_second":       api.RatePerSecond,
+			"burst":            api.RateBurst,
+			"open_connections": api.ConnsPerAccount,
+			"error_code":       out.ServiceDenied,
+			"meaning": "zoyyad takes per_second calls a second from one account, in bursts of up to burst, " +
+				"over at most open_connections connections at once; a call past that answers error_code and changes nothing",
+		},
 	}, Text: text.String()}, nil
 }

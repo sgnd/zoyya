@@ -117,13 +117,13 @@ type Config struct {
 // named beside it; a negative one, or a MaxConns of 1, is refused by New.
 type Limits struct {
 	MaxConns           int           // open connections in all: 64
-	MaxConnsPerAccount int           // open connections of one account: 8
+	MaxConnsPerAccount int           // open connections of one account: api.ConnsPerAccount
 	RequestTimeout     time.Duration // to send the request after connecting: 10s
 	HandlerTimeout     time.Duration // for the handler to answer: 10s
 	WriteTimeout       time.Duration // to take the answer: 10s
 	ShutdownGrace      time.Duration // for requests in flight at shutdown: 5s
-	RatePerSecond      float64       // requests of one account per second: 20
-	RateBurst          int           // requests of one account at once: 40
+	RatePerSecond      float64       // requests of one account per second: api.RatePerSecond
+	RateBurst          int           // requests of one account at once: api.RateBurst
 }
 
 func (l Limits) withDefaults() (Limits, error) {
@@ -142,8 +142,8 @@ func (l Limits) withDefaults() (Limits, error) {
 		}
 	}
 	def(&l.MaxConns, 64)
-	def(&l.MaxConnsPerAccount, 8)
-	def(&l.RateBurst, 40)
+	def(&l.MaxConnsPerAccount, api.ConnsPerAccount)
+	def(&l.RateBurst, api.RateBurst)
 	defDur(&l.RequestTimeout, 10*time.Second)
 	defDur(&l.HandlerTimeout, 10*time.Second)
 	defDur(&l.WriteTimeout, 10*time.Second)
@@ -152,7 +152,7 @@ func (l Limits) withDefaults() (Limits, error) {
 		return Limits{}, errors.New("MaxConns must be 2 or more: one place is kept for root")
 	}
 	if l.RatePerSecond == 0 {
-		l.RatePerSecond = 20
+		l.RatePerSecond = api.RatePerSecond
 	}
 	return l, nil
 }

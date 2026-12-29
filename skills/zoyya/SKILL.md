@@ -17,7 +17,10 @@ the record of changes.
 1. `zoyya schema -o json`: every command with its tier, admin need and
    release. Only the commands this skill names under "Commands" are built;
    every other one answers `NOT_BUILT` (exit 1). Do not plan work around
-   them.
+   them. Its `request_limit` is how many calls `zoyyad` takes from one
+   account: past it a call answers `SERVICE_DENIED` and changes nothing.
+   Pace many calls (one `connection show` per row) under that rate, and
+   run a refused read again after a pause.
 2. `zoyya status -o json`: whether `zoyyad` runs, the mode in force, the
    rules in force, and who `zoyyad` takes you for.
 3. `zoyya COMMAND --help` whenever you are unsure about a flag.
