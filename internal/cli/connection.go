@@ -425,6 +425,15 @@ func rowsText(d listData, args api.ConnectionListArgs, limit int) string {
 	return b.String()
 }
 
+// lastVerdictText is a group's last verdict and what gave it, as "deny by
+// rule"; a dash when the daemon sent none.
+func lastVerdictText(g api.ConnectionGroup) string {
+	if g.LastVerdict == "" {
+		return "-"
+	}
+	return plain(g.LastVerdict) + " by " + plain(g.LastDecidedBy)
+}
+
 func accountsNote(accounts string) string {
 	if accounts == api.AccountsOwn {
 		return "Only your account's connections are shown; with sudo, every account's.\n"
@@ -437,9 +446,9 @@ func groupsText(d groupData, limit int) string {
 	if len(d.Groups) == 0 {
 		b.WriteString("No connection matches.\n")
 	} else {
-		fmt.Fprintf(&b, "%11s  %-19s  %s\n", "CONNECTIONS", "LAST SEEN", strings.ToUpper(d.Group))
+		fmt.Fprintf(&b, "%11s  %-19s  %-13s  %s\n", "CONNECTIONS", "LAST SEEN", "LAST VERDICT", strings.ToUpper(d.Group))
 		for _, g := range d.Groups {
-			fmt.Fprintf(&b, "%11d  %-19s  %s\n", g.Count, localTime(g.LastSeenAt), plain(g.Key))
+			fmt.Fprintf(&b, "%11d  %-19s  %-13s  %s\n", g.Count, localTime(g.LastSeenAt), lastVerdictText(g), plain(g.Key))
 		}
 	}
 	if d.More {

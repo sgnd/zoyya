@@ -237,16 +237,18 @@ func TestConnectionListPassesTheDaemonsRefusal(t *testing.T) {
 func TestConnectionListGroups(t *testing.T) {
 	d := pages(
 		api.ConnectionListData{Accounts: "all", Group: "domain", More: true,
-			Groups: []api.ConnectionGroup{{Key: "example.com", Count: 1200, LastSeenAt: "2026-12-01T09:00:00Z"}}},
+			Groups: []api.ConnectionGroup{{Key: "example.com", Count: 1200, LastSeenAt: "2026-12-01T09:00:00Z",
+				LastVerdict: "deny", LastDecidedBy: "rule"}}},
 		api.ConnectionListData{Accounts: "all", Group: "domain",
 			Groups: []api.ConnectionGroup{{Key: "bad\x07.example", Count: 3, LastSeenAt: "2026-12-01T09:00:00Z"}}},
 	)
 	r := runWith(t, d, true, caller.Person, "connection", "list", "--group", "domain")
 	at := localTime("2026-12-01T09:00:00Z")
+	// A group a zoyyad before last_verdict sent shows a dash.
 	want := "" +
-		"CONNECTIONS  LAST SEEN            DOMAIN\n" +
-		"       1200  " + at + "  example.com\n" +
-		"          3  " + at + "  bad?.example\n"
+		"CONNECTIONS  LAST SEEN            LAST VERDICT   DOMAIN\n" +
+		"       1200  " + at + "  deny by rule   example.com\n" +
+		"          3  " + at + "  -              bad?.example\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("exit %d\n%s\nwant\n%s", r.code, r.stdout, want)
 	}
@@ -259,14 +261,14 @@ func TestConnectionListGroups(t *testing.T) {
 // credit where results show) and what a country means, in text and JSON.
 func TestConnectionListGroupByCountry(t *testing.T) {
 	page := api.ConnectionListData{Accounts: "all", Group: "country",
-		Groups: []api.ConnectionGroup{{Key: "US", Count: 4, LastSeenAt: "2026-12-01T09:00:00Z"},
-			{Key: "unknown", Count: 2, LastSeenAt: "2026-12-01T09:00:00Z"}}}
+		Groups: []api.ConnectionGroup{{Key: "US", Count: 4, LastSeenAt: "2026-12-01T09:00:00Z", LastVerdict: "allow", LastDecidedBy: "mode"},
+			{Key: "unknown", Count: 2, LastSeenAt: "2026-12-01T09:00:00Z", LastVerdict: "held", LastDecidedBy: "fail"}}}
 	r := runWith(t, pages(page), true, caller.Person, "connection", "list", "--group", "country")
 	at := localTime("2026-12-01T09:00:00Z")
 	want := "" +
-		"CONNECTIONS  LAST SEEN            COUNTRY\n" +
-		"          4  " + at + "  US\n" +
-		"          2  " + at + "  unknown\n" +
+		"CONNECTIONS  LAST SEEN            LAST VERDICT   COUNTRY\n" +
+		"          4  " + at + "  allow by mode  US\n" +
+		"          2  " + at + "  held by fail   unknown\n" +
 		"A country is where an address is registered or routed, not where a person is.\n" +
 		"IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.\n"
 	if r.code != 0 || r.stdout != want {

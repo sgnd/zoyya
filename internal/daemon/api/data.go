@@ -324,6 +324,10 @@ type ConnectionGroup struct {
 	// FirstSeenAt and LastSeenAt are the times of its first and last row.
 	FirstSeenAt string `json:"first_seen_at"`
 	LastSeenAt  string `json:"last_seen_at"`
+	// LastVerdict and LastDecidedBy are the verdict and decided_by of its
+	// last row: the one seen last, the higher id on a tie.
+	LastVerdict   string `json:"last_verdict"`
+	LastDecidedBy string `json:"last_decided_by"`
 }
 
 // ConnectionShowArgs are the arguments of `connection show`: the id of a

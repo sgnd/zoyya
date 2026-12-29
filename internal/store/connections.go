@@ -630,11 +630,29 @@ func init() {
 		})
 }
 
+// lastOfGroup is the SQL of one text per group that orders as its rows'
+// last_seen_at, then id, and ends in the verdict and decided_by of that row:
+// its max is the group's last row. Times are of one fixed width, the id is
+// padded, and neither verdict nor decided_by holds a space (the table's
+// checks), so the text compares as the row's place and splitLast cuts it.
+const lastOfGroup = "max(c.last_seen_at || ' ' || printf('%020d', c.id) || ' ' || c.verdict || ' ' || c.decided_by)"
+
+// splitLast sets g's last verdict and decided_by from a lastOfGroup text.
+func (g *ConnectionGroup) splitLast(last string) {
+	f := strings.Fields(last)
+	if len(f) == 4 {
+		g.LastVerdict, g.LastDecidedBy = f[2], f[3]
+	}
+}
+
 // ConnectionGroup counts the rows of one program, domain or server.
 type ConnectionGroup struct {
 	Key         string
 	Count       int64
 	First, Last string // seen_at of the first and the last row
+	// LastVerdict and LastDecidedBy are the verdict and decided_by of the
+	// row seen last (by last_seen_at, then the higher id).
+	LastVerdict, LastDecidedBy string
 }
 
 // GroupPage is one page of ConnectionGroups.
@@ -664,7 +682,7 @@ func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by stri
 	var page GroupPage
 	err = s.readTx(ctx, func(tx *sql.Tx) error {
 		w, args := q.where()
-		rows, err := tx.QueryContext(ctx, "SELECT "+key+", sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at)"+
+		rows, err := tx.QueryContext(ctx, "SELECT "+key+", sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at), "+lastOfGroup+
 			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+
 			" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ? OFFSET ?", append(args, q.Limit+1, offset)...)
 		if err != nil {
@@ -678,9 +696,11 @@ func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by stri
 				break
 			}
 			var g ConnectionGroup
-			if err := rows.Scan(&g.Key, &g.Count, &g.First, &g.Last); err != nil {
+			var last string
+			if err := rows.Scan(&g.Key, &g.Count, &g.First, &g.Last, &last); err != nil {
 				return err
 			}
+			g.splitLast(last)
 			page.Groups = append(page.Groups, g)
 			size += 96 + len(g.Key)
 		}
@@ -706,22 +726,24 @@ func (s *Store) ConnectionCountries(ctx context.Context, q ConnectionQuery, coun
 		return GroupPage{}, errors.New("the offset is negative")
 	}
 	byKey := map[string]*ConnectionGroup{}
+	lastOf := map[string]string{} // the lastOfGroup text of each country
 	err = s.readTx(ctx, func(tx *sql.Tx) error {
 		w, args := q.where()
-		rows, err := tx.QueryContext(ctx, "SELECT c.ip, sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at)"+
+		rows, err := tx.QueryContext(ctx, "SELECT c.ip, sum(c.repeat_count), min(c.seen_at), max(c.last_seen_at), "+lastOfGroup+
 			" FROM connections c JOIN programs p ON p.id = c.program_id"+w+" GROUP BY 1", args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var ip string
+			var ip, last string
 			var g ConnectionGroup
-			if err := rows.Scan(&ip, &g.Count, &g.First, &g.Last); err != nil {
+			if err := rows.Scan(&ip, &g.Count, &g.First, &g.Last, &last); err != nil {
 				return err
 			}
 			a, _ := netip.ParseAddr(ip) // the zero Addr when it does not parse
 			key := country(a)
+			lastOf[key] = max(lastOf[key], last)
 			if have := byKey[key]; have != nil {
 				have.Count += g.Count
 				have.First, have.Last = min(have.First, g.First), max(have.Last, g.Last)
@@ -736,7 +758,8 @@ func (s *Store) ConnectionCountries(ctx context.Context, q ConnectionQuery, coun
 		return GroupPage{}, err
 	}
 	all := make([]ConnectionGroup, 0, len(byKey))
-	for _, g := range byKey {
+	for key, g := range byKey {
+		g.splitLast(lastOf[key])
 		all = append(all, *g)
 	}
 	slices.SortFunc(all, func(a, b ConnectionGroup) int {
