@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -56,6 +57,21 @@ func TestParsePublicKeyRefuses(t *testing.T) {
 		if _, err := ParsePublicKey(s); err == nil {
 			t.Errorf("%s: a bad key was read", name)
 		}
+	}
+}
+
+// A key of the wrong size names the size it needs: 32 bytes of Ed25519 and
+// 1952 of ML-DSA-65 (FIPS 204) for a public key, two 32-byte seeds for a
+// private key.
+func TestKeySizeInTheRefusal(t *testing.T) {
+	short := base64.StdEncoding.EncodeToString(make([]byte, 30))
+	if _, err := ParsePublicKey(PublicKeyWord + " " + Alg + " " + short); err == nil ||
+		err.Error() != "a "+Alg+" public key is 1984 bytes, not 30" {
+		t.Fatalf("public: %v", err)
+	}
+	if _, err := ParsePrivateKey(PrivateKeyWord + " " + Alg + " " + short); err == nil ||
+		err.Error() != "a "+Alg+" private key is 64 bytes" {
+		t.Fatalf("private: %v", err)
 	}
 }
 

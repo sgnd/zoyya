@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +47,71 @@ func writePolicy(t *testing.T, dir string, data []byte) managed.Place {
 		t.Fatal(err)
 	}
 	return managed.Place(p)
+}
+
+// The bounds of a URL fetch: 30 seconds for the whole fetch, 10 for the TLS
+// handshake, 20 for the headers.
+func TestNewClient(t *testing.T) {
+	c := NewClient(nil)
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport %T", c.Transport)
+	}
+	if c.Timeout != 30*time.Second || tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 20*time.Second {
+		t.Fatalf("timeouts: whole %v, handshake %v, headers %v", c.Timeout, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+	if tr.Proxy != nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("proxy set or TLS below 1.2: %v", tr.TLSClientConfig.MinVersion)
+	}
+}
+
+// answer is a transport that answers 200 with body, whatever is asked.
+type answer func(*http.Request) io.ReadCloser
+
+func (a answer) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: a(r), Request: r, Header: http.Header{}}, nil
+}
+
+// cutBody gives its text, then ends cleanly once the request's context is
+// done: a body cut by a time bound that looks whole.
+type cutBody struct {
+	r    *http.Request
+	text []byte
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	if len(b.text) > 0 {
+		n := copy(p, b.text)
+		b.text = b.text[n:]
+		return n, nil
+	}
+	<-b.r.Context().Done()
+	return 0, io.EOF
+}
+
+func (b *cutBody) Close() error { return nil }
+
+func TestFetchURLTimeBoundOfTheClient(t *testing.T) {
+	place := managed.Place("https://policy.example/p")
+	t.Run("a client without a time bound reads the whole answer", func(t *testing.T) {
+		c := &http.Client{Transport: answer(func(*http.Request) io.ReadCloser { return io.NopCloser(strings.NewReader(string(policy))) })}
+		got, err := Fetcher{Client: c}.Fetch(context.Background(), place)
+		if err != nil || string(got) != string(policy) {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	})
+	t.Run("an answer cut by the bound is refused, not read as whole", func(t *testing.T) {
+		c := &http.Client{Timeout: 100 * time.Millisecond,
+			Transport: answer(func(r *http.Request) io.ReadCloser { return &cutBody{r: r, text: policy[:10]} })}
+		got, err := Fetcher{Client: c}.Fetch(context.Background(), place)
+		if err == nil {
+			t.Fatalf("got %q and no error", got)
+		}
+		wantCode(t, err, out.ManagedUnreachable)
+		if !strings.Contains(err.Error(), "broke off") {
+			t.Fatalf("err %v, want the answer to have broken off", err)
+		}
+	})
 }
 
 func TestFetchFile(t *testing.T) {

@@ -18,6 +18,8 @@ func TestParsePlace(t *testing.T) {
 		"https://example.com/zoyya/policy",
 		"https://example.com:8443/p?office=1",
 		"/etc/zoyya/managed/policy",
+		// A place of 2048 bytes, the bound.
+		"https://example.com/" + strings.Repeat("a", 2048-len("https://example.com/")),
 	} {
 		if p, err := ParsePlace(ok, folder); err != nil || string(p) != ok {
 			t.Errorf("%q: %v", ok, err)
@@ -27,6 +29,7 @@ func TestParsePlace(t *testing.T) {
 		"", "http://example.com/policy", "ftp://example.com/p", "https:///p", "https://user:pw@example.com/p",
 		"https://example.com/p#x", "/tmp/policy", "/etc/zoyya/managed/../rules.toml", "/etc/zoyya/managed/sub/p",
 		"policy", "/etc/zoyya/managed/p\n", strings.Repeat("a", 3000),
+		"https://example.com/" + strings.Repeat("a", 2049-len("https://example.com/")),
 	} {
 		_, err := ParsePlace(bad, folder)
 		wantCode(t, err, out.CodeUsage)
@@ -47,6 +50,14 @@ func TestParseEnrol(t *testing.T) {
 	if err != nil || e.Place != "https://example.com/p" || len(e.Keys) != 2 {
 		t.Fatalf("%+v %v", e, err)
 	}
+	// An enrol file of 64 KiB, the bound, is read.
+	full := enrol("https://example.com/p", a.Public().String(), b.Public().String())
+	full = append(full, '#')
+	full = append(full, strings.Repeat("x", 64<<10-len(full)-1)...)
+	full = append(full, '\n')
+	if _, err := ParseEnrol(full, folder); len(full) != 64<<10 || err != nil {
+		t.Fatalf("an enrol file of %d bytes: %v", len(full), err)
+	}
 	for name, c := range map[string]struct {
 		data []byte
 		code out.Code
@@ -66,6 +77,32 @@ func TestParseEnrol(t *testing.T) {
 			if strings.Contains(err.Error(), b.Marshal()) {
 				t.Fatal("the error repeats the private key")
 			}
+		})
+	}
+}
+
+func TestParseAdminKeys(t *testing.T) {
+	ks := newKeys(t, 17)
+	texts := make([]string, len(ks))
+	for i, k := range ks {
+		texts[i] = k.Public().String()
+	}
+	keys, err := ParseAdminKeys(texts[:16])
+	if err != nil || len(keys) != 16 {
+		t.Fatalf("16 keys, the most a device pins: %d keys, %v", len(keys), err)
+	}
+	for _, c := range []struct {
+		name  string
+		texts []string
+		want  string
+	}{
+		{"seventeen keys", texts, "not 17"},
+		{"a private key second", []string{texts[0], ks[1].Marshal()}, "admin key 2 is a private key"},
+		{"a damaged key second", []string{texts[0], texts[1][:60]}, "admin key 2: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := ParseAdminKeys(c.texts)
+			wantMessage(t, err, out.ManagedInvalid, c.want)
 		})
 	}
 }
@@ -137,6 +174,10 @@ func TestStale(t *testing.T) {
 	d := linked(t, a, b).WithLink(Linked{Ownership: OwnershipCompany, At: t0})
 	if d.Stale(t0.Add(StaleAfter)) || !d.Stale(t0.Add(StaleAfter+time.Second)) {
 		t.Fatal("staleness from the link time")
+	}
+	// A daily pull, stale after seven days.
+	if d.Stale(t0.Add(7*24*time.Hour)) || !d.Stale(t0.Add(7*24*time.Hour+time.Second)) {
+		t.Fatal("staleness is not seven days of daily pulls")
 	}
 	l := d.Linked()
 	l.Good = t0.Add(5 * 24 * time.Hour)
