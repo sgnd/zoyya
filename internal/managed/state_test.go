@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,15 @@ func TestLink(t *testing.T) {
 	t.Run("the same key twice", func(t *testing.T) {
 		_, err := Link(Sign(body("p1", 1, t0), a), pins(a, a))
 		wantCode(t, err, out.ManagedInvalid)
+	})
+	t.Run("sixteen keys, the most a device pins", func(t *testing.T) {
+		ks := newKeys(t, 17)
+		d, err := Link(Sign(body("p1", 1, t0), ks[0]), pins(ks[:16]...))
+		if err != nil || len(d.Keys()) != 16 {
+			t.Fatalf("16 keys: %v", err)
+		}
+		_, err = Link(Sign(body("p1", 1, t0), ks[0]), pins(ks...))
+		wantMessage(t, err, out.ManagedInvalid, "not 17")
 	})
 	t.Run("a policy no given key signed", func(t *testing.T) {
 		_, err := Link(Sign(body("p1", 1, t0), newKey(t)), pins(a, b))
@@ -143,6 +153,12 @@ func TestIssuedAtInTheFuture(t *testing.T) {
 	if _, err := dev.Apply(Sign(body("p2", 2, now.Add(maxSkew-time.Minute)), a)); err != nil {
 		t.Fatalf("a policy inside the skew: %v", err)
 	}
+	// The skew is ten minutes.
+	if _, err := Link(Sign(body("p1", 1, now.Add(9*time.Minute)), a), pins(a, b)); err != nil {
+		t.Fatalf("a policy issued nine minutes ahead: %v", err)
+	}
+	_, err := Link(Sign(body("p1", 1, now.Add(11*time.Minute)), a), pins(a, b))
+	wantMessage(t, err, out.ManagedInvalid, "after this device's clock")
 }
 
 func TestLoadRefusesAKeyTwice(t *testing.T) {
@@ -174,6 +190,7 @@ func TestExpired(t *testing.T) {
 	}{
 		{"no limit, years later", "", t0.Add(5 * 365 * 24 * time.Hour), false},
 		{"inside the limit", `policy-max-age = "30d"`, t0.Add(29 * 24 * time.Hour), false},
+		{"at the limit", `policy-max-age = "30d"`, t0.Add(30 * 24 * time.Hour), false},
 		{"past the limit", `policy-max-age = "30d"`, t0.Add(31 * 24 * time.Hour), true},
 		{"a clock set back before the floor, no limit", "", t0.Add(-time.Hour), true},
 		{"a clock set back before the floor, with a limit", `policy-max-age = "30d"`, t0.Add(-time.Hour), true},
@@ -237,6 +254,35 @@ func TestStateRoundTrip(t *testing.T) {
 		}
 		defer os.Chmod(p, 0o600)
 		if _, err := Load(dir, owner); !errors.Is(err, config.ErrUntrusted) {
+			t.Fatalf("err %v", err)
+		}
+	})
+	t.Run("sixteen pinned keys are read back", func(t *testing.T) {
+		ks := newKeys(t, 16)
+		d, err := Link(Sign(body("p1", 1, t0), ks[0]), pins(ks...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := stateDir(t)
+		if err := Save(dir, owner, d); err != nil {
+			t.Fatal(err)
+		}
+		if back, err := Load(dir, owner); err != nil || len(back.Keys()) != 16 {
+			t.Fatalf("load: %v", err)
+		}
+	})
+	t.Run("a damaged key is named by its place", func(t *testing.T) {
+		bad := stateDir(t)
+		s := stateJSON{Keys: []string{a.Public().String(), "x"}, Policy: string(Sign(body("p1", 1, t0), a)), Floor: t0,
+			Link: Linked{Ownership: OwnershipCompany}}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WritePrivate(bad, StateFile, raw, owner); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(bad, owner); err == nil || !strings.HasPrefix(err.Error(), StateFile+": key 2: ") {
 			t.Fatalf("err %v", err)
 		}
 	})

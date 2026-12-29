@@ -65,3 +65,25 @@ func wantCode(t *testing.T, err error, c out.Code) {
 		t.Fatalf("%s has no hint", c)
 	}
 }
+
+// wantMessage fails unless err is an *out.Error with code c whose message
+// holds part.
+func wantMessage(t *testing.T, err error, c out.Code, part string) {
+	t.Helper()
+	wantCode(t, err, c)
+	var e *out.Error
+	errors.As(err, &e)
+	if !strings.Contains(e.Message, part) {
+		t.Fatalf("message %q, want it to hold %q", e.Message, part)
+	}
+}
+
+// newKeys makes n signing keys.
+func newKeys(t testing.TB, n int) []*PrivateKey {
+	t.Helper()
+	ks := make([]*PrivateKey, n)
+	for i := range ks {
+		ks[i] = newKey(t)
+	}
+	return ks
+}

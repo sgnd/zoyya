@@ -95,6 +95,80 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// Each bound of a policy takes its limit and refuses one more: the file
+// size (1 MiB), the signatures (8), the admin text (128 bytes) and the keys
+// to pin (16).
+func TestParseBounds(t *testing.T) {
+	ks := newKeys(t, 17)
+	k := ks[0]
+	// sized is a policy signed by k of exactly n bytes: a comment fills it.
+	sized := func(n int) []byte {
+		head := len(Sign(body("p1", 1, t0), k))
+		return Sign(body("p1", 1, t0, "#"+strings.Repeat("x", n-head-2)), k)
+	}
+	admin := func(n int) []byte {
+		return Sign(bytes.Replace(body("p1", 1, t0), []byte("Example IT"), bytes.Repeat([]byte("a"), n), 1), k)
+	}
+	cases := []struct {
+		name string
+		make func(n int) []byte
+		max  int
+		want string
+	}{
+		{"size", sized, 1 << 20, "larger than"},
+		{"signatures", func(n int) []byte { return Sign(body("p1", 1, t0), ks[:n]...) }, 8, "more than 8 signatures"},
+		{"admin", admin, 128, "admin: up to 128 bytes"},
+		{"keys", func(n int) []byte { return Sign(body("p1", 1, t0, keysSection(ks[:n]...)), k) }, 16, "keys.admin must list"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			at := c.make(c.max)
+			if c.name == "size" && len(at) != c.max {
+				t.Fatalf("the file is %d bytes, want %d", len(at), c.max)
+			}
+			if _, err := Parse(at); err != nil {
+				t.Fatalf("at the bound: %v", err)
+			}
+			_, err := Parse(c.make(c.max + 1))
+			wantMessage(t, err, out.ManagedInvalid, c.want)
+		})
+	}
+}
+
+// A fault in [keys] names the entry, counted from 1.
+func TestParseNamesTheKeyEntry(t *testing.T) {
+	k := newKey(t)
+	pub := k.Public().String()
+	for _, c := range []struct {
+		name, keys, want string
+	}{
+		{"not text", "[keys]\nadmin = [\"" + pub + "\", 7]", "keys.admin 2 is not text"},
+		{"not a key", "[keys]\nadmin = [\"" + pub + "\", \"x\"]", "keys.admin 2: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Parse(Sign(body("p1", 1, t0, c.keys), k))
+			wantMessage(t, err, out.ManagedInvalid, c.want)
+		})
+	}
+}
+
+// Sign takes any body, also one shorter than the header it signs with.
+func TestSignAShortBody(t *testing.T) {
+	k := newKey(t)
+	data := Sign([]byte("x"), k)
+	lines := strings.Split(string(data), "\n")
+	if len(lines) != 4 || lines[0] != header || lines[2] != "" || lines[3] != "x" {
+		t.Fatalf("signed file %.120q", data)
+	}
+	s, err := parseSigLine(lines[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k.Public().verify(message(s.fp, []byte("x")), s.sig) {
+		t.Fatal("the signature of a short body does not check")
+	}
+}
+
 func TestSignatureCoversHeadAndKey(t *testing.T) {
 	a, b := newKey(t), newKey(t)
 	data := Sign(body("p1", 1, t0), a)
