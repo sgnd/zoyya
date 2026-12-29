@@ -81,6 +81,8 @@ check() {
 	shift
 	if "$@"; then ok "$name"; else fail "$name"; fi
 }
+# between LOW N HIGH: N is a number from LOW to HIGH.
+between() { [ "$2" -ge "$1" ] 2>/dev/null && [ "$2" -le "$3" ]; }
 deb_of() { echo "$dir/zoyya_${1}_${arch}.deb"; }
 rpm_of() { echo "$dir/zoyya-${1}-1.${rpmarch}.rpm"; }
 # healthy: the service answers, runs the installed file, and keeps the
@@ -132,7 +134,7 @@ check "the log of $pub holds $rows connection rows" [ "$rows" -gt 0 ]
 # pubv: the log version the published release writes.
 pubv=$(logq "PRAGMA user_version")
 check "the log of $pub is at version $pubv, at most the candidate's $candv" \
-	bash -c '[ "$1" -ge 1 ] && [ "$1" -le "$2" ]' _ "$pubv" "$candv"
+	between 1 "$pubv" "$candv"
 first=$(logq "SELECT min(seen_at) FROM connections")
 
 say "Copy zoyya.db before the upgrade, as the changelog says"
