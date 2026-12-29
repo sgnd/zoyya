@@ -26,6 +26,10 @@ aarch64) arch=arm64 rpmarch=aarch64 ;;
 esac
 unit=zoyyad.service
 failures=0
+# The log version of the candidate: the last migration of the schema it was
+# built from, so a new migration needs no change here.
+cand_log=$(grep -o 'schemaV[0-9]*}' "$(dirname "$0")/../internal/store/schema.go" | tail -n 1 | tr -dc 0-9)
+[ -n "$cand_log" ] || { echo "rehearse-published.sh: no log version in internal/store/schema.go" >&2; exit 2; }
 
 say() { printf '\n## %s\n' "$*"; }
 ok() { printf 'ok: %s\n' "$*"; }
@@ -140,7 +144,7 @@ deb) expect 0 apt-get install -y "$(deb_of "$cand")" ;;
 rpm) expect 0 dnf --disablerepo='*' install -y "$(rpm_of "$cand")" ;;
 esac
 healthy "$cand" no
-check "the log is at version 3" [ "$(logq "PRAGMA user_version")" = 3 ]
+check "the log is at version $cand_log" [ "$(logq "PRAGMA user_version")" = "$cand_log" ]
 check "the oldest connection row of $pub is still there" \
 	[ "$(logq "SELECT count(*) FROM connections WHERE seen_at <= '$first'")" -ge 1 ]
 check "the log keeps at least the $rows rows it had" \

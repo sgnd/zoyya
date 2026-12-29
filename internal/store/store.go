@@ -183,8 +183,10 @@ type Store struct {
 	// wall clock should be now.
 	opened time.Time
 	folds  map[foldKey]foldRow // owned by flushLoop
-	pmu    sync.Mutex          // guards last and skipping
-	last   PruneState
+	// sockets links each UDP socket to its rows, for Silent.
+	sockets socketRows
+	pmu     sync.Mutex // guards last and skipping
+	last    PruneState
 	// skipping says the last prune skipped for the clock.
 	skipping bool
 	// copyErr is why Open could not remove a copy from before a

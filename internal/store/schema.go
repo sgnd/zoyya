@@ -23,7 +23,7 @@ type migration struct {
 
 // migrations are the steps in order, forward only. A step stays until every
 // install has run it.
-var migrations = []migration{{1, schemaV1}, {2, schemaV2}, {3, schemaV3}}
+var migrations = []migration{{1, schemaV1}, {2, schemaV2}, {3, schemaV3}, {4, schemaV4}}
 
 // schemaV1 is the first layout. Times are UTC text, 2026-12-14T10:00:00Z.
 const schemaV1 = `
@@ -178,6 +178,15 @@ INSERT INTO traffic_v3 (bucket_at, bucket, program_id, up_bytes, down_bytes)
 DROP TABLE traffic;
 ALTER TABLE traffic_v3 RENAME TO traffic;
 CREATE INDEX traffic_account_bucket ON traffic (account, bucket, bucket_at);
+`
+
+// schemaV4 counts, on each connection row, the UDP connects of the row
+// whose socket closed with nothing sent (Store.Silent). A row whose every
+// repeat is such a connect is an address check: glibc connects a UDP socket
+// to each address of a name to sort them, and sends nothing. The column is
+// added in place; a row from before counts none.
+const schemaV4 = `
+ALTER TABLE connections ADD COLUMN silent_count INTEGER NOT NULL DEFAULT 0;
 `
 
 // checkMigrations refuses a list that is not 1, 2, 3 ... in order.
