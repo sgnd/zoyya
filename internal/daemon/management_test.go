@@ -108,13 +108,22 @@ func linkedFx(t *testing.T, extra func(*Config)) (*fx, *harness, adminKeys) {
 }
 
 func TestManagementAddLinksTheDevice(t *testing.T) {
-	f, h, _ := linkedFx(t, nil)
+	f, h, admin := linkedFx(t, nil)
 	if _, err := managed.Load(f.paths.State, me()); err != nil {
 		t.Fatalf("no managed state: %v", err)
 	}
 	rows := changeRows(f.rows())
 	if len(rows) != 2 || rows[0].Command != "service management add" || rows[1].StateAfter != "managed" {
 		t.Fatalf("rows %+v", rows)
+	}
+	// The pinned keys are numbered from 1, in the order given.
+	for _, want := range []string{
+		`"pinned-1":"` + admin.main.Public().Fingerprint() + `"`,
+		`"pinned-2":"` + admin.backup.Public().Fingerprint() + `"`,
+	} {
+		if !strings.Contains(string(rows[0].Args), want) {
+			t.Fatalf("args %s, want %s", rows[0].Args, want)
+		}
 	}
 	s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", true)))
 	if !s.Managed || s.Version != 1 || s.Stale || s.Expired || s.Result != "applied version 1" || s.NextPull == "" {
@@ -136,6 +145,33 @@ func TestManagementAddNeedsAPerson(t *testing.T) {
 				api.ManagementArgs{Policy: place, AdminKeys: admin.pub()}, agent)), out.NeedsPerson)
 			if _, err := managed.Load(f.paths.State, me()); err == nil {
 				t.Fatal("linked without a person")
+			}
+		})
+	}
+}
+
+// Without a person check, the hint names the command to run as root: the
+// policy and key form, or the enrol form, as given.
+func TestManagementAddNamesTheCommand(t *testing.T) {
+	f, admin := newFx(t, fxOpts{}), newAdmin(t)
+	place := f.putPolicy(policyAt(1, admin.main))
+	enrol := fmt.Sprintf("zoyya-enrol = 1\npolicy = %q\nadmin-keys = [%q, %q]\n", place, admin.pub()[0], admin.pub()[1])
+	h := start(t, f.config(nil), nil)
+	for _, c := range []struct {
+		name      string
+		args      api.ManagementArgs
+		want, not string
+	}{
+		{"policy and keys", api.ManagementArgs{Policy: place, AdminKeys: admin.pub()},
+			"sudo zoyya service management add --policy " + place + " --admin-key FILE,FILE --ownership company", "--enrol"},
+		{"enrol", api.ManagementArgs{Enrol: enrol},
+			"sudo zoyya service management add --enrol FILE --ownership company", "--admin-key"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := h.mustCall(mgmtReq("service management add", c.args, false))
+			wantCode(t, resp, out.NeedsPerson)
+			if !strings.Contains(resp.Error.Hint, c.want) || strings.Contains(resp.Error.Hint, c.not) {
+				t.Fatalf("hint %q, want %q", resp.Error.Hint, c.want)
 			}
 		})
 	}
@@ -296,6 +332,21 @@ func TestManagementUpdateKeepsTheHeldPolicyWhenTheSourceIsDown(t *testing.T) {
 	}
 }
 
+// The policy-max-age shows only when the policy sets one.
+func TestManagementStatusShowsTheMaxAge(t *testing.T) {
+	f, h, admin := linkedFx(t, nil)
+	if s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", false))); s.MaxAge != "" {
+		t.Fatalf("a policy without a policy-max-age shows %q", s.MaxAge)
+	}
+	at := time.Now().UTC().Truncate(time.Second).Add(-30 * time.Minute)
+	body := fmt.Sprintf("id = \"p2\"\nversion = 2\nissued-at = %q\nadmin = \"Example IT\"\npolicy-max-age = \"30d\"\n", at.Format(time.RFC3339))
+	f.putPolicy(managed.Sign([]byte(body), admin.main))
+	decodeData[api.ManagementData](t, h.mustCall(request("service management update", false)))
+	if s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", false))); s.MaxAge != "720h0m0s" {
+		t.Fatalf("max age %q, want 30 days", s.MaxAge)
+	}
+}
+
 func TestManagementCheckFailsWhenStale(t *testing.T) {
 	_, h, _ := linkedFx(t, nil)
 	decodeData[api.ManagementData](t, h.mustCall(request("service management check", true)))
@@ -309,6 +360,10 @@ func TestManagementRemoveEndsManagement(t *testing.T) {
 	d := decodeData[api.ManagementData](t, h.mustCall(request("service management remove", false)))
 	if d.Managed {
 		t.Fatalf("%+v", d)
+	}
+	rows := changeRows(f.rows())
+	if r := rows[len(rows)-2]; r.Command != "service management remove" || string(r.Args) != `{"version":"1"}` {
+		t.Fatalf("remove row %s %s", r.Command, r.Args)
 	}
 	if n := len(f.cfg.Current().ManagedRules().Rules); n != 0 {
 		t.Fatalf("%d managed rules in force after remove", n)
@@ -389,6 +444,63 @@ func TestImportOnAManagedDeviceLeavesManagementAlone(t *testing.T) {
 	s := decodeData[api.ManagementData](t, h.mustCall(request("service management status", false)))
 	if !s.Managed || s.Version != 1 {
 		t.Fatalf("status %+v", s)
+	}
+}
+
+// A check interval of zero or less is an hour: the loop runs and ends with
+// its context.
+func TestRunPullsWithoutACheckInterval(t *testing.T) {
+	srv, err := New(newFx(t, fxOpts{}).config(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []time.Duration{0, -time.Second} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		srv.RunPulls(ctx, check)
+		cancel()
+	}
+}
+
+// A daily pull that fails is logged; the held policy stays.
+func TestPullsLogAFailedPull(t *testing.T) {
+	var log lockedBuffer
+	var down atomic.Bool
+	_, h, _ := linkedFx(t, func(c *Config) {
+		c.Log = log.logger()
+		c.Fetch = func(ctx context.Context, p managed.Place) ([]byte, error) {
+			if down.Load() {
+				return nil, out.Errf(out.ManagedUnreachable, "x", "the policy place did not answer")
+			}
+			return fetch.Fetcher{Folder: filepath.Dir(string(p)), Owner: me()}.Fetch(ctx, p)
+		}
+	})
+	down.Store(true)
+	clockSkew.set(managed.PullEvery + time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	h.srv.RunPulls(ctx, time.Millisecond)
+	log.mu.Lock()
+	got := log.b.String()
+	log.mu.Unlock()
+	if !strings.Contains(got, "the daily pull of the managed policy kept the held one") || !strings.Contains(got, "MANAGED_UNREACHABLE") {
+		t.Fatalf("log %q", got)
+	}
+}
+
+func TestPlainList(t *testing.T) {
+	for _, c := range []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"a"}, "a"},
+		{[]string{"a", "b"}, "a and b"},
+		{[]string{"a", "b", "c"}, "a, b and c"},
+		{[]string{"a", "b", "c", "d"}, "a, b, c and d"},
+	} {
+		if got := plainList(c.in); got != c.want {
+			t.Errorf("plainList(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 
