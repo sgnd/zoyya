@@ -315,6 +315,11 @@ type ConnectionRow struct {
 	RuleOrigin string `json:"rule_origin,omitempty"`
 	RuleNumber int    `json:"rule_number,omitempty"`
 	Mode       string `json:"mode"`
+	// AddressCheck: every connect of the row was a UDP connect whose socket
+	// closed with nothing sent, as glibc does to sort the addresses of a
+	// name before it connects. Left out when that is not proven: byte
+	// counting off, the counts full, or a socket open for about 30 s.
+	AddressCheck bool `json:"address_check,omitempty"`
 }
 
 // ConnectionGroup counts the rows of one program, domain or server.

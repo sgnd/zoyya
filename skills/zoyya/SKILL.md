@@ -37,7 +37,7 @@ it. Installing is theirs.
 | `zoyya doctor -o json` | Checks the install; a fix for each fault |
 | `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
 | `zoyya connection traffic list -o json` | Bytes sent and received per program over time. `--since 1h`, `--group program` |
-| `zoyya connection show ID -o json` | One connection or program, with the rule that denied it |
+| `zoyya connection show ID -o json` | One connection or program, with the rule that denied it. `address_check: true` (also in `connection list`): a UDP connect that sent nothing, glibc sorting the addresses of a name; the key is absent when that is not proven, which says nothing about the cause |
 | `zoyya rule list -o json` | The rules, in the order in which they win |
 | `zoyya rule show ID -o json` | One rule, and why it is on or off |
 | `zoyya rule check` | What can be tidied in the rules |

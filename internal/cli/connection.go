@@ -364,6 +364,9 @@ func rowLine(r api.ConnectionRow, width int) string {
 	if by := deniedBy(r); by != "" {
 		line += "  [" + by + "]"
 	}
+	if r.AddressCheck {
+		line += "  [address check]"
+	}
 	return line + "\n"
 }
 
@@ -540,6 +543,9 @@ func showConnectionText(d api.ConnectionShowData) string {
 		w.line("protocol", plain(r.Protocol))
 		w.line("address", plain(r.IP)+" port "+strconv.Itoa(r.Port))
 		w.line("host", hostText(*r))
+		if r.AddressCheck {
+			w.line("sent", "nothing: the socket closed unused, as glibc does to sort the addresses of a name")
+		}
 		verdict := plain(r.Verdict) + ", decided by " + plain(r.DecidedBy)
 		if by := deniedBy(*r); by != "" {
 			verdict = plain(r.Verdict) + ", " + by

@@ -641,3 +641,28 @@ func TestDeniedLinesNameTheRuleAndTheUndo(t *testing.T) {
 		t.Fatalf("managed %q", r.stdout)
 	}
 }
+
+// A row whose every connect sent nothing is marked as an address check in
+// the list and in show, and keeps address_check in JSON; another row has no
+// mark and no such key.
+func TestAddressCheckIsMarked(t *testing.T) {
+	check := crow(8, "/usr/bin/curl", "", "2001:db8::1")
+	check.Protocol, check.AddressCheck = "udp", true
+	plainRow := crow(9, "/usr/bin/curl", "example.com", "192.0.2.1")
+	r := runWith(t, pages(api.ConnectionListData{Accounts: "all", Connections: []api.ConnectionRow{check, plainRow}, Last: 9}), true, caller.Person,
+		"connection", "list")
+	if !strings.Contains(r.stdout, "/usr/bin/curl  [address check]\n") || strings.Count(r.stdout, "[address check]") != 1 {
+		t.Fatalf("list %q", r.stdout)
+	}
+	r = runWith(t, pages(api.ConnectionListData{Accounts: "all", Connections: []api.ConnectionRow{check, plainRow}, Last: 9}), false, caller.Script,
+		"connection", "list")
+	if e := jsonOf(t, r); strings.Count(string(e.Data), `"address_check":true`) != 1 || strings.Contains(string(e.Data), `"address_check":false`) {
+		t.Fatalf("json %s", e.Data)
+	}
+	d := connectionShowAnswer()
+	d.Connection.AddressCheck = true
+	r = runWith(t, okData(d), true, caller.Person, "connection", "show", "12")
+	if !strings.Contains(r.stdout, "\nsent       nothing: the socket closed unused, as glibc does to sort the addresses of a name\n") {
+		t.Fatalf("show %q", r.stdout)
+	}
+}
