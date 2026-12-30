@@ -16,10 +16,10 @@
 # Add mutants for the changed lines of a target file before a tag. Keep each
 # line a plain code edit; the id says which file it belongs to.
 
-run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestWireGuardEndpointsReadInPartOnlyWarn)$
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn)$
 run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
 run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
-run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwnerOfATableReadInPart|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
+run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwner[A-Za-z]*|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
 
 target|internal/daemon/identity.go
 target|internal/daemon/server.go
@@ -95,7 +95,7 @@ mutant|strict-30|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll 
 mutant|strict-31|internal/daemon/strict.go|daemon|if mode == rules.ModeSilentDeny {|if mode != rules.ModeSilentDeny {
 mutant|strict-32|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-localhost") {|if true {
 mutant|strict-33|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-dns") {|if true {
-mutant|strict-34|internal/daemon/strict.go|daemon|return ok && v.Text == "on"|return ok
+mutant|strict-34|internal/daemon/strict.go|daemon|return ok && v.Text == "on"|return ok && v.Text != "on"
 mutant|strict-35|internal/daemon/strict.go|daemon|PeersUnread: w.Kind == wayin.Tunnel && w.Unread|PeersUnread: false
 mutant|strict-36|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program != "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {
 mutant|strict-37|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program == "" && (w.Via != wayin.WireGuard \p\p len(w.Peers) == 0) {
@@ -112,7 +112,7 @@ mutant|strict-47|internal/daemon/strict.go|daemon|Port: f.Addr.Port(), Protocol|
 mutant|strict-48|internal/daemon/strict.go|daemon|Protocol: f.Protocol}|Protocol: wayin.UDP}
 mutant|strict-49|internal/daemon/strict.go|daemon|if !allows(m, q, c) {|if allows(m, q, c) {
 mutant|strict-50|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return d.Matched
-mutant|strict-51|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return true
+mutant|strict-51|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return d.Matched \p\p true
 mutant|strict-52|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.Local()}
 mutant|strict-53|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.ManagedRules()}
 mutant|strict-54|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {
@@ -179,7 +179,7 @@ mutant|proc-13|internal/wayin/proc.go|wayin| \p\p strings.HasPrefix(name, "-")|
 mutant|proc-14|internal/wayin/proc.go|wayin| \p\p name == ".."|
 mutant|proc-15|internal/wayin/proc.go|wayin|return !strings.ContainsAny(name,|return true \p\p !strings.ContainsAny(name,
 mutant|system-01|internal/wayin/system_linux.go|wayin|if err != nil \p\p iffOf(b) != name {|if err != nil \p\p iffOf(b) == "" {
-mutant|system-02|internal/wayin/system_linux.go|wayin|err != nil \p\p ns != self {|err != nil \p\p ns == "" {
+mutant|system-02|internal/wayin/system_linux.go|wayin|err != nil \p\p ns != self {|err != nil \p\p ns == self {
 mutant|system-03|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if errors.Is(err, ErrNotFound) && other && false {
 mutant|system-04|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if other {
 mutant|system-05|internal/wayin/system_linux.go|wayin|if err != nil {\n			return 0, err\n		}\n		for _, so|if false {\n			return 0, err\n		}\n		for _, so
@@ -195,3 +195,12 @@ mutant|system-14|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |
 mutant|system-15|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |n >= s.lim.scanFDs \p\p 
 mutant|system-16|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if int64(len(b)) >= limit {
 mutant|system-17|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if false {
+mutant|strict-65|internal/daemon/strict.go|daemon|anyProgram := r.Program == "" \p\p r.Program == "*"|anyProgram := r.Program == ""
+mutant|strict-66|internal/daemon/strict.go|daemon|Profile: profile.Text,|Profile: profile.Text + "x",
+mutant|strict-67|internal/daemon/strict.go|daemon|Now: time.Now()|Now: time.Time{}
+mutant|strict-68|internal/daemon/strict.go|daemon|Now: time.Now()|Now: time.Unix(1, 0)
+mutant|wayin-34|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if local.Addr().IsLoopback() {
+mutant|wayin-35|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if peer.Addr().IsLoopback() {
+mutant|system-18|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.state == stateEstablished && so.inode != 0 {
+mutant|system-19|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.inode != 0 {
+mutant|system-20|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.state == stateEstablished {

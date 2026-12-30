@@ -212,3 +212,25 @@ func TestWireGuardPeersOfAnAnswerReadInPart(t *testing.T) {
 		t.Errorf("a name that is not plain: %v after %d runs of wg; want ErrNotFound and one", err, runs)
 	}
 }
+
+// The owner of a socket is the holder of the open connection at that local
+// end: not of a closing one, one no process holds, or another connection.
+func TestSocketOwnerTakesTheOpenConnectionAtTheAddress(t *testing.T) {
+	littleEndian(t)
+	p := newProcTree(t)
+	row := func(local, state, inode string) string {
+		return "   0: " + local + " 0100007F:0016 " + state + " 00000000:00000000 00:00000000 00000000  1000        0 " + inode + " 1 0\n"
+	}
+	p.file("net/tcp", "  sl  local_address rem_address   st\n"+
+		row("0100007F:9C40", "01", "11")+ // the connection asked for
+		row("0100007F:9C40", "06", "12")+ // closing
+		row("0100007F:9C40", "01", "0")+ // held by no process
+		row("0100007F:9C41", "01", "13")) // another port
+	p.link("100/fd/3", "socket:[11]")
+	p.link("101/fd/3", "socket:[12]")
+	p.link("102/fd/3", "socket:[13]")
+	pid, err := p.system(defaultLimits).SocketOwner(netip.MustParseAddrPort("127.0.0.1:40000"))
+	if err != nil || pid != 100 {
+		t.Fatalf("SocketOwner = %d, %v; want 100", pid, err)
+	}
+}

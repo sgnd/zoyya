@@ -304,10 +304,12 @@ func TestALoopbackPeerPassesByAllowLocalhost(t *testing.T) {
 // An allow rule by host name for any program could cover the kernel's
 // WireGuard, which sends from no program: it is trusted with a warning.
 func TestAHostRuleForAnyProgramOnlyWarns(t *testing.T) {
-	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nhost = \"vpn.example\"\naction = \"allow\"\n", kernelWG)
-	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
-	if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
-		t.Fatalf("answer %+v", d.Strict)
+	for _, program := range []string{"", "program = \"*\"\n"} {
+		_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\n"+program+"host = \"vpn.example\"\naction = \"allow\"\n", kernelWG)
+		d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+		if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
+			t.Fatalf("%q: answer %+v", program, d.Strict)
+		}
 	}
 }
 
@@ -407,6 +409,37 @@ func TestAManagedHostRuleOnlyWarns(t *testing.T) {
 	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
 	if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
 		t.Fatalf("answer %+v", d.Strict)
+	}
+}
+
+// A rule counts for the tunnel only while it is in force: in the profile in
+// use, and before its end time.
+func TestARuleOfAnotherProfileOrTimeDoesNotCount(t *testing.T) {
+	for _, tt := range []struct {
+		name, rule string
+		keeps      bool
+	}{
+		{"of the profile in use", "profile = \"work\"\n", true},
+		{"of another profile", "profile = \"home\"\n", false},
+		{"before its end time", "expires = \"2099-01-01T00:00:00Z\"\n", true},
+		{"past its end time", "expires = \"2020-01-01T00:00:00Z\"\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFx(t, fxOpts{settings: "profile = \"work\"\n",
+				rules: "mode = \"silent-allow\"\n[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\naction = \"allow\"\n" + tt.rule})
+			h := start(t, f.config(func(c *Config) {
+				c.Person = &fakePerson{yes: true}
+				c.WayIn = func(context.Context, int32) wayin.Way { return tailscale }
+			}), nil)
+			resp := h.mustCall(setReq("mode", "silent-deny", false))
+			if !tt.keeps {
+				wantCode(t, resp, out.LockoutDenied)
+				return
+			}
+			if d := decodeData[api.ConfigSetData](t, resp); !d.Changed || !d.Strict.Session.Kept {
+				t.Fatalf("answer %+v", d.Strict)
+			}
+		})
 	}
 }
 

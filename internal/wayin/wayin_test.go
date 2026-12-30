@@ -268,6 +268,23 @@ func TestFindMarksEachPartItCouldNotReadUnread(t *testing.T) {
 	}
 }
 
+// One loopback end is enough to make the session a relayed one.
+func TestFindTakesEitherLoopbackEndForARelay(t *testing.T) {
+	sys := fakeSystem{
+		ifaces: map[netip.Addr][2]string{lanAddr: {"eth0", ""}},
+		owners: map[netip.AddrPort]int{
+			netip.MustParseAddrPort("127.0.0.1:40000"): 60, netip.MustParseAddrPort("192.0.2.9:40000"): 60},
+		programs: map[int]string{60: "/usr/bin/cloudflared"},
+		flows:    map[int][]Flow{60: {derp}},
+	}
+	for _, conn := range []string{"127.0.0.1 40000 192.0.2.5 22", "192.0.2.9 40000 127.0.0.1 22"} {
+		sys.procs = chain(conn)
+		if got := Find(context.Background(), sys, 30); got.Kind != Tunnel || got.Via != Relay {
+			t.Errorf("%s: Find = %+v; want a relay", conn, got)
+		}
+	}
+}
+
 func TestParseSession(t *testing.T) {
 	for _, tt := range []struct {
 		in          string

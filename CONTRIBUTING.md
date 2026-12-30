@@ -65,6 +65,8 @@ A module that fails the check is not added. Do not edit the notices file or the 
   unclearly (a signal, a test timeout) is reported and not kept. The script
   keeps results per file under a key of the file, its test files and the Go
   version, and uses its own `GOCACHE`.
+- To mutate chosen target files at the checked-out commit, with no base (a
+  `*_linux.go` file needs Linux): `sh scripts/mutation.sh --files <target.go>...`.
 - The run happens off this public repository: on a private runner, or locally
   through the maintainers' test gate. It never runs in this repository's
   Actions, and its report is kept private.
