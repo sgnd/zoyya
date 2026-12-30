@@ -254,6 +254,12 @@ func TestSafetyLineIsGeneratedFromTheTable(t *testing.T) {
 			t.Errorf("safety line %q lacks the case %q", line, c.When)
 		}
 	}
+	// A case with a flag names the person check: the flag alone is not the
+	// person's yes.
+	if want := "a person runs it with `--yes` and confirms it at the person check"; !strings.Contains(line, want) ||
+		strings.Contains(line, "after a person's yes") {
+		t.Errorf("rule remove safety line = %q; want it to say %q", line, want)
+	}
 	l, _ = leafByCommand("status")
 	if got := safetyLine(l.Key); !strings.HasPrefix(got, "Safety: read.") {
 		t.Errorf("status safety line = %q", got)
@@ -261,5 +267,33 @@ func TestSafetyLineIsGeneratedFromTheTable(t *testing.T) {
 	l, _ = leafByCommand("request allow")
 	if got := safetyLine(l.Key); !strings.Contains(got, "person") {
 		t.Errorf("request allow safety line = %q", got)
+	}
+}
+
+// A safety-tier case is not checked on its own yet: its help says that the
+// person check applies meanwhile, not that a flag opens it. config set has
+// such a case (a shorter retention).
+func TestSafetyCaseHelpNamesThePersonCheck(t *testing.T) {
+	want := "zoyyad does not check this case on its own yet; meanwhile a change in this case needs a person's yes at the person check."
+	k := tier.Key{Scope: "config", Verb: "set"}
+	seen := false
+	for _, c := range tier.ConfirmsOf(k) {
+		if c.Tier == tier.TierSafety {
+			seen = true
+			if line := safetyLine(k); !strings.Contains(line, "When "+c.When+": "+want) {
+				t.Errorf("config set safety line = %q; want the case %q to say %q", line, c.When, want)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("config set has no safety-tier case; pin this help on another command")
+	}
+}
+
+// Exit code 6 in the schema names the person check: no flag alone is an
+// approval.
+func TestExitCodeSixNamesThePersonCheck(t *testing.T) {
+	if got, want := schemaExitCodes["6"], "needs a person's yes at the person check, or admin rights"; got != want {
+		t.Errorf("exit code 6 = %q; want %q", got, want)
 	}
 }

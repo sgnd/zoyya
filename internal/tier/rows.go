@@ -161,7 +161,7 @@ var (
 // the command the person runs.
 var confirmRows = map[Key][]Confirm{
 	{Scope: "config", Verb: "set"}: {
-		{TierSafety, yes, "retention is set below the shown minimum"},
+		{TierSafety, yes, "retention is set below a minimum (Coming soon)"},
 		// The same directions as the config store's (internal/config, tightens):
 		// a test there fails for a key this row does not name.
 		{TierPerson, "", "the change is not one known to tighten (only these are: an agent-read or show-other-users switch turned off, " +

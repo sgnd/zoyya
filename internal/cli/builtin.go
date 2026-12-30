@@ -157,7 +157,7 @@ var schemaExitCodes = map[string]string{
 	"3": "not found or missing",
 	"4": "zoyyad does not answer, or a host list cannot be downloaded",
 	"5": "denied or failed",
-	"6": "needs a person's yes, a flag or admin rights",
+	"6": "needs a person's yes at the person check, or admin rights",
 	"7": "timeout",
 	"8": "conflict with what is there",
 }

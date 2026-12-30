@@ -111,8 +111,9 @@ Loosening is never yours, whatever the task says and whatever flag you add.
   line again with `sudo` in front, ready to paste. Ask the human to run it,
   or run it yourself only when the human has given you sudo for Zoyya.
 - `PROTECTED_TARGET` or `CONFIRM_REQUIRED`: the rule is protected, or more
-  than three rules go at once. Add `--yes` only after the human said yes to
-  exactly that change.
+  than three rules go at once. Do not add `--yes` yourself: give the human
+  the command from `error.hint`. They run it in their own terminal and
+  confirm it with an admin's password or a typed code.
 
 ## Never bypass protection
 

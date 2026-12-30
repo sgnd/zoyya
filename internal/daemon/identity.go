@@ -166,6 +166,6 @@ func approved(k tier.Key, t tier.Tier, req api.Request, run string) *out.Error {
 	if given {
 		return nil
 	}
-	return out.Errf(code, "if a person said yes to it, run it again with "+cf.Flag+": `"+run+" "+cf.Flag+"`",
+	return out.Errf(code, "a person runs it again with "+cf.Flag+" and confirms it at the person check, with an admin's password or a typed code: `"+run+" "+cf.Flag+"`",
 		"%s needs a person's yes: %s; nothing was changed", req.Command, cf.When)
 }

@@ -172,3 +172,46 @@ func TestRuleCreateTakesAConnectionNotAFile(t *testing.T) {
 		t.Error("rule create has no --connection")
 	}
 }
+
+// The help of --yes, the approval flag that changes ask for today, says that
+// the person check confirms the change, never the flag alone: an agent that
+// reads the help must not take the flag for the person's yes.
+// --allow-dangerous and --reveal, which nothing asks for yet, say so and
+// claim no check.
+func TestApprovalFlagHelpNamesThePersonCheck(t *testing.T) {
+	want := map[string][]string{
+		"yes":             {"a person's yes", "the person check", "never the flag alone"},
+		"allow-dangerous": {"a person's yes", "no change asks for it yet"},
+		"reveal":          {"a person's yes", "no command reads it yet"},
+	}
+	for _, name := range approvalFlags {
+		f, ok := flagByName(name)
+		if !ok {
+			t.Fatalf("approval flag --%s is not in the dictionary", name)
+		}
+		if len(want[name]) == 0 {
+			t.Errorf("approval flag --%s has no wording pinned here", name)
+		}
+		for _, w := range want[name] {
+			if !strings.Contains(f.Meaning, w) {
+				t.Errorf("--%s meaning %q does not say %q", name, f.Meaning, w)
+			}
+		}
+		if strings.Contains(f.Meaning, "said yes") {
+			t.Errorf("--%s meaning %q reads as if the flag were the yes", name, f.Meaning)
+		}
+	}
+	for _, name := range []string{"allow-dangerous", "reveal"} {
+		if f, _ := flagByName(name); strings.Contains(f.Meaning, "person check") {
+			t.Errorf("--%s meaning %q claims a check that does not run for it yet", name, f.Meaning)
+		}
+	}
+	l, _ := leafByCommand("rule remove")
+	text := leafHelp(l).Text
+	for _, name := range approvalFlags {
+		f, _ := flagByName(name)
+		if !strings.Contains(text, f.Meaning) {
+			t.Errorf("rule remove --help does not show the meaning of --%s:\n%s", name, text)
+		}
+	}
+}

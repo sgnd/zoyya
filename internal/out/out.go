@@ -19,7 +19,7 @@ const (
 	ExitNotFound    = 3 // not found, missing
 	ExitUnreachable = 4 // auth, unreachable, tls
 	ExitDenied      = 5 // denied, failed
-	ExitApproval    = 6 // an approval is needed: a person, a flag, admin rights
+	ExitApproval    = 6 // an approval is needed: a person's yes at the person check, or admin rights
 	ExitTimeout     = 7
 	ExitConflict    = 8
 )
