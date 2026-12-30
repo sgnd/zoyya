@@ -8,6 +8,9 @@
 #                                     14 days old on DATE (default: today),
 #                                     with its sums (a maintainer's step)
 #   packaging/country.sh month DATE   print that month and nothing else
+#   packaging/country.sh check [DATE] say when the pinned month leaves the
+#                                     server; exit 1 from 7 days before that
+#                                     day on DATE (default: today)
 #
 # DB-IP publishes a month's file on its first day. A month is taken only
 # 14 days after that, so a file with a fault DB-IP fixes within two weeks
@@ -15,12 +18,18 @@
 # ~/.cache/zoyya-build), so three builds in a row download it once; a cached
 # file is checked like a new one. fetch refuses a pinned month younger than
 # 14 days on the build date (SOURCE_DATE_EPOCH, else today).
+#
+# DB-IP serves the current month and the one before it (seen 2026-12-30:
+# 2026-11 and 2026-12 answered, every older month was gone), so a month
+# leaves on the first day of the second month after it. CONTRIBUTING.md
+# says how to move the pin.
 set -euo pipefail
 
 top=$(cd "$(dirname "$0")/.." && pwd)
 lock=$top/packaging/country.lock
 cache=${ZOYYA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/zoyya-build}
 min_age_days=14
+warn_days=7
 
 url_of() { echo "https://download.db-ip.com/free/dbip-country-lite-$1.mmdb.gz"; }
 sum_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -41,6 +50,21 @@ month_for() {
 		[ "$m" -gt 0 ] || { m=12; y=$((y - 1)); }
 	fi
 	printf '%04d-%02d\n' "$y" "$m"
+}
+
+# day_number YEAR MONTH DAY: the days from a fixed day to that date, so two
+# of them subtract, the same with GNU and BSD tools.
+day_number() {
+	local y=$((10#$1)) m=$((10#$2)) d=$((10#$3))
+	if [ "$m" -le 2 ]; then y=$((y - 1)); fi
+	echo $((365 * y + y / 4 - y / 100 + y / 400 + (153 * ((m + 9) % 12) + 2) / 5 + d))
+}
+
+# leaves_on MONTH: the day MONTH leaves the server.
+leaves_on() {
+	local y=$((10#${1%-*})) m=$((10#${1#*-} + 2))
+	if [ "$m" -gt 12 ]; then m=$((m - 12)) y=$((y + 1)); fi
+	printf '%04d-%02d-01\n' "$y" "$m"
 }
 
 read_lock() {
@@ -103,8 +127,24 @@ pin)
 month)
 	month_for "${2:?usage: country.sh month DATE}"
 	;;
+check)
+	day=${2:-$(date -u +%Y-%m-%d)}
+	month_for "$day" >/dev/null # a bad date stops here
+	read_lock
+	gone=$(leaves_on "$month")
+	left=$(($(day_number "${gone%%-*}" "${gone:5:2}" 1) - $(day_number "${day%%-*}" "${day:5:2}" "${day:8:2}")))
+	if [ "$left" -le 0 ]; then
+		echo "country.sh: the pinned month $month left the server on $gone; move the pin now (CONTRIBUTING.md, \"Move the country database pin\")" >&2
+		exit 1
+	fi
+	if [ "$left" -le "$warn_days" ]; then
+		echo "country.sh: the pinned month $month leaves the server in $left days, on $gone; move the pin (CONTRIBUTING.md, \"Move the country database pin\")" >&2
+		exit 1
+	fi
+	echo "country.sh: the pinned month $month leaves the server in $left days, on $gone"
+	;;
 *)
-	echo "usage: country.sh fetch FILE | pin [DATE] | month DATE" >&2
+	echo "usage: country.sh fetch FILE | pin [DATE] | month DATE | check [DATE]" >&2
 	exit 2
 	;;
 esac

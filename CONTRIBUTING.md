@@ -8,8 +8,8 @@ Zoyya is open source under the [AGPL-3.0](LICENSE), and is also sold under a
 [commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Before your
 first pull request is merged, please sign the
 [Contributor License Agreement](CLA.md): type its sentence in the pull request
-description (every commit author signs). You keep the copyright of what you
-wrote.
+description. Every other commit author writes it in a comment of their own. The
+check `CLA signed` looks for both. You keep the copyright of what you wrote.
 
 ## Before you open a pull request
 
@@ -39,6 +39,31 @@ Zoyya links code of others only under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Claus
 5. In the pull request, name the library, its version and licence, and say why Zoyya needs it.
 
 A module that fails the check is not added. Do not edit the notices file or the allow list to make it pass; a change to the allow list is a policy change of its own.
+
+## Move the country database pin
+
+The deb and rpm carry the month of DB-IP's country database that `packaging/country.lock` pins. DB-IP serves the current month and the one before it, so a pinned month leaves its server on the first day of the second month after it: `2026-12` leaves on 2027-02-01. After that no package builds until the pin moves. The workflow `country-pin` runs each day, fails from 7 days before that day, and also fails when the pinned file is gone or its sums differ.
+
+A maintainer moves the pin once a month, from the 15th on, when the new month is 14 days old:
+
+```
+packaging/country.sh pin
+ZOYYA_CACHE=$(mktemp -d) packaging/country.sh fetch "$(mktemp)"
+make notices
+packaging/country.sh check
+```
+
+The first line writes the new month and its sums to `packaging/country.lock`. The second downloads the file again and stops when its sums differ. The third writes the month into `THIRD_PARTY_NOTICES`. Commit both files in one pull request.
+
+## Merging outside pull requests
+
+For maintainers. When a co-author signs by a comment, re-run the check `CLA signed` on the pull request: it runs on pull request events, not on comments. GitHub maps a commit to a login by its email, which it does not verify; the person who opened the pull request must still sign, so nothing unsigned is merged. A pull request from outside that changes `.github/workflows/cla.yml` changes its own check: read the signatures by hand.
+
+Squash-merge a pull request from outside, and add one trailer per signer to the merge commit, so git keeps the record:
+
+```
+CLA-Signed-By: <login> (#<number>, <YYYY-MM-DD>)
+```
 
 ## Make a release
 

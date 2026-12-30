@@ -3,8 +3,8 @@
 # clean Linux machine the way a person does it, with a check after each
 # step. Each command is printed with its output and exit code, so the log of
 # the run is the record of the walk. It runs as root, on a machine that is
-# thrown away after: CI runs it on a fresh GitHub runner (deb, archive) and
-# in a Fedora VM (rpm).
+# thrown away after: CI runs it on a fresh GitHub runner (deb, archive), in a
+# Fedora VM (rpm), and on a fresh arm64 runner (all three).
 #
 #   packaging/rehearse.sh deb|rpm|archive DIR PREVIOUS CANDIDATE
 #
@@ -308,8 +308,8 @@ expect 0 chmod 0755 /usr/local/share
 local_policy=/usr/local/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy
 
 say "polkit on this machine, and the account whose password the walk types"
-# The rpm walk runs in a Fedora VM; its cloud image may come without
-# polkit, which a person's machine has.
+# The rpm walk on amd64 runs in a Fedora VM; its cloud image may come
+# without polkit, which a person's machine has.
 if [ "$kind" = rpm ] && ! [ -x /usr/bin/pkttyagent ]; then
 	expect 0 dnf install -y polkit
 fi
