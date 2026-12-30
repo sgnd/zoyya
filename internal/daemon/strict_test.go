@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"net/netip"
 	"slices"
 	"strings"
@@ -35,7 +36,7 @@ func guardFx(t *testing.T, rulesFile string, way wayin.Way) (*fx, *harness, *fak
 	yes := &fakePerson{yes: true}
 	h := start(t, f.config(func(c *Config) {
 		c.Person = yes
-		c.WayIn = func(int32) wayin.Way { return way }
+		c.WayIn = func(context.Context, int32) wayin.Way { return way }
 	}), nil)
 	return f, h, yes
 }
@@ -134,7 +135,7 @@ func TestBlockAllIsNotConfirmedFromInsideATunnel(t *testing.T) {
 	cur.Store(&tunnel)
 	h := start(t, f.config(func(c *Config) {
 		c.Person = yes
-		c.WayIn = func(int32) wayin.Way { return *cur.Load() }
+		c.WayIn = func(context.Context, int32) wayin.Way { return *cur.Load() }
 	}), nil)
 	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
 	if !d.Changed || d.Waits == nil || d.Strict == nil || !hasText(d.Strict.Warnings, "its confirmation is refused from this session") {
@@ -176,7 +177,7 @@ func TestOutOfBlockAllSilentDenyOnlyWarns(t *testing.T) {
 func TestAHostRuleForTheTunnelsProgramOnlyWarns(t *testing.T) {
 	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\nhost = \"derp.example\"\naction = \"allow\"\n", tailscale)
 	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
-	if !d.Changed || d.Strict == nil || !hasText(d.Strict.Warnings, "host name") {
+	if !d.Changed || d.Strict == nil || !hasText(d.Strict.Warnings, "names a host") {
 		t.Fatalf("answer %+v", d)
 	}
 }
@@ -212,7 +213,7 @@ func TestStrictModesSayWhatTheyCutAndWarn(t *testing.T) {
 			yes := &fakePerson{yes: true}
 			h := start(t, f.config(func(c *Config) {
 				c.Person = yes
-				c.WayIn = func(int32) wayin.Way { return tt.way }
+				c.WayIn = func(context.Context, int32) wayin.Way { return tt.way }
 			}), nil)
 			d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", tt.mode, false)))
 			s := d.Strict
@@ -243,7 +244,7 @@ func TestOtherChangesSayNothingOfStrictModes(t *testing.T) {
 	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n"})
 	h := start(t, f.config(func(c *Config) {
 		c.Person = &fakePerson{yes: true}
-		c.WayIn = func(int32) wayin.Way { looked.Add(1); return tailscale }
+		c.WayIn = func(context.Context, int32) wayin.Way { looked.Add(1); return tailscale }
 	}), nil)
 	for _, req := range []api.Request{setReq("mode", "silent-allow", false), setReq("retention", "60d", false)} {
 		if d := decodeData[api.ConfigSetData](t, h.mustCall(req)); d.Strict != nil {
@@ -253,6 +254,90 @@ func TestOtherChangesSayNothingOfStrictModes(t *testing.T) {
 	wantCode(t, h.mustCall(setReq("mode", "block-all", true)), out.NeedsPerson)
 	if n := looked.Load(); n != 0 {
 		t.Errorf("the session was looked at %d times", n)
+	}
+}
+
+// Where some peers of a tunnel could not be read, rules for the peers that
+// were read do not keep it: the refusal stands until a rule lets the
+// tunnel's program reach anywhere, and names that rule.
+func TestATunnelWithUnreadPeersNeedsARuleForItsProgram(t *testing.T) {
+	way := tailscale
+	way.Unread = true
+	const peerRule = "program = \"/usr/sbin/tailscaled\"\nip = \"203.0.113.9\"\nport = 443\nprotocol = \"tcp\"\naction = \"allow\"\n"
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\n"+peerRule, way)
+	resp := h.mustCall(setReq("mode", "silent-deny", false))
+	wantCode(t, resp, out.LockoutDenied)
+	if want := "sudo zoyya rule create --program /usr/sbin/tailscaled --action allow"; resp.Error.Suggestion != want {
+		t.Fatalf("suggestion %q; want %q", resp.Error.Suggestion, want)
+	}
+	_, h, _ = guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\naction = \"allow\"\n", way)
+	if d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false))); !d.Strict.Session.Kept || !d.Strict.Session.PeersUnread {
+		t.Fatalf("with a rule for the program: %+v", d.Strict.Session)
+	}
+}
+
+// A WireGuard endpoint on loopback passes by allow-localhost before any
+// rule, as the judge lets it; with the switch off it needs its rule.
+func TestALoopbackPeerPassesByAllowLocalhost(t *testing.T) {
+	way := kernelWG
+	way.Peers = []wayin.Flow{{Addr: netip.MustParseAddrPort("127.0.0.1:51820"), Protocol: wayin.UDP}}
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n", way)
+	if d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false))); !d.Strict.Session.Kept {
+		t.Fatalf("allow-localhost on: %+v", d.Strict.Session)
+	}
+	f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n", settings: "allow-localhost = \"off\"\n"})
+	h = start(t, f.config(func(c *Config) {
+		c.Person = &fakePerson{yes: true}
+		c.WayIn = func(context.Context, int32) wayin.Way { return way }
+	}), nil)
+	wantCode(t, h.mustCall(setReq("mode", "silent-deny", false)), out.LockoutDenied)
+}
+
+// An allow rule by host name for any program could cover the kernel's
+// WireGuard, which sends from no program: it is trusted with a warning.
+func TestAHostRuleForAnyProgramOnlyWarns(t *testing.T) {
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nhost = \"vpn.example\"\naction = \"allow\"\n", kernelWG)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
+		t.Fatalf("answer %+v", d.Strict)
+	}
+}
+
+// The confirmation of block-all from a session the look could not read is
+// refused, the safer side; setting it says so beforehand.
+func TestBlockAllIsNotConfirmedFromAnUnreadSession(t *testing.T) {
+	unknown := wayin.Way{Kind: wayin.Unknown, Why: "a process above the caller could not be read"}
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n", unknown)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
+	if d.Waits == nil || !hasText(d.Strict.Warnings, "confirm it at the console") {
+		t.Fatalf("set: %+v", d.Strict)
+	}
+	resp := h.mustCall(setReq("mode", "block-all", false))
+	wantCode(t, resp, out.LockoutDenied)
+	if resp.Error.Hint != "confirm it at the console" || !strings.Contains(resp.Error.Message, unknown.Why) {
+		t.Fatalf("refusal %+v", resp.Error)
+	}
+}
+
+// A caller without admin rights is not looked at, in a dry run or a real
+// run: only a person with admin rights can make the change.
+func TestACallerWithoutAdminRightsIsNotLookedAt(t *testing.T) {
+	var looked atomic.Int32
+	f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n"})
+	h := start(t, f.config(func(c *Config) {
+		c.PeerOf = asUID(1000)
+		c.Person = &fakePerson{yes: true}
+		c.WayIn = func(context.Context, int32) wayin.Way { looked.Add(1); return tailscale }
+	}), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(dryRun(setReq("mode", "silent-deny", false))))
+	if d.Strict == nil || d.Strict.Session.Way != "unknown" {
+		t.Fatalf("dry run: %+v", d.Strict)
+	}
+	if resp := h.mustCall(setReq("mode", "silent-deny", false)); resp.OK {
+		t.Fatal("a caller without admin rights set silent-deny")
+	}
+	if n := looked.Load(); n != 0 {
+		t.Errorf("the session of a caller without admin rights was looked at %d times", n)
 	}
 }
 

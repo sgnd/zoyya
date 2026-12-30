@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -38,33 +39,43 @@ const maxRulesNamed = 3
 // tunnel's next reconnect, so it refuses with LOCKOUT_DENIED:
 //
 //   - silent-deny while no allow rule lets the tunnel's program reach its
-//     peers, naming the rules to add. A move out of block-all lets more
-//     through, so it is never refused, only warned about;
-//   - the confirmation of block-all, which no rule passes. Setting it is
-//     not refused: it goes back by itself after 60 seconds.
+//     peers, naming the rules to add; where some peers could not be read,
+//     until a rule lets the program reach anywhere. A move out of block-all
+//     lets more through, so it is never refused, only warned about;
+//   - the confirmation of block-all, which no rule passes, from a session
+//     over such a tunnel or one the look could not read. Setting it is not
+//     refused: it goes back by itself after 60 seconds.
 //
-// A session that rides no tunnel, one the look could not read, and a login
-// that needs the network get warnings only. It returns nil, nil for any
-// other change.
-func (s *Server) strictCheck(snap *config.Snapshot, ch config.SettingChange, id Identity) (*api.StrictData, *out.Error) {
+// Any other session, and a login that needs the network, get warnings
+// only. It returns nil, nil for any other change.
+func (s *Server) strictCheck(ctx context.Context, snap *config.Snapshot, ch config.SettingChange, id Identity) (*api.StrictData, *out.Error) {
 	mode := rules.Mode(ch.New.Text)
 	if ch.Key != "mode" || (ch.Same && !ch.Confirm) || (mode != rules.ModeSilentDeny && mode != rules.ModeBlockAll) {
 		return nil, nil
 	}
 	way := wayin.Way{Kind: wayin.Unknown, Why: "this system has no look at sessions"}
+	looked := false
 	switch {
 	case !id.Admin || !mayAskPerson(id.Caller):
 		way.Why = "the session is looked at only for a person with admin rights"
 	case s.cfg.WayIn != nil:
-		way = s.cfg.WayIn(id.PID)
+		way, looked = s.cfg.WayIn(ctx, id.PID), true
 	}
 	sd := &api.StrictData{Cuts: cutsOf(mode), Stays: staysOf(snap, mode), Session: sessionOf(way),
 		Warnings: []string{networkLogins}}
+	if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {
+		return nil, out.Errf(out.LockoutDenied, "confirm it at the console",
+			"zoyyad could not tell how your session reaches this machine (%s), so it cannot rule out a tunnel that "+
+				"block-all would cut for good once confirmed; block-all goes back by itself when its 60 seconds end; nothing was changed", way.Why)
+	}
 	switch way.Kind {
 	case wayin.Tunnel:
 	case wayin.Unknown:
 		sd.Warnings = append(sd.Warnings, "zoyyad could not tell how your session reaches this machine ("+way.Why+
 			"): if it comes in over a tunnel this machine dials out, such as WireGuard, Tailscale, cloudflared or a reverse SSH, keep a console at hand")
+		if mode == rules.ModeBlockAll && looked {
+			sd.Warnings = append(sd.Warnings, "the confirmation of block-all is refused from this session: confirm it at the console")
+		}
 		return sd, nil
 	default:
 		return sd, nil
@@ -92,16 +103,12 @@ func (s *Server) strictCheck(snap *config.Snapshot, ch config.SettingChange, id 
 			", and zoyyad could not read where the tunnel connects, so it cannot check that an allow rule keeps it: keep a console at hand")
 		return sd, nil
 	case len(missing) == 0:
-		if way.Unread && way.Program != "" {
-			sd.Warnings = append(sd.Warnings, "the tunnel also sends where zoyyad could not read, such as UDP without a fixed peer; "+
-				"an allow rule for its program alone keeps that too: `"+allowRule(way.Program, nil)+"`")
-		}
 		return sd, nil
 	case hostRuleFor(snap, way.Program):
 		// A rule by host name is not read here: the tunnel's addresses have
 		// no name zoyyad confirmed now. The person's rule is trusted.
 		sd.Warnings = append(sd.Warnings, "your session comes in over "+tunnel+
-			", and an allow rule names its program by host name, which zoyyad cannot check here; if it does not cover the tunnel, add: `"+missing[0]+"`")
+			", and an allow rule that could cover it names a host, which zoyyad cannot check here; if it does not cover the tunnel, add: `"+missing[0]+"`")
 		return sd, nil
 	case ch.Old.Text == string(rules.ModeBlockAll):
 		sd.Warnings = append(sd.Warnings, "your session comes in over "+tunnel+
@@ -142,17 +149,19 @@ func staysOf(snap *config.Snapshot, mode rules.Mode) []string {
 	if mode == rules.ModeSilentDeny {
 		stays = append(stays, "new outgoing connections an allow rule matches")
 	}
-	on := func(key string) bool {
-		v, ok := snap.Settings().Get(key)
-		return ok && v.Text == "on"
-	}
-	if on("allow-localhost") {
+	if switchOn(snap, "allow-localhost") {
 		stays = append(stays, "connections to this machine over loopback (allow-localhost)")
 	}
-	if on("allow-dns") {
+	if switchOn(snap, "allow-dns") {
 		stays = append(stays, "DNS to this machine's resolvers (allow-dns)")
 	}
 	return stays
+}
+
+// switchOn reports whether the switch key of snap is on.
+func switchOn(snap *config.Snapshot, key string) bool {
+	v, ok := snap.Settings().Get(key)
+	return ok && v.Text == "on"
 }
 
 // sessionOf is w as the answer shows it.
@@ -185,13 +194,15 @@ func tunnelText(w wayin.Way) string {
 
 // tunnelKept checks the rules of snap for the tunnel of w as the judge
 // reads them in silent-deny: missing are the allow rules to add, one for
-// each peer no allow rule lets the tunnel's program reach; for a tunnel
-// whose peers could not be read, the rule for its program alone. checked
-// is false when the look read too little to judge: a tun device or relay
-// whose program it could not read, a WireGuard interface with no
-// endpoint read.
+// each peer no allow rule lets the tunnel's program reach. Where some peers
+// could not be read (w.Unread), only a rule for the program to anywhere is
+// known to keep the tunnel, so that rule is the one missing until it is
+// there. A loopback peer passes by allow-localhost before any rule, as the
+// judge lets it. checked is false when the look read too little to judge:
+// a tun device or relay whose program it could not read, a WireGuard
+// interface whose endpoints it could not all read.
 func tunnelKept(snap *config.Snapshot, w wayin.Way) (missing []string, checked bool) {
-	if w.Via != wayin.WireGuard && w.Program == "" {
+	if w.Program == "" && (w.Via != wayin.WireGuard || w.Unread || len(w.Peers) == 0) {
 		return nil, false
 	}
 	// The kernel's WireGuard sends from no program: the sensor joins its
@@ -200,16 +211,17 @@ func tunnelKept(snap *config.Snapshot, w wayin.Way) (missing []string, checked b
 	m := snap.Matcher()
 	profile, _ := snap.Settings().Get("profile")
 	q := rules.Query{Profile: profile.Text, Now: time.Now()}
-	if len(w.Peers) == 0 {
-		if w.Via == wayin.WireGuard {
-			return nil, false
-		}
+	if w.Unread || len(w.Peers) == 0 {
 		if allows(m, q, rules.Connection{Direction: rules.DirectionOut, Program: prog}) {
 			return nil, true
 		}
 		return []string{allowRule(w.Program, nil)}, true
 	}
+	localhost := switchOn(snap, "allow-localhost")
 	for _, f := range w.Peers {
+		if localhost && f.Addr.Addr().IsLoopback() {
+			continue
+		}
 		c := rules.Connection{Direction: rules.DirectionOut, Program: prog, IP: f.Addr.Addr(),
 			Port: f.Addr.Port(), Protocol: f.Protocol}
 		if !allows(m, q, c) {
@@ -226,15 +238,16 @@ func allows(m *rules.Matcher, q rules.Query, c rules.Connection) bool {
 	return d.Matched && d.Verdict == rules.ActionAllow
 }
 
-// hostRuleFor reports whether an allow rule in force, switched on, names
-// program and a host.
+// hostRuleFor reports whether an allow rule in force, switched on, names a
+// host and could match the tunnel's flows: one for program, or for any
+// program (the only kind that matches the kernel's WireGuard, program "").
 func hostRuleFor(snap *config.Snapshot, program string) bool {
-	if program == "" {
-		return false
-	}
 	for _, set := range []rules.Set{snap.Local(), snap.ManagedRules()} {
 		for _, r := range set.Rules {
-			if !r.Off && r.Action == rules.ActionAllow && r.Program == program && r.Host != "" {
+			if r.Off || r.Action != rules.ActionAllow || r.Host == "" || r.Group != "" || r.Via != "" {
+				continue
+			}
+			if r.Program == "" || r.Program == "*" || (program != "" && r.Program == program) {
 				return true
 			}
 		}

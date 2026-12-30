@@ -64,7 +64,7 @@ type Config struct {
 	// WayIn tells how the session of process pid reaches this machine
 	// (wayin.Find), for the guard of the strict modes. nil: it is not known,
 	// and a change into a strict mode says so in a warning.
-	WayIn func(pid int32) wayin.Way
+	WayIn func(ctx context.Context, pid int32) wayin.Way
 	// Person is the person check of the person tier. nil: there is none, and
 	// every person-tier request gets NEEDS_PERSON.
 	Person presence.Checker

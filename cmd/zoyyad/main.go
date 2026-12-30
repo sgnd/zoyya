@@ -129,7 +129,7 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 type callers struct {
 	ancestors func(pid int32) (agent string, done bool)
 	person    presence.Checker
-	wayIn     func(pid int32) wayin.Way
+	wayIn     func(ctx context.Context, pid int32) wayin.Way
 }
 
 // serve serves with the log, or with logErr, why it did not open, until ctx

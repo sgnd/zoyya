@@ -132,7 +132,7 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	// A strict mode is checked against the caller's own session before a
 	// person is asked, also in a dry run.
-	strict, oe := s.strictCheck(snap, ch, c.Identity)
+	strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)
 	if oe != nil {
 		return Need{}, oe
 	}

@@ -2,8 +2,10 @@ package wayin
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -35,7 +37,10 @@ const udp6Sample = `  sl  local_address                         remote_address  
 
 func TestParseTableReadsTheKernelsLines(t *testing.T) {
 	littleEndian(t)
-	got := parseTable([]byte(tcpSample))
+	got, whole := parseTable([]byte(tcpSample))
+	if !whole {
+		t.Fatal("the sample did not read whole")
+	}
 	want := []socket{
 		{netip.MustParseAddrPort("0.0.0.0:22"), netip.MustParseAddrPort("0.0.0.0:0"), stateListen, 1001},
 		{netip.MustParseAddrPort("10.0.0.5:22"), netip.MustParseAddrPort("10.0.0.9:40002"), stateEstablished, 1002},
@@ -45,7 +50,7 @@ func TestParseTableReadsTheKernelsLines(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("parseTable =\n%v\nwant\n%v", got, want)
 	}
-	got6 := parseTable([]byte(udp6Sample))
+	got6, _ := parseTable([]byte(udp6Sample))
 	if len(got6) != 2 || got6[0].remote != netip.MustParseAddrPort("[2001:db8::7]:51820") || got6[0].inode != 2001 {
 		t.Fatalf("udp6: %v", got6)
 	}
@@ -57,7 +62,8 @@ func TestParseTableReadsTheKernelsLines(t *testing.T) {
 // not; a UDP socket with no fixed peer marks the rest unread.
 func TestFlowsOfKeepOnlyOutgoingConnections(t *testing.T) {
 	littleEndian(t)
-	tcp, udp6 := parseTable([]byte(tcpSample)), parseTable([]byte(udp6Sample))
+	tcp, _ := parseTable([]byte(tcpSample))
+	udp6, _ := parseTable([]byte(udp6Sample))
 	listen := listenPorts(tcp)
 	all := map[uint64]bool{1001: true, 1002: true, 1003: true, 1004: true, 2001: true, 2002: true}
 	flows, unread := flowsOf(TCP, tcp, all, listen)
@@ -91,14 +97,34 @@ func TestTheSmallTextsOfProcAndSys(t *testing.T) {
 	if got := devType([]byte("DEVTYPE=wireguard\nINTERFACE=wg0\nIFINDEX=5\n")); got != "wireguard" {
 		t.Errorf("devType = %q", got)
 	}
-	eps := parseEndpoints([]byte("aGVsbG8=\t198.51.100.7:51820\nd29ybGQ=\t(none)\neHl6\t[2001:db8::7]:51820\n"))
-	if want := []netip.AddrPort{netip.MustParseAddrPort("198.51.100.7:51820"), netip.MustParseAddrPort("[2001:db8::7]:51820")}; !slices.Equal(eps, want) {
-		t.Errorf("parseEndpoints = %v", eps)
+	eps, whole := parseEndpoints([]byte("aGVsbG8=\t198.51.100.7:51820\nd29ybGQ=\t(none)\neHl6\t[2001:db8::7]:51820\n"))
+	if want := []netip.AddrPort{netip.MustParseAddrPort("198.51.100.7:51820"), netip.MustParseAddrPort("[2001:db8::7]:51820")}; !slices.Equal(eps, want) || !whole {
+		t.Errorf("parseEndpoints = %v, whole %v", eps, whole)
 	}
 	for name, ok := range map[string]bool{"wg0": true, "tailscale0": true, "": false, "..": false, "-x": false,
 		"a/b": false, "a b": false, "averyveryverylongname": false} {
 		if plainName(name) != ok {
 			t.Errorf("plainName(%q) = %v", name, !ok)
 		}
+	}
+}
+
+// A text that does not read to its end is not whole: a table line past
+// maxLine, more endpoints than maxEndpoints.
+func TestATextReadInPartIsNotWhole(t *testing.T) {
+	long := tcpSample + "   4: " + strings.Repeat("0", maxLine) + "\n"
+	if _, whole := parseTable([]byte(long)); whole {
+		t.Error("a table with a line past maxLine read whole")
+	}
+	var b strings.Builder
+	for i := range maxEndpoints + 1 {
+		fmt.Fprintf(&b, "k%d\t198.51.%d.%d:51820\n", i, i/256, i%256)
+	}
+	eps, whole := parseEndpoints([]byte(b.String()))
+	if whole || len(eps) != maxEndpoints {
+		t.Errorf("%d endpoints, whole %v; want %d and not whole", len(eps), whole, maxEndpoints)
+	}
+	if _, whole := parseEndpoints([]byte(b.String()[:strings.LastIndex(strings.TrimSuffix(b.String(), "\n"), "\n")+1])); !whole {
+		t.Error("exactly maxEndpoints endpoints did not read whole")
 	}
 }

@@ -15,6 +15,7 @@
 package wayin
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"strconv"
@@ -91,7 +92,9 @@ type Way struct {
 	Peers []Flow
 	// Unread: the tunnel has connections, or a program, the look could not
 	// read: a UDP socket that sends without a fixed peer, endpoints that
-	// did not read, no program found holding the device.
+	// did not read, no program found holding the device in this network
+	// namespace, or a read that stopped at its bound (Peers then hold only
+	// part of them).
 	Unread bool
 	// Why says what the look could not read, for Unknown.
 	Why string
@@ -104,7 +107,8 @@ type System interface {
 	// Interface names the interface that holds addr, and the kind of tunnel
 	// it is: "" for none. ErrNotFound when no interface holds addr.
 	Interface(addr netip.Addr) (name string, via Via, err error)
-	// TunHolder is the process that holds the tun device name.
+	// TunHolder is the process that holds the tun device name in this
+	// machine's network namespace, the one whose flows the rules judge.
 	TunHolder(name string) (pid int, err error)
 	// SocketOwner is the process that holds the TCP socket whose local end
 	// is addr.
@@ -112,10 +116,11 @@ type System interface {
 	// Program is the full path of the program process pid runs.
 	Program(pid int) (string, error)
 	// Flows are the far ends of the outgoing connections of process pid
-	// that leave this machine, and whether it also holds a UDP socket with
-	// no fixed peer.
+	// that leave this machine; unread says it also holds a UDP socket with
+	// no fixed peer, or a read stopped at its bound.
 	Flows(pid int) (flows []Flow, unread bool, err error)
-	// WireGuardPeers are the endpoints of the WireGuard interface name.
+	// WireGuardPeers are the endpoints of the WireGuard interface name. With
+	// an error, those it gives are only part of them.
 	WireGuardPeers(name string) ([]netip.AddrPort, error)
 }
 
@@ -133,14 +138,21 @@ const maxWalk = 64
 const maxFlows = 64
 
 // Look is Find on sys, for one process id at a time.
-func Look(sys System) func(pid int32) Way {
-	return func(pid int32) Way { return Find(sys, pid) }
+func Look(sys System) func(ctx context.Context, pid int32) Way {
+	return func(ctx context.Context, pid int32) Way { return Find(ctx, sys, pid) }
 }
 
-// Find is how the session of process pid reaches this machine.
-func Find(sys System, pid int32) Way {
+// ended is the why of a look whose request ended before it finished.
+const ended = "the request ended before the look finished"
+
+// Find is how the session of process pid reaches this machine. Once ctx
+// ends, it starts no further read and the way is unknown.
+func Find(ctx context.Context, sys System, pid int32) Way {
 	if sys == nil {
 		return Way{Kind: Unknown, Why: "this system has no look at sessions"}
+	}
+	if ctx.Err() != nil {
+		return Way{Kind: Unknown, Why: ended}
 	}
 	text, found, why := session(sys, int(pid))
 	switch {
@@ -148,6 +160,8 @@ func Find(sys System, pid int32) Way {
 		return Way{Kind: Unknown, Why: why}
 	case !found:
 		return Way{Kind: Local}
+	case ctx.Err() != nil:
+		return Way{Kind: Unknown, Why: ended}
 	}
 	peer, local, ok := ParseSession(text)
 	if !ok {
@@ -155,7 +169,7 @@ func Find(sys System, pid int32) Way {
 	}
 	w := Way{Kind: Network, Local: local, Peer: peer}
 	if local.Addr().IsLoopback() || peer.Addr().IsLoopback() {
-		return relay(sys, w)
+		return relay(ctx, sys, w)
 	}
 	name, via, err := sys.Interface(local.Addr())
 	if err != nil {
@@ -163,15 +177,21 @@ func Find(sys System, pid int32) Way {
 		return w
 	}
 	w.Interface = name
+	if via != "" && ctx.Err() != nil {
+		w.Kind, w.Via, w.Unread = Tunnel, via, true
+		return w
+	}
 	switch via {
 	case WireGuard:
 		w.Kind, w.Via = Tunnel, WireGuard
 		eps, err := sys.WireGuardPeers(name)
+		var flows []Flow
 		for _, ep := range eps {
-			w.Peers = append(w.Peers, Flow{Addr: ep, Protocol: UDP})
+			flows = append(flows, Flow{Addr: ep, Protocol: UDP})
 		}
-		w.Peers = distinct(w.Peers)
-		w.Unread = err != nil || len(w.Peers) == 0
+		var cut bool
+		w.Peers, cut = distinct(flows)
+		w.Unread = err != nil || cut || len(w.Peers) == 0
 	case Tun:
 		w.Kind, w.Via = Tunnel, Tun
 		holder, err := sys.TunHolder(name)
@@ -179,7 +199,7 @@ func Find(sys System, pid int32) Way {
 			w.Unread = true
 			return w
 		}
-		return withFlows(sys, w, holder)
+		return withFlows(ctx, sys, w, holder)
 	}
 	return w
 }
@@ -188,14 +208,18 @@ func Find(sys System, pid int32) Way {
 // of this machine carries it. When that program has outgoing connections of
 // its own it is the tunnel; one with none, such as ssh to localhost at a
 // terminal, makes a local session.
-func relay(sys System, w Way) Way {
+func relay(ctx context.Context, sys System, w Way) Way {
+	if ctx.Err() != nil {
+		w.Kind, w.Why = Unknown, ended
+		return w
+	}
 	owner, err := sys.SocketOwner(w.Peer)
 	if err != nil {
 		w.Kind, w.Why = Unknown, "the program at the other end of the session's loopback connection could not be found"
 		return w
 	}
 	w.Via = Relay
-	t := withFlows(sys, w, owner)
+	t := withFlows(ctx, sys, w, owner)
 	if t.Program != "" && len(t.Peers) == 0 && !t.Unread {
 		return Way{Kind: Local, Local: w.Local, Peer: w.Peer}
 	}
@@ -204,7 +228,7 @@ func relay(sys System, w Way) Way {
 
 // withFlows makes w a tunnel kept by process pid: its program and where its
 // outgoing connections go.
-func withFlows(sys System, w Way, pid int) Way {
+func withFlows(ctx context.Context, sys System, w Way, pid int) Way {
 	w.Kind = Tunnel
 	prog, err := sys.Program(pid)
 	if err != nil || !strings.HasPrefix(prog, "/") {
@@ -212,24 +236,32 @@ func withFlows(sys System, w Way, pid int) Way {
 		return w
 	}
 	w.Program = prog
+	if ctx.Err() != nil {
+		w.Unread = true
+		return w
+	}
 	flows, unread, err := sys.Flows(pid)
-	w.Peers = distinct(flows)
-	w.Unread = unread || err != nil
+	var cut bool
+	w.Peers, cut = distinct(flows)
+	w.Unread = unread || cut || err != nil
 	return w
 }
 
-// distinct keeps the first of each flow, at most maxFlows.
-func distinct(flows []Flow) []Flow {
-	var out []Flow
+// distinct keeps the first of each flow, at most maxFlows; cut says there
+// were more.
+func distinct(flows []Flow) (out []Flow, cut bool) {
 	seen := map[Flow]bool{}
 	for _, f := range flows {
-		if seen[f] || len(out) == maxFlows {
+		if seen[f] {
 			continue
+		}
+		if len(out) == maxFlows {
+			return out, true
 		}
 		seen[f] = true
 		out = append(out, f)
 	}
-	return out
+	return out, false
 }
 
 // session is the SSH_CONNECTION of the nearest process above pid, pid

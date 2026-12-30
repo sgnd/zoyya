@@ -29,16 +29,24 @@ const (
 // maxSockets bounds the lines read from one table.
 const maxSockets = 1 << 20
 
+// maxLine bounds one line of a table.
+const maxLine = 4096
+
 // parseTable reads a /proc/net/tcp, tcp6, udp or udp6 table. The first line
-// is the header; a line that does not parse is skipped.
-func parseTable(b []byte) []socket {
+// is the header; a line that does not parse is skipped. whole is false when
+// the read stopped before the end: a line past maxLine, or more sockets
+// than maxSockets.
+func parseTable(b []byte) (socks []socket, whole bool) {
 	var out []socket
 	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 0, 512), 4096)
-	for first := true; sc.Scan() && len(out) < maxSockets; first = false {
+	sc.Buffer(make([]byte, 0, 512), maxLine)
+	for first := true; sc.Scan(); first = false {
 		f := strings.Fields(sc.Text())
 		if first || len(f) < 10 {
 			continue
+		}
+		if len(out) == maxSockets {
+			return out, false
 		}
 		local, ok1 := parseHexAddrPort(f[1])
 		remote, ok2 := parseHexAddrPort(f[2])
@@ -49,7 +57,7 @@ func parseTable(b []byte) []socket {
 		}
 		out = append(out, socket{local: local, remote: remote, state: uint8(st), inode: inode})
 	}
-	return out
+	return out, sc.Err() == nil
 }
 
 // parseHexAddrPort reads an address and a port as the kernel writes them in
@@ -155,21 +163,25 @@ const maxEndpoints = 4096
 
 // parseEndpoints reads the output of `wg show NAME endpoints`: a public key,
 // a tab and the endpoint on each line; a peer with no endpoint says
-// "(none)" and is skipped.
-func parseEndpoints(b []byte) []netip.AddrPort {
+// "(none)" and is skipped. whole is false when there were more endpoints
+// than maxEndpoints.
+func parseEndpoints(b []byte) (eps []netip.AddrPort, whole bool) {
 	var out []netip.AddrPort
 	for _, line := range strings.Split(string(b), "\n") {
 		_, ep, ok := strings.Cut(line, "\t")
-		if !ok || len(out) == maxEndpoints {
+		if !ok {
 			continue
 		}
 		ap, err := netip.ParseAddrPort(strings.TrimSpace(ep))
 		if err != nil {
 			continue
 		}
+		if len(out) == maxEndpoints {
+			return out, false
+		}
 		out = append(out, netip.AddrPortFrom(ap.Addr().WithZone("").Unmap(), ap.Port()))
 	}
-	return out
+	return out, true
 }
 
 // plainName reports whether name can be an interface name that is safe in

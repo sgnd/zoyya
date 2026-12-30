@@ -1,6 +1,7 @@
 package wayin
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"slices"
@@ -20,6 +21,7 @@ type fakeSystem struct {
 	flows    map[int][]Flow
 	unread   map[int]bool
 	wg       map[string][]netip.AddrPort
+	wgCut    bool // wg gave only part of its endpoints
 }
 
 func (s fakeSystem) Proc(pid int) (caller.Proc, bool) {
@@ -60,6 +62,9 @@ func (s fakeSystem) Flows(pid int) ([]Flow, bool, error) { return s.flows[pid], 
 
 func (s fakeSystem) WireGuardPeers(name string) ([]netip.AddrPort, error) {
 	if eps, ok := s.wg[name]; ok {
+		if s.wgCut {
+			return eps, errors.New("cut")
+		}
 		return eps, nil
 	}
 	return nil, errors.New("wg is not installed")
@@ -128,7 +133,7 @@ func TestFindTellsHowTheSessionComesIn(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sys.procs = chain(tt.conn)
-			got := Find(sys, 30)
+			got := Find(context.Background(), sys, 30)
 			if got.Kind != tt.want.Kind || got.Local != tt.want.Local || got.Peer != tt.want.Peer || got.Interface != tt.want.Interface ||
 				got.Via != tt.want.Via || got.Program != tt.want.Program || !slices.Equal(got.Peers, tt.want.Peers) || got.Unread != tt.want.Unread {
 				t.Errorf("Find = %+v\nwant   %+v", got, tt.want)
@@ -157,7 +162,7 @@ func TestFindSaysWhatItCouldNotRead(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			sys.procs = tt.procs
-			got := Find(sys, 30)
+			got := Find(context.Background(), sys, 30)
 			if got.Kind != tt.kind {
 				t.Fatalf("Find = %+v, want kind %s", got, tt.kind)
 			}
@@ -169,8 +174,43 @@ func TestFindSaysWhatItCouldNotRead(t *testing.T) {
 			}
 		})
 	}
-	if got := Find(nil, 30); got.Kind != Unknown || got.Why == "" {
+	if got := Find(context.Background(), nil, 30); got.Kind != Unknown || got.Why == "" {
 		t.Errorf("no system: %+v", got)
+	}
+}
+
+// A read that stopped at a bound leaves the tunnel unread, with the peers
+// it read: more distinct flows than maxFlows, endpoints wg gave only in
+// part. A request that ended starts no read.
+func TestFindMarksACutReadUnread(t *testing.T) {
+	var many []Flow
+	for i := range maxFlows + 1 {
+		many = append(many, Flow{Addr: netip.AddrPortFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), 443), Protocol: TCP})
+	}
+	sys := fakeSystem{
+		ifaces:   map[netip.Addr][2]string{wgAddr: {"wg0", string(WireGuard)}, tsAddr: {"tailscale0", string(Tun)}},
+		tuns:     map[string]int{"tailscale0": 50},
+		programs: map[int]string{50: "/usr/sbin/tailscaled"},
+		flows:    map[int][]Flow{50: many},
+		wg:       map[string][]netip.AddrPort{"wg0": {endpoint}},
+		wgCut:    true,
+	}
+	sys.procs = chain("100.64.0.1 50000 100.64.0.2 22")
+	if got := Find(context.Background(), sys, 30); !got.Unread || len(got.Peers) != maxFlows || got.Program == "" {
+		t.Errorf("past maxFlows: unread %v, %d peers, program %q; want unread, %d peers", got.Unread, len(got.Peers), got.Program, maxFlows)
+	}
+	sys.flows = map[int][]Flow{50: many[:maxFlows]}
+	if got := Find(context.Background(), sys, 30); got.Unread {
+		t.Errorf("exactly maxFlows flows are read whole: %+v", got)
+	}
+	sys.procs = chain("10.8.0.1 50000 10.8.0.2 22")
+	if got := Find(context.Background(), sys, 30); !got.Unread || len(got.Peers) != 1 {
+		t.Errorf("endpoints read in part: %+v", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := Find(ctx, sys, 30); got.Kind != Unknown || got.Why != ended {
+		t.Errorf("an ended request: %+v", got)
 	}
 }
 
