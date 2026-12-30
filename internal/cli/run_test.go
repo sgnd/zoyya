@@ -103,14 +103,26 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	}
 }
 
-// A person-only command that is not built answers NEEDS_PERSON to every
-// caller that is no person: the stop that stays once it is built. A dry run
-// changes nothing, so it is not stopped, and neither is a command an agent
-// may run.
+// A person-only command that is not built answers NEEDS_PERSON to the callers
+// zoyyad stops once it is built: an agent, and one that may be an agent. A
+// person and a script, which zoyyad offers the person check, get NOT_BUILT.
+// A dry run changes nothing, so it is not stopped, and neither is a command
+// an agent may run. Only a caller that is an agent for certain is told to
+// tell the person: on Windows a person is an unknown caller.
 func TestAPersonOnlyLeafStopsBeforeNotBuilt(t *testing.T) {
-	want := []string{"request allow", "request deny", "request shell", "rule group add", "rule group remove",
+	personOnly := []string{"request allow", "request deny", "request shell", "rule group add", "rule group remove",
 		"profile remove", "profile network remove"}
-	for _, who := range []caller.Kind{caller.Agent, caller.Script, caller.Unknown} {
+	for _, tt := range []struct {
+		who  caller.Kind
+		want []string
+		hint string
+	}{
+		{caller.Agent, personOnly, "tell the person"},
+		{caller.Unknown, personOnly, "nobody can run it yet"},
+		{caller.Script, nil, ""},
+		{caller.Person, nil, ""},
+	} {
+		who := tt.who
 		var stopped []string
 		for _, l := range Leaves() {
 			if _, built := handlers[l.Key]; built {
@@ -124,12 +136,16 @@ func TestAPersonOnlyLeafStopsBeforeNotBuilt(t *testing.T) {
 				continue
 			}
 			if e.Error.Code != "NEEDS_PERSON" {
+				if e.Error.Code != "NOT_BUILT" || r.code != out.ExitError {
+					t.Errorf("caller %v, %q: exit %d, %+v, want NOT_BUILT", who, l.Command(), r.code, e.Error)
+				}
 				continue
 			}
 			stopped = append(stopped, l.Command())
 			if r.code != out.ExitApproval || e.Command != l.Command() ||
 				!strings.Contains(e.Error.Message, l.Command()+" is for a person only") ||
-				!strings.Contains(e.Error.Message, "Coming soon") || !strings.Contains(e.Error.Hint, "tell the person") {
+				!strings.Contains(e.Error.Message, "Coming soon") || !strings.Contains(e.Error.Hint, tt.hint) ||
+				who == caller.Unknown && strings.Contains(e.Error.Hint, "tell the person") {
 				t.Errorf("caller %v, %q: exit %d, %+v", who, l.Command(), r.code, e.Error)
 			}
 			if !l.HasFlag("dry-run") {
@@ -140,7 +156,7 @@ func TestAPersonOnlyLeafStopsBeforeNotBuilt(t *testing.T) {
 			}
 		}
 		slices.Sort(stopped)
-		sorted := slices.Sorted(slices.Values(want))
+		sorted := slices.Sorted(slices.Values(tt.want))
 		if !slices.Equal(stopped, sorted) {
 			t.Errorf("caller %v: stopped %v, want %v", who, stopped, sorted)
 		}
@@ -347,9 +363,13 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 		}
 		c := d.Commands[i]
 		want, _ := tier.TierOf(l.Key)
+		wantLong := l.Long
+		if _, built := handlers[l.Key]; !built {
+			wantLong += " Coming soon: this command does not run yet."
+		}
 		if c.Tier != want.String() || c.Admin != tier.AdminOf(l.Key) || c.Release != l.Release ||
 			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb ||
-			c.Short != l.Short || c.Long != l.Long || c.Usage != usageLine(l) || !c.Runnable ||
+			c.Short != l.Short || c.Long != wantLong || c.Usage != usageLine(l) || !c.Runnable ||
 			c.Example != strings.Join(l.Examples, "\n") {
 			t.Errorf("schema row of %q = %+v", l.Command(), c)
 		}

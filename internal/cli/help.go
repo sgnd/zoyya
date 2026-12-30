@@ -109,10 +109,11 @@ func rootHelp(at *node) Result {
 // comingSoon ends the long help of a command that has no code behind it yet.
 const comingSoon = "Coming soon: this command does not run yet."
 
-// longOf is the long help of a command, which says so when the command is
-// not built.
-func longOf(l Leaf) string {
-	if _, ok := handlers[l.Key]; !ok {
+// longOf is the long help of a command as help and the schema show it: it
+// says so when the command is not in built, the commands with code behind
+// them.
+func longOf(l Leaf, built map[tier.Key]handler) string {
+	if _, ok := built[l.Key]; !ok {
 		return l.Long + " " + comingSoon
 	}
 	return l.Long
@@ -121,7 +122,7 @@ func longOf(l Leaf) string {
 func leafHelp(l Leaf) Result {
 	t, _ := tier.TierOf(l.Key)
 	d := helpData{
-		Usage: usageLine(l), Short: l.Short, Long: longOf(l), Tier: t.String(), Safety: safetyLine(l.Key),
+		Usage: usageLine(l), Short: l.Short, Long: longOf(l, handlers), Tier: t.String(), Safety: safetyLine(l.Key),
 		Flags: l.Flags, Examples: l.Examples,
 	}
 	var b strings.Builder

@@ -596,6 +596,20 @@ func TestSkillNamesOnlyBuiltCommands(t *testing.T) {
 	check(soon, false)
 }
 
+// The skill sends an agent to no flag that answers NOT_BUILT: before its
+// section "Coming soon" it does not name --denied. Drop this test in the
+// change that builds the flag.
+func TestSkillDoesNotUseDenied(t *testing.T) {
+	b, err := os.ReadFile("../../skills/zoyya/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, soon, _ := strings.Cut(string(b), "\n## Coming soon\n")
+	if strings.Contains(before, "--denied") || !strings.Contains(soon, "`--denied`") {
+		t.Error("the skill must name --denied under Coming soon only")
+	}
+}
+
 // leafOf is the command a span runs, when it names one.
 func leafOf(span string) (Leaf, bool) {
 	fields := strings.Fields(span)

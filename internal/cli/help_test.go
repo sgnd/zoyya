@@ -192,6 +192,28 @@ func TestEveryLeafHasALongHelpTrueToTheTable(t *testing.T) {
 	}
 }
 
+// The long help of a command that runs names each of its flags and values
+// that does not work yet, so the rest reads as working and is.
+func TestLongHelpNamesWhatIsComingSoon(t *testing.T) {
+	rule := []string{"`--profile`", "`--group`", "`--direction incoming`", "`quit`", "`logout`", "`restart`", "`--action ask`"}
+	for command, want := range map[string][]string{
+		"rule create":     append([]string{"`--connection`"}, rule...),
+		"rule edit":       rule,
+		"rule list":       {"other kinds", "`--usage`"},
+		"export":          {"`--only settings`", "`--kind`"},
+		"import":          {"`--only settings`"},
+		"connection list": {"`--denied`"},
+		"service read":    {"`--debug`"},
+	} {
+		l, _ := leafByCommand(command)
+		for _, w := range append([]string{"Coming soon"}, want...) {
+			if !strings.Contains(l.Long, w) {
+				t.Errorf("%q long help does not name %s as Coming soon: %q", command, w, l.Long)
+			}
+		}
+	}
+}
+
 // Help shows the long help, for a person and for an agent, and says Coming
 // soon at its end exactly when the command is not built.
 func TestHelpShowsTheLongHelp(t *testing.T) {

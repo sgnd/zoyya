@@ -1,5 +1,10 @@
 package cli
 
+// ruleSoon names the flags and values of a rule that zoyyad refuses as not
+// built, and the action that does not do its whole job yet.
+const ruleSoon = "`--profile`, `--group`, `--direction incoming` and `--expires` with `quit`, `logout` or `restart` are Coming soon. " +
+	"`--action ask` stops the connection as `deny` does for now: asking is Coming soon."
+
 // longs is the long help of every command, keyed by its path: what the
 // command does and returns, and what its usage words mean. The table takes
 // it into Leaf.Long. A test holds it to the table: every command has one,
@@ -15,10 +20,10 @@ var longs = map[string]string{
 		"Some changes need a person: the safety cases of the command name them.",
 	"run": "Runs COMMAND and lets it reach only the hosts named with `--allow`. Every word after the two dashes belongs to COMMAND.",
 	"export": "Writes the rules of this computer to FILE, in the order of rules.toml, with their ids and whether each is on. " +
-		"FILE must be new: export never writes over a file.",
+		"FILE must be new: export never writes over a file. `--only settings` and every `--kind` but `user` are Coming soon.",
 	"import": "Reads the rules in FILE and adds each one after your own, with a new id. A rule like one you have is left out and counted. " +
 		"`--format` names the format of FILE: `zoyya` (the default, what export writes) or another program's format, as the flag lists them. " +
-		"It prints the command that removes the added rules again.",
+		"It prints the command that removes the added rules again. `--only settings` is Coming soon.",
 	"update":  "Fetches the newest version of Zoyya and installs it.",
 	"version": "Shows the version of the zoyya command itself. `zoyya status` shows the version of zoyyad.",
 	"schema": "Prints the catalogue of the command line. With `--output json` it holds every command with its usage, help, flags, " +
@@ -50,7 +55,7 @@ var longs = map[string]string{
 
 	"connection list": "Lists the connections zoyyad recorded, the newest 100 unless `--limit` says otherwise. " +
 		"`--group` counts them per `program`, `domain`, `server` or `country` instead, and `--follow` prints new ones until Ctrl-C. " +
-		"Root sees every account's connections, any other account its own. `--denied` is Coming soon.",
+		"Root sees every account's connections, any other account its own, unless the setting `show-other-users` is on; an AI agent then still sees only its own. `--denied` is Coming soon.",
 	"connection show": "Shows one connection or one program. NAME is the number of a connection in `zoyya connection list`, or a program: " +
 		"its path or the last part of it, such as `curl`. It says where the host name came from, the program's parents and file, and its counts.",
 	"connection traffic list": "Lists the bytes that programs sent and received per minute, hour or day, the oldest first; the unit follows the range. " +
@@ -69,11 +74,12 @@ var longs = map[string]string{
 	"request shell": "Opens a screen that shows each waiting question as it comes and takes your answer.",
 
 	"rule create": "Adds a rule after your other rules and prints the command that removes it again. " +
-		"The flags say which program it is about, where the connection goes and what `--action` to take. `--expires` makes it temporary. `--connection` is Coming soon.",
+		"The flags say which program it is about, where the connection goes and what `--action` to take. `--expires` makes it temporary. " +
+		ruleSoon + " So is `--connection`.",
 	"rule edit": "Changes only the fields you name and prints the command that puts the rule back. NAME is the number or the id of the rule. " +
-		"`--off` switches it off, `--off=false` on again.",
+		"`--off` switches it off, `--off=false` on again. " + ruleSoon,
 	"rule list": "Lists the rules in the order in which they win, each with its fields as flags. `--find` keeps those whose fields hold a text, " +
-		"and `--kind user` those of this computer. `--usage` is Coming soon.",
+		"and `--kind user` those of this computer. The other kinds and `--usage` are Coming soon.",
 	"rule show": "Shows one rule, why it is on or off, and what `zoyya rule check` says about it. NAME is the number or the id of the rule.",
 	"rule remove": "Removes rules and prints the commands that create them again. Each NAME is the number or the id of a rule. " +
 		"An id is safer than a number: a number moves when a rule above it is removed.",
@@ -120,7 +126,8 @@ var longs = map[string]string{
 	"agent mcp stop":        "Stops the MCP server of this computer.",
 
 	"audit list": "Lists the record of changes, the newest 100 rows unless `--limit` says otherwise: each change and its outcome, " +
-		"each answer of the person check, and each read by an AI agent. `--who` keeps one kind of author.",
+		"each answer of the person check, and the reads of connections, traffic and this record by a caller that may be an AI agent, " +
+		"repeats counted together. `--who` keeps one kind of author.",
 	"audit show":   "Shows one row of the record of changes in full. NAME is its number in `zoyya audit list`.",
 	"audit export": "Writes the record of changes to FILE. `--since` and `--until` narrow it.",
 	"audit check": "Walks the record of changes from its oldest row to its newest and says how many rows it holds. " +

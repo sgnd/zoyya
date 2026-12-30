@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sgnd/zoyya/internal/caller"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/tier"
@@ -28,13 +29,16 @@ type call struct {
 	version string
 	env     Env
 	format  string // from -o; empty when not given
+	// built are the commands with code behind them, for the schema: it is
+	// one of them, so it cannot read the map handlers itself.
+	built map[tier.Key]handler
 }
 
 type handler func(c call) (Result, *out.Error)
 
 // handlers are the commands that are built. Every other leaf answers
 // NOT_BUILT until its row lands, and a person-only one answers NEEDS_PERSON
-// before that to a caller that is no person.
+// before that to a caller that is or may be an AI agent (see personStop).
 var handlers = map[tier.Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
@@ -103,14 +107,27 @@ var systemChecks = map[tier.Key]bool{
 	{Scope: "service", Verb: "start"}:   true,
 }
 
-// personOnly stops a person-only leaf that is not built for a caller that is
-// no person: the stop that stays once the command is built comes first, so
-// an agent does not plan to run it later. The daemon makes this stop for a
-// command that is built.
-func personOnly(l Leaf) *out.Error {
-	return out.Errf(out.NeedsPerson,
-		"stop and tell the person: only they may run it, in their own terminal, once it is built; no flag lifts this stop",
-		"%s is for a person only, and it is not built yet: Coming soon", l.Command())
+// personStop is the stop of a person-only leaf that is not built, or nil
+// when the caller gets NOT_BUILT. It follows zoyyad's rule for a command that
+// is built, so the answer an agent gets now is the one that stays:
+//
+//   - an agent is stopped, and told to leave it to the person;
+//   - a caller zoyya could not place is stopped too. It may be an agent, or a
+//     person (on Windows every caller without an agent's variable is one), so
+//     the words hold for both;
+//   - a person and a script are not: zoyyad offers both the person check.
+func personStop(l Leaf, k caller.Kind) *out.Error {
+	switch k {
+	case caller.Agent:
+		return out.Errf(out.NeedsPerson,
+			"stop and tell the person: only they may run it, in their own terminal, once it is built; no flag lifts this stop",
+			"%s is for a person only, and it is not built yet: Coming soon", l.Command())
+	case caller.Unknown:
+		return out.Errf(out.NeedsPerson,
+			"nobody can run it yet; once it is built, a person runs it in their own terminal, and an AI agent leaves it to them",
+			"%s is for a person only, zoyya could not rule out an AI agent as the caller, and it is not built yet: Coming soon", l.Command())
+	}
+	return nil
 }
 
 func notBuilt(c call) (Result, *out.Error) {
@@ -214,7 +231,7 @@ func runSchema(c call) (Result, *out.Error) {
 			confirm = append(confirm, schemaConfirm{c.Tier.String(), c.Flag, c.When})
 		}
 		cmds = append(cmds, schemaCommand{
-			Path: "zoyya " + l.Command(), Usage: usageLine(l), Short: l.Short, Long: l.Long,
+			Path: "zoyya " + l.Command(), Usage: usageLine(l), Short: l.Short, Long: longOf(l, c.built),
 			Example: strings.Join(l.Examples, "\n"), Runnable: true,
 			Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
 			Flags: schemaFlags(l.Flags), Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,
