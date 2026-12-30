@@ -53,16 +53,18 @@ A module that fails the check is not added. Do not edit the notices file or the 
 - The workflow builds the packages, attests them and leaves a draft release.
   A candidate's draft is a prerelease and is never marked Latest, so the
   README's install lines keep pointing at the newest release.
-- Before a tag, run the mutation check on the commit to tag: open Actions,
-  run the `mutation` workflow with that commit and the last tag as base. It
-  runs `scripts/mutation.sh`, which mutates the target files of
-  `scripts/mutation-targets.txt` that changed since the base and runs their
-  named tests against each mutant. Every mutant must be killed; a mutant that
-  lives gets its test first. A target file that changed and has no mutant
-  stops the run: add mutants for its changed lines to the targets file. The
-  same script runs locally (`sh scripts/mutation.sh <commit> <base>`, with
-  `--measure` for an estimate only); it keeps results per file under a key of
-  the file, its test files and the Go version, and uses its own `GOCACHE`.
+- Before a tag, run the mutation check on the commit to tag, with the last
+  tag as base: `sh scripts/mutation.sh <commit> <base>` (`--measure` gives an
+  estimate only). It mutates the target files of `scripts/mutation-targets.txt`
+  that changed since the base and runs their named tests against each mutant.
+  Every mutant must be killed; a mutant that lives gets its test first. A
+  target file that changed and has no mutant stops the run: add mutants for
+  its changed lines to the targets file. The script keeps results per file
+  under a key of the file, its test files and the Go version, and uses its own
+  `GOCACHE`.
+- The run happens off this public repository: on a private runner, or locally
+  through the maintainers' test gate. It never runs in this repository's
+  Actions, and its report is kept private.
 - Tags are made with the kit's `release.sh`, never with `git tag` by hand. It
   checks the commit and CI, pushes the tag, waits for the workflow and
   publishes the draft with its notes.
