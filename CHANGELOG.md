@@ -2,6 +2,40 @@
 
 All notable changes to Zoyya are listed here.
 
+## v0.5.0-rc.2
+
+The second release candidate of v0.5.0: a check before a strict mode cuts your own way in, connections that were only address checks marked as such, and a person's yes at the person check for every change that needs `--yes`. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
+
+### ✨ New
+
+- **A check before a strict mode:** before `silent-deny` or `block-all` takes effect, `zoyya config set mode` says what the mode cuts, what stays, and how your own session reaches the machine. A strict mode does not cut an SSH session over the network. It can cut the next reconnect of a tunnel this machine dials out: WireGuard, a tun device such as Tailscale's, or a relay such as cloudflared or a reverse SSH.
+  - `silent-deny` from a session over such a tunnel is refused until an allow rule lets the tunnel reconnect, and the hint names the rules to add. Where `zoyyad` cannot read enough of the tunnel to check it, or an allow rule by host may cover it, the change goes ahead with a warning; so does a move from `block-all` to `silent-deny`.
+  - Setting `block-all` from such a session goes ahead with a warning, since it goes back by itself after 60 seconds. Its confirmation from that session, or from one whose way in `zoyyad` could not read, is refused: confirm it at the console.
+  - The refusals answer the new error code `LOCKOUT_DENIED` (exit 5). `--dry-run` gives the same answer or refusal. A hand edit of `rules.toml` is not checked.
+- **Address checks are marked:** on Linux, `zoyya connection list` ends a row with `[address check]` when each of its connects was a UDP connect that sent nothing, as glibc does to sort the addresses of a name. `zoyya connection show` says the same on a line `sent`, and JSON has `address_check: true`. A row without the mark says nothing about its cause.
+- **The last verdict of each group:** `zoyya connection list --group` shows, in a new column `LAST VERDICT`, the verdict of each group's newest row and what gave it. JSON has `last_verdict` and `last_decided_by`.
+- **The request limit in the schema:** `zoyya schema -o json` states in `request_limit` how many calls `zoyyad` takes from one account: 20 a second, bursts of 40, 8 open connections. The limits themselves are unchanged.
+
+### 🔒 Security
+
+- **Approval flags:** how approval flags are handled was tightened.
+
+### 🔧 Changed
+
+- **Changes that need `--yes` also need the person check:** a change of a protected rule, and a removal of more than three rules at once, now ask a person at a terminal to confirm with an admin's password or a typed code, after `--yes`. A caller with no terminal, such as a script, and an AI agent get `NEEDS_PERSON` (exit 6), and the hint names the command a person runs. A script that makes such a change edits `rules.toml` as root instead: `zoyyad` applies the parts that tighten at once and holds the rest for a person. `--dry-run` lists the person's yes among what the change needs.
+- **Help says what a flag does:** the help of `--yes` says that the person check confirms the change, never the flag alone. The help of `--allow-dangerous` and `--reveal` says that nothing asks for them yet. The safety lines of `--help`, the text of exit code 6 in `zoyya schema`, the hints of `PROTECTED_TARGET` and `CONFIRM_REQUIRED`, and the agent skill say the same. The skill tells an agent to hand such a command to the person, not to add `--yes`.
+- **More lines from `config set mode`:** a change into `silent-deny` or `block-all` prints the lines `cuts`, `stays`, `your session` and `warning`, and JSON has them under `data.strict`.
+- **The log moves to version 4:** each connection row gets a count for the address check mark; every row is kept. `zoyyad` copies the log to `zoyya.db-v3` (from v0.5.0-rc.1) or `zoyya.db-v2` (from v0.4.x) before it moves it, and removes that copy at the same start once the moved log checks. An older `zoyyad`, v0.5.0-rc.1 included, refuses a log of version 4, so to keep a way back, copy `zoyya.db` before you upgrade; to go back, stop `zoyyad`, put that copy in place and install the release you had, which loses what was logged since.
+- **A new doctor line:** `zoyya doctor` shows `dropped sockets`, how many watched UDP sockets could not be judged for the address check mark. It is information, not a fault.
+
+### 🐛 Fixed
+
+- **Ready after the network is set:** when the sensor fails to load, `zoyyad` first sets its network table to the mode in force, then reports ready.
+
+### 📝 Docs
+
+- The long paragraphs of the README are split under headings.
+
 ## v0.5.0-rc.1
 
 The first release candidate of v0.5.0: managed devices, bytes per program, connections by country, and the command line built on macOS and Windows. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
