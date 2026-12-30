@@ -32,6 +32,30 @@ func TestAFlagGivenTwiceIsAUsageError(t *testing.T) {
 	}
 }
 
+// A list flag given twice is refused with the form that works, the values
+// with commas between them; a flag that takes one value is not.
+func TestAListFlagGivenTwiceNamesTheCommaForm(t *testing.T) {
+	for _, tt := range []struct {
+		args []string
+		form string // empty: the error names no comma form
+	}{
+		{[]string{"run", "--allow", "example.com", "--allow", "github.com", "--", "curl", "example.com"}, "--allow a,b"},
+		{[]string{"service", "management", "add", "--admin-key", "main.pub", "--admin-key=backup.pub"}, "--admin-key a,b"},
+		{[]string{"rule", "list", "--kind", "user", "--kind", "user"}, "--kind a,b"},
+		{[]string{"rule", "create", "--action", "deny", "--action", "allow"}, ""},
+		{[]string{"connection", "list", "--group", "program", "--group", "server"}, ""},
+	} {
+		e := decode(t, run(t, false, tt.args...).stdout)
+		if e.Error == nil || e.Error.Code != "USAGE" || !strings.Contains(e.Error.Message, "given twice: give it once") {
+			t.Errorf("%v: %+v, want a usage error that says give it once", tt.args, e.Error)
+			continue
+		}
+		if comma := strings.Contains(e.Error.Message, "commas"); comma != (tt.form != "") || !strings.Contains(e.Error.Message, tt.form) {
+			t.Errorf("%v: message %q, want the form %q", tt.args, e.Error.Message, tt.form)
+		}
+	}
+}
+
 // "--" ends the flags; it is never the value of a flag.
 func TestDoubleDashIsNeverAFlagValue(t *testing.T) {
 	for _, args := range [][]string{

@@ -33,7 +33,8 @@ type call struct {
 type handler func(c call) (Result, *out.Error)
 
 // handlers are the commands that are built. Every other leaf answers
-// NOT_BUILT until its row lands.
+// NOT_BUILT until its row lands, and a person-only one answers NEEDS_PERSON
+// before that to a caller that is no person.
 var handlers = map[tier.Key]handler{
 	{Verb: "version"}: runVersion,
 	{Verb: "schema"}:  runSchema,
@@ -102,6 +103,16 @@ var systemChecks = map[tier.Key]bool{
 	{Scope: "service", Verb: "start"}:   true,
 }
 
+// personOnly stops a person-only leaf that is not built for a caller that is
+// no person: the stop that stays once the command is built comes first, so
+// an agent does not plan to run it later. The daemon makes this stop for a
+// command that is built.
+func personOnly(l Leaf) *out.Error {
+	return out.Errf(out.NeedsPerson,
+		"stop and tell the person: only they may run it, in their own terminal, once it is built; no flag lifts this stop",
+		"%s is for a person only, and it is not built yet: Coming soon", l.Command())
+}
+
 func notBuilt(c call) (Result, *out.Error) {
 	return Result{}, out.Errf(out.NotBuilt,
 		"run `zoyya schema` to see every command",
@@ -131,6 +142,7 @@ type schemaCommand struct {
 	Path     string          `json:"path"`
 	Usage    string          `json:"usage"`
 	Short    string          `json:"short"`
+	Long     string          `json:"long"`
 	Example  string          `json:"example,omitempty"`
 	Runnable bool            `json:"runnable"`
 	Noun     string          `json:"noun,omitempty"`
@@ -182,12 +194,12 @@ func schemaFlags(names []string) []schemaFlag {
 	fs := []schemaFlag{}
 	for _, name := range names {
 		f, _ := flagByName(name)
-		fs = append(fs, schemaFlag{f.Name, f.Short, f.Type, f.Meaning})
+		fs = append(fs, schemaFlag{f.Name, f.Short, f.Type, f.usage()})
 	}
 	return fs
 }
 
-// runSchema prints the catalogue: every command with its usage, flags,
+// runSchema prints the catalogue: every command with its usage, help, flags,
 // examples, tier, admin need and release, the global flags, the envelope,
 // and every exit and error code. It is made from the command table, the
 // flag dictionary and the error catalog, and the site docs are made from
@@ -202,7 +214,7 @@ func runSchema(c call) (Result, *out.Error) {
 			confirm = append(confirm, schemaConfirm{c.Tier.String(), c.Flag, c.When})
 		}
 		cmds = append(cmds, schemaCommand{
-			Path: "zoyya " + l.Command(), Usage: usageLine(l), Short: l.Short,
+			Path: "zoyya " + l.Command(), Usage: usageLine(l), Short: l.Short, Long: l.Long,
 			Example: strings.Join(l.Examples, "\n"), Runnable: true,
 			Noun: l.Key.Scope, Area: l.Key.Area, Verb: l.Key.Verb,
 			Flags: schemaFlags(l.Flags), Tier: t.String(), Admin: tier.AdminOf(l.Key), Release: l.Release, Confirm: confirm,

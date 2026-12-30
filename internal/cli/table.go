@@ -20,6 +20,7 @@ type Leaf struct {
 	Release  string   // the release that first carries it
 	Args     string   // the words after the path in the usage line
 	Short    string   // one imperative phrase; person-only commands end with (person only)
+	Long     string   // what it does and returns, and what its usage words mean
 	Flags    []string // the flags of this command, without the global ones
 	Examples []string
 }
@@ -39,7 +40,7 @@ const (
 
 // row is a command as the table writes it. Flags lists the flags that belong
 // to the command; --limit on a list and --dry-run on a command that changes
-// are added from the verb and the tier.
+// are added from the verb and the tier. The long help is in longs.
 type row struct {
 	path     string
 	release  string
@@ -281,7 +282,7 @@ func buildLeaves() []Leaf {
 			flags = append(flags, "dry-run")
 		}
 		ls = append(ls, Leaf{
-			Path: path, Key: key, Release: r.release, Args: r.args, Short: r.short,
+			Path: path, Key: key, Release: r.release, Args: r.args, Short: r.short, Long: longs[r.path],
 			Flags: flags, Examples: r.examples,
 		})
 	}

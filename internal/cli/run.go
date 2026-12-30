@@ -130,6 +130,10 @@ func (r router) run(args []string, env Env) int {
 	}
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
+		// A dry run changes nothing, so no tier stops it.
+		if t == tier.TierPerson && s.in.flags["dry-run"] != "true" && !env.IsPerson() {
+			return o.emit(leaf.Command(), Result{}, personOnly(leaf))
+		}
 		h = notBuilt
 	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] && !r.systemChecks[leaf.Key] {
 		// The command line checks no tier above read (a person's yes, a

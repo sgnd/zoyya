@@ -45,7 +45,7 @@ Rules for AI coding agents working in this repository.
 
 ## Commands
 
-- The command table is `internal/cli/table.go`; the tier of each command is `internal/tier/rows.go`; the flags are in `internal/cli/flags.go`. The fields of a rule, which `rule create` and `rule edit` take as flags, are in `internal/tier/rows.go`, because the person row of `rule edit` is built from them. Add a command by adding its row, its tier and its flags in the same change: a test fails for a command without a tier, a flag outside the dictionary, or an example that does not parse.
+- The command table is `internal/cli/table.go`; the tier of each command is `internal/tier/rows.go`; the flags are in `internal/cli/flags.go`; the long help is in `internal/cli/long.go`. The fields of a rule, which `rule create` and `rule edit` take as flags, are in `internal/tier/rows.go`, because the person row of `rule edit` is built from them. Add a command by adding its row, its tier, its flags and its long help in the same change: a test fails for a command without a tier or a long help, a long help that names a flag the command lacks or leaves a word of its usage out, a flag outside the dictionary, or an example that does not parse.
 - Use only the verbs the table has (a closed list of 26). A new top name needs a maintainer's yes.
 - Error codes are in `internal/out/codes.go`: one code, one meaning, one exit code.
 - The docs test fails when a Markdown file names a command that is not in the table, or names a synonym instead of the official word.

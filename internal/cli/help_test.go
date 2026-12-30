@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,64 @@ func TestEveryLeafHasHelp(t *testing.T) {
 			if !strings.Contains(r.stdout, w) {
 				t.Errorf("%q help lacks %q", l.Command(), w)
 			}
+		}
+	}
+}
+
+var (
+	longFlag   = regexp.MustCompile(`--[a-z][a-z-]*`)
+	usageUpper = regexp.MustCompile(`[A-Z][A-Z_]+`)
+)
+
+// Every leaf has a long help that is true to the table: it says more than
+// the Short, explains each word of the usage line, and names only flags the
+// command has. No long help is kept for a command that is not in the table.
+// TestHelpNamesOnlyRealCommands checks the commands it names.
+func TestEveryLeafHasALongHelpTrueToTheTable(t *testing.T) {
+	for _, l := range Leaves() {
+		if l.Long == "" {
+			t.Errorf("%q has no long help", l.Command())
+			continue
+		}
+		if !strings.HasSuffix(l.Long, ".") || strings.TrimSuffix(l.Long, ".") == l.Short {
+			t.Errorf("%q long help must be sentences that say more than its Short: %q", l.Command(), l.Long)
+		}
+		words := usageUpper.FindAllString(l.Long, -1)
+		for _, w := range usageUpper.FindAllString(l.Args, -1) {
+			if !slices.Contains(words, w) {
+				t.Errorf("%q long help does not explain %s of its usage: %q", l.Command(), w, l.Long)
+			}
+		}
+		for _, f := range longFlag.FindAllString(l.Long, -1) {
+			if name := strings.TrimPrefix(f, "--"); !l.HasFlag(name) && !slices.Contains(globalFlags, name) {
+				t.Errorf("%q long help names %s, which it does not have", l.Command(), f)
+			}
+		}
+	}
+	for path := range longs {
+		if _, ok := leafByCommand(path); !ok {
+			t.Errorf("long help for %q, which is no command", path)
+		}
+	}
+}
+
+// Help shows the long help, for a person and for an agent, and says Coming
+// soon at its end exactly when the command is not built.
+func TestHelpShowsTheLongHelp(t *testing.T) {
+	for _, l := range Leaves() {
+		args := append(append([]string{}, l.Path...), "--help")
+		var d struct {
+			Long string `json:"long"`
+		}
+		if err := json.Unmarshal(decode(t, run(t, false, args...).stdout).Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		if text := run(t, true, args...).stdout; !strings.HasPrefix(d.Long, l.Long) || !strings.Contains(text, d.Long) {
+			t.Errorf("%q help shows %q and %q, want %q in both", l.Command(), d.Long, text, l.Long)
+		}
+		_, built := handlers[l.Key]
+		if soon := strings.HasSuffix(d.Long, "Coming soon: this command does not run yet."); soon == built {
+			t.Errorf("%q: built %v, help %q", l.Command(), built, d.Long)
 		}
 	}
 }
