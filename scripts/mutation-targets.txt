@@ -3,8 +3,10 @@
 # Three kinds of line, separated by '|':
 #   run|<package>|<test regexp>      the tests that run against a mutant of
 #                                    ./internal/<package>/
-#   target|<file>                    a guard or auth file; it is mutated when it
-#                                    changed between the base and the commit
+#   target|<file>                    a guard or auth file; its mutants run when it
+#                                    changed between the base and the commit (a
+#                                    changed file without mutants is listed as
+#                                    "no mutant lines", e.g. a struct field only)
 #   mutant|<id>|<file>|<packages>|<exact text>|<replacement>
 #                                    one code edit; the text must occur once in
 #                                    the file. <packages> is a comma list of run
@@ -29,7 +31,7 @@ mutant|identity-02|internal/daemon/identity.go|daemon|confirm := need != nil && 
 mutant|identity-03|internal/daemon/identity.go|daemon|if confirm && need.Command != "" {|if confirm && need.Command == "" {
 mutant|identity-04|internal/daemon/identity.go|daemon|if confirm && need.Command != "" {|if false {
 mutant|identity-05|internal/daemon/identity.go|daemon|ok && cf.Flag != "" {|ok && cf.Flag == "" {
-mutant|identity-06|internal/daemon/identity.go|daemon|ok && cf.Flag != "" {|ok || cf.Flag != "" {
+mutant|identity-06|internal/daemon/identity.go|daemon|ok && cf.Flag != "" {|ok \p\p cf.Flag != "" {
 mutant|identity-07|internal/daemon/identity.go|daemon|run = "`" + need.Command + " " + cf.Flag + "`"|run = "`" + need.Command + "`"
 mutant|identity-08|internal/daemon/identity.go|daemon|if oe != nil && confirm && out.Code|if oe != nil && out.Code
 mutant|identity-09|internal/daemon/identity.go|daemon|out.Code(oe.Code) != out.AdminRequired &&|out.Code(oe.Code) == out.AdminRequired &&

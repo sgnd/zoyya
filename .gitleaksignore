@@ -1,0 +1,4 @@
+# test fixture for redaction, not a credential
+14aa0daf7cf1e02fb8e06035f6c11a1b66bd9cb4:.github/evidence/reduce_test.sh:curl-auth-user:6
+# test fixture for redaction, not a credential
+fcff002ea3c9a159f252f63aa5b795dbd8a502c7:.github/evidence/reduce_test.sh:curl-auth-user:6

@@ -3,17 +3,23 @@
 # between a base (usually the last tag) and a commit.
 #
 # Usage: sh scripts/mutation.sh <commit> <base> [--measure]
-#   --measure  runs the baselines only and prints an estimate per file.
+#   --measure  runs up to ten mutants of each changed target file, with the
+#              tests the full run uses for it, and prints its estimate: the
+#              mutants still to run times the seconds per mutant measured.
+#              The measured mutants are kept as results.
 #
 # Targets, test selections and mutants come from scripts/mutation-targets.txt
 # as it is at <commit>. Each mutant is applied by exact text, then only the
 # named tests of its packages run. A target file that changed since <base>
-# and has no mutant stops the run: add its mutants first.
+# but has no mutant line is listed in the report as "no mutant lines".
 #
 # Results are kept per target file under a key: the sha256 of the file, of the
 # test files of every package its mutants run, of its mutant lines and test
 # selections, the Go version and MUTANT_FORMAT. A kept result counts only
-# while the whole key matches; a stopped run resumes from it.
+# while the whole key matches; a stopped run resumes from it. Only a clear
+# result is kept: killed (a test failed), lived (all passed) or not viable
+# (the mutant does not build). A test run that ends any other way (a signal,
+# a test timeout) is reported as unclear and not kept.
 #
 # Environment:
 #   MUTATION_KEEP       where kept results live (default
@@ -21,16 +27,17 @@
 #   MUTATION_LIMIT_MIN  stop after this many minutes (default 120)
 #
 # The run uses its own GOCACHE in a temporary folder and removes it at the end.
-# Exit codes: 0 every mutant killed or not viable, 1 a mutant lived, 2 usage,
-# 3 time limit, 6 a baseline fails, 7 a changed target has no mutant,
-# 8 a mutant text is not found once, 9 the source copy is not clean after.
+# Exit codes: 0 every mutant killed or not viable, 1 a mutant lived or was
+# unclear, 2 usage, 3 time limit, 6 a baseline fails, 8 a mutant text is not
+# found once, 9 the source copy is not clean after, 130 stopped by a signal.
 set -eu
 
 COMMIT=${1:-}
 BASE=${2:-}
 MODE=${3:-}
 [ -n "$COMMIT" ] && [ -n "$BASE" ] || { echo "usage: mutation.sh <commit> <base> [--measure]" >&2; exit 2; }
-MUTANT_FORMAT=1
+MUTANT_FORMAT=2
+MEASURE_N=10
 REPO=$(git rev-parse --show-toplevel)
 KEEP=${MUTATION_KEEP:-${XDG_CACHE_HOME:-$HOME/.cache}/zoyya-mutation}
 LIMIT_MIN=${MUTATION_LIMIT_MIN:-120}
@@ -38,7 +45,8 @@ OUT=$(mktemp -d)
 SRC="$OUT/src"
 GOCACHE="$OUT/gocache"; export GOCACHE
 cleanup() { git -C "$REPO" worktree remove --force "$SRC" 2>/dev/null || true; rm -rf "$GOCACHE"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; echo "STOPPED: signal"; exit 130' INT TERM
 START=$(date +%s)
 command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
 mkdir -p "$KEEP"
@@ -57,22 +65,21 @@ pkgrun() { grep "^run|$1|" "$OUT/data.txt" | cut -d'|' -f3-; }
 
 # The targets that changed since the base; only their mutants run.
 : > "$OUT/mutants.txt"; TARGETS=""
-for f in $(grep '^target|' "$OUT/data.txt" | cut -d'|' -f2); do
+grep '^target|' "$OUT/data.txt" | cut -d'|' -f2 > "$OUT/targets.txt"
+while read -r f; do
   if git diff --quiet "$BASE" HEAD -- "$f"; then echo "unchanged since $BASE: $f" | tee -a "$OUT/summary.txt"; continue; fi
-  grep -q "^[^|]*|$f|" "$OUT/all-mutants.txt" || { echo "STOPPED: $f changed since $BASE and has no mutant in $DATA"; exit 7; }
+  if ! grep -q "^[^|]*|$f|" "$OUT/all-mutants.txt"; then echo "no mutant lines: $f changed since $BASE" | tee -a "$OUT/summary.txt"; continue; fi
   grep "^[^|]*|$f|" "$OUT/all-mutants.txt" >> "$OUT/mutants.txt"
   TARGETS="$TARGETS $f"
-done
-[ -n "$TARGETS" ] || { echo "DONE: no target file changed since $BASE"; exit 0; }
+done < "$OUT/targets.txt"
+[ -n "$TARGETS" ] || { echo "DONE: no changed target file has mutant lines"; exit 0; }
 PKGS=$(cut -d'|' -f3 "$OUT/mutants.txt" | tr ',' '\n' | sort -u)
 
-# Baselines: the named tests must pass; time and count recorded.
+# Baselines: the named tests must pass.
 for p in $PKGS; do
   [ -n "$(pkgrun "$p")" ] || { echo "STOPPED: no run line for package $p"; exit 2; }
-  t0=$(date +%s)
   go test -count=1 -timeout 600s -v -run "$(pkgrun "$p")" "./internal/$p/" > "$OUT/baseline-$p.txt" 2>&1 || { echo "STOPPED: baseline $p fails"; exit 6; }
-  echo "$(( $(date +%s) - t0 ))" > "$OUT/baseline-$p.sec"
-  echo "baseline $p: $(cat "$OUT/baseline-$p.sec") s, $(grep -c '^--- PASS' "$OUT/baseline-$p.txt") tests" | tee -a "$OUT/summary.txt"
+  echo "baseline $p: $(grep -c '^--- PASS' "$OUT/baseline-$p.txt") tests" | tee -a "$OUT/summary.txt"
 done
 
 filepkgs() { grep "^[^|]*|$1|" "$OUT/mutants.txt" | cut -d'|' -f3 | tr ',' '\n' | sort -u; }
@@ -81,23 +88,14 @@ filekey() {
   { sha256sum "$f"; for p in $(filepkgs "$f"); do pkgrun "$p"; sha256sum internal/"$p"/*_test.go; done
     grep "^[^|]*|$f|" "$OUT/mutants.txt"; go version; echo "format $MUTANT_FORMAT"; } | sha256sum | cut -c1-16
 }
+keydir() { echo "$KEEP/$(echo "$1" | tr / -)-$(filekey "$1")"; }
 
-for f in $TARGETS; do
-  n=$(grep -c "^[^|]*|$f|" "$OUT/mutants.txt"); key=$(filekey "$f"); d="$KEEP/$(echo "$f" | tr / -)-$key"
-  s=0; for p in $(filepkgs "$f"); do s=$(( s + $(cat "$OUT/baseline-$p.sec") )); done
-  done_n=$(ls "$d" 2>/dev/null | wc -l | tr -d ' ')
-  echo "estimate $f: $n mutants, $(( n - done_n )) to run, about $(( (n - done_n) * s * 12 / 10 )) s (key $key)" | tee -a "$OUT/summary.txt"
-done
-[ "$MODE" = "--measure" ] && { echo "DONE (measure): $OUT"; exit 0; }
-
-# One mutant at a time; kept results are reused while the key holds.
-: > "$OUT/results.txt"
-while IFS='|' read -r id f pkgs from to; do
-  key=$(filekey "$f"); d="$KEEP/$(echo "$f" | tr / -)-$key"; mkdir -p "$d"
-  if [ -f "$d/$id" ]; then echo "$id $(cat "$d/$id") $f (kept)" >> "$OUT/results.txt"; continue; fi
-  if [ $(( ($(date +%s) - START) / 60 )) -gt "$LIMIT_MIN" ]; then echo "STOPPED: past $LIMIT_MIN minutes" | tee -a "$OUT/summary.txt"; exit 3; fi
+# run_mutant id file pkgs from to: applies one mutant, runs its tests, restores
+# the file and prints killed(<pkg>), lived, not-viable or unclear.
+run_mutant() {
+  id=$1 f=$2 pkgs=$3
   cp "$f" "$OUT/orig"
-  python3 - "$f" "$from" "$to" <<'PY' || { echo "STOPPED: $id text not found once"; cp "$OUT/orig" "$f"; exit 8; }
+  python3 - "$f" "$4" "$5" <<'PY' || { cp "$OUT/orig" "$f"; echo "STOPPED: $id text not found once" >&2; exit 8; }
 import sys
 p = sys.argv[1]
 a, b = (x.replace("\\n", "\n").replace("\\p", "|") for x in sys.argv[2:4])
@@ -107,20 +105,58 @@ open(p, "w").write(s.replace(a, b))
 PY
   status=lived
   for p in $(echo "$pkgs" | tr ',' ' '); do
-    if ! go test -count=1 -timeout 300s -run "$(pkgrun "$p")" "./internal/$p/" > "$OUT/mutant-$id-$p.txt" 2>&1; then
-      if grep -q -e '\[build failed\]' -e 'setup failed' "$OUT/mutant-$id-$p.txt"; then status=not-viable; else status="killed($p)"; fi
-      break
-    fi
+    log="$OUT/mutant-$id-$p.txt"; rc=0
+    go test -count=1 -timeout 300s -run "$(pkgrun "$p")" "./internal/$p/" > "$log" 2>&1 || rc=$?
+    [ "$rc" -eq 0 ] && continue
+    if grep -q -e '\[build failed\]' -e 'setup failed' "$log"; then status=not-viable
+    elif [ "$rc" -eq 1 ] && grep -q '^--- FAIL' "$log" && ! grep -q 'test timed out' "$log"; then status="killed($p)"
+    else status=unclear; fi
+    break
   done
   cp "$OUT/orig" "$f"
-  echo "$status" > "$d/$id"
-  echo "$id $status $f" | tee -a "$OUT/results.txt"
+  echo "$status"
+}
+
+: > "$OUT/results.txt"
+# record id file status: keeps a clear result and writes the report line.
+record() {
+  [ -n "$3" ] || exit 8   # run_mutant stopped: its text was not found once
+  [ "$3" = unclear ] || echo "$3" > "$(keydir "$2")/$1"
+  echo "$1 $3 $2" | tee -a "$OUT/results.txt"
+}
+
+if [ "$MODE" = "--measure" ]; then
+  for f in $TARGETS; do
+    d=$(keydir "$f"); mkdir -p "$d"
+    n=$(grep -c "^[^|]*|$f|" "$OUT/mutants.txt"); ran=0; t0=$(date +%s)
+    grep "^[^|]*|$f|" "$OUT/mutants.txt" > "$OUT/file-mutants.txt"
+    while IFS='|' read -r id mf pkgs from to; do
+      [ -f "$d/$id" ] && continue
+      [ "$ran" -ge "$MEASURE_N" ] && break
+      record "$id" "$mf" "$(run_mutant "$id" "$mf" "$pkgs" "$from" "$to")"
+      ran=$((ran + 1))
+    done < "$OUT/file-mutants.txt"
+    left=$(( n - $(find "$d" -type f | wc -l) ))
+    if [ "$ran" -eq 0 ]; then echo "estimate $f: $n mutants, $left to run (nothing measured)" | tee -a "$OUT/summary.txt"; continue; fi
+    sec=$(( ($(date +%s) - t0) / ran ))
+    echo "estimate $f: $n mutants, $left to run, $sec s per mutant (measured on $ran), about $(( left * sec )) s" | tee -a "$OUT/summary.txt"
+  done
+  git diff --quiet || { echo "STOPPED: the source copy is not clean after the run"; exit 9; }
+  echo "DONE (measure): $OUT"; exit 0
+fi
+
+# The run: one mutant at a time; kept results are reused while the key holds.
+while IFS='|' read -r id f pkgs from to; do
+  d=$(keydir "$f"); mkdir -p "$d"
+  if [ -f "$d/$id" ]; then echo "$id $(cat "$d/$id") $f (kept)" >> "$OUT/results.txt"; continue; fi
+  if [ $(( ($(date +%s) - START) / 60 )) -gt "$LIMIT_MIN" ]; then echo "STOPPED: past $LIMIT_MIN minutes" | tee -a "$OUT/summary.txt"; exit 3; fi
+  record "$id" "$f" "$(run_mutant "$id" "$f" "$pkgs" "$from" "$to")"
 done < "$OUT/mutants.txt"
 git diff --quiet || { echo "STOPPED: the source copy is not clean after the run"; exit 9; }
 
-lived=$(grep -c ' lived ' "$OUT/results.txt" || true)
-echo "results: $(wc -l < "$OUT/results.txt" | tr -d ' ') mutants, $(grep -c ' killed' "$OUT/results.txt" || true) killed, $lived lived, $(grep -c ' not-viable ' "$OUT/results.txt" || true) not viable" | tee -a "$OUT/summary.txt"
-grep ' lived ' "$OUT/results.txt" > "$OUT/survivors.txt" || true
+lived=$(grep -c -e ' lived ' -e ' unclear ' "$OUT/results.txt" || true)
+echo "results: $(wc -l < "$OUT/results.txt" | tr -d ' ') mutants, $(grep -c ' killed' "$OUT/results.txt" || true) killed, $(grep -c ' lived ' "$OUT/results.txt" || true) lived, $(grep -c ' unclear ' "$OUT/results.txt" || true) unclear, $(grep -c ' not-viable ' "$OUT/results.txt" || true) not viable" | tee -a "$OUT/summary.txt"
+grep -e ' lived ' -e ' unclear ' "$OUT/results.txt" > "$OUT/survivors.txt" || true
 echo "time: $(( $(date +%s) - START )) s" | tee -a "$OUT/summary.txt"
 echo "DONE: report in $OUT"
 [ "$lived" -eq 0 ]
