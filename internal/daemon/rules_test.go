@@ -219,10 +219,12 @@ func TestRuleListShowAndCheck(t *testing.T) {
 }
 
 // rule edit: an agent may change the note and the protection; any other
-// field, or --off, is for a person. A protected rule needs --yes.
+// field, or --off, is for a person. A protected rule needs the person for an
+// agent, and --yes for any other caller.
 func TestRuleEditTiers(t *testing.T) {
 	f := newFx(t, fxOpts{rules: twoRules})
-	h := start(t, f.config(nil), nil)
+	// A person at a terminal says yes at the person check.
+	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "1", map[string]string{"note": "a shell tool", "protected": "true"})))
 	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note '' --protected false" {
 		t.Fatalf("undo %q", d.Undo)
@@ -231,15 +233,22 @@ func TestRuleEditTiers(t *testing.T) {
 		wantCode(t, h.mustCall(editReq(true, "2", fields)), out.NeedsPerson)
 	}
 	before := f.read(config.RulesFile)
+	// For an agent a protected rule needs the person, who runs the command
+	// with --yes in their own terminal.
 	resp := h.mustCall(editReq(true, "1", map[string]string{"note": "x"}))
-	wantCode(t, resp, out.ProtectedTarget)
+	wantCode(t, resp, out.NeedsPerson)
 	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit deny-curl --note x --yes`") {
 		t.Fatalf("hint %q", resp.Error.Hint)
 	}
 	if f.read(config.RulesFile) != before {
 		t.Fatal("a refused edit wrote")
 	}
-	req := editReq(true, "1", map[string]string{"note": "x"})
+	resp = h.mustCall(editReq(false, "1", map[string]string{"note": "x"}))
+	wantCode(t, resp, out.ProtectedTarget)
+	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit deny-curl --note x --yes`") {
+		t.Fatalf("hint %q", resp.Error.Hint)
+	}
+	req := editReq(false, "1", map[string]string{"note": "x"})
 	req.Approve.Yes = true
 	wantCode(t, h.mustCall(req), "")
 	if !strings.Contains(f.read(config.RulesFile), `note = "x"`) {
@@ -252,10 +261,12 @@ func TestRuleEditTiers(t *testing.T) {
 }
 
 // rule remove: an agent may remove a rule that allows; a deny rule is for
-// a person; more than three at once need --yes.
+// a person; more than three at once need the person for an agent, and --yes
+// for any other caller.
 func TestRuleRemoveTiers(t *testing.T) {
 	f := newFx(t, fxOpts{rules: twoRules})
-	h := start(t, f.config(nil), nil)
+	// A person at a terminal says yes at the person check.
+	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	wantCode(t, h.mustCall(removeReq(true, "1")), out.NeedsPerson)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(removeReq(true, "2")))
 	if d.Undo[0] != "sudo zoyya rule create --host example.com --action allow" {
@@ -268,8 +279,9 @@ func TestRuleRemoveTiers(t *testing.T) {
 		wantCode(t, h.mustCall(createReq(true, map[string]string{"program": "curl", "action": "hide"})), "")
 	}
 	resp := h.mustCall(removeReq(true, "2", "3", "4", "5"))
-	wantCode(t, resp, out.ConfirmRequired)
-	req := removeReq(true, "2", "3", "4", "5")
+	wantCode(t, resp, out.NeedsPerson)
+	wantCode(t, h.mustCall(removeReq(false, "2", "3", "4", "5")), out.ConfirmRequired)
+	req := removeReq(false, "2", "3", "4", "5")
 	req.Approve.Yes = true
 	d = decodeData[api.RuleWriteData](t, h.mustCall(req))
 	if len(d.Rules) != 4 || len(d.Undo) != 4 {

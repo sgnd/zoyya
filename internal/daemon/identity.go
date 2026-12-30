@@ -76,7 +76,34 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 			run = "`" + need.Command + "`"
 		}
 	}
-	if need != nil && need.Yes != 0 {
+	// A change that names a flag (a protected rule, many rules) reaches here
+	// as person tier (see handle). The command the person is told to run
+	// carries the flag, and the hint names the way a script makes such a
+	// change.
+	confirm := need != nil && need.Yes != 0
+	if confirm && need.Command != "" {
+		if cf, ok := confirmOf(k, need.Yes); ok && cf.Flag != "" {
+			run = "`" + need.Command + " " + cf.Flag + "`"
+		}
+	}
+	oe := s.authoriseTier(ctx, k, t, id, req, need, ex, text, run)
+	if oe != nil && confirm && out.Code(oe.Code) != out.AdminRequired && out.ExitFor(out.Code(oe.Code)) == out.ExitApproval {
+		oe.Hint += "; " + plannedChange
+	}
+	return oe
+}
+
+// plannedChange is the way a script makes a planned change of a protected
+// rule or many rules: a hand edit of rules.toml, whose parts that tighten
+// apply at once and whose other parts wait for a person.
+const plannedChange = "a script makes a planned change by editing rules.toml as root instead: " +
+	"zoyyad applies the parts that tighten (an allow rule removed) at once, with an audit row, and holds the rest for a person"
+
+// authoriseTier is authorise after the tier is final.
+func (s *Server) authoriseTier(ctx context.Context, k tier.Key, t tier.Tier, id Identity, req api.Request, need *Need, ex exchange, text, run string) *out.Error {
+	// An approval flag stands for a person's yes, so it is read only from a
+	// caller that may be a person, and the person check follows it.
+	if need != nil && need.Yes != 0 && mayAskPerson(id.Caller) {
 		// Asked first, so a person is not asked for a change that will be
 		// refused anyway.
 		if oe := approved(k, need.Yes, req, need.Command); oe != nil {
@@ -103,8 +130,6 @@ func (s *Server) authorise(ctx context.Context, k tier.Key, t tier.Tier, id Iden
 		return s.confirmPerson(ctx, id, req, text, run, ex)
 	case t == tier.TierChange && need != nil:
 		return nil
-	case (t == tier.TierProtected || t == tier.TierDangerous) && need != nil:
-		return approved(k, t, req, need.Command) // need.Yes, checked above, is t here
 	}
 	return out.Errf(out.TierMissing,
 		"this is a bug in Zoyya: no check of the safety tier runs yet in zoyyad; report it, no flag lifts this stop",
