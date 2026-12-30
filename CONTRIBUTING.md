@@ -53,6 +53,21 @@ A module that fails the check is not added. Do not edit the notices file or the 
 - The workflow builds the packages, attests them and leaves a draft release.
   A candidate's draft is a prerelease and is never marked Latest, so the
   README's install lines keep pointing at the newest release.
+- Before a tag, run the mutation check on the commit to tag, with the last
+  tag as base: `sh scripts/mutation.sh <commit> <base>`. First run it with
+  `--measure`: it runs up to ten mutants of each changed target file and gives
+  the estimate, the mutants still to run times the seconds per mutant
+  measured. The run mutates the target files of `scripts/mutation-targets.txt`
+  that changed since the base and runs their named tests against each mutant.
+  Every mutant must be killed; a mutant that lives gets its test first. A
+  changed target file without mutant lines is listed as such in the report;
+  give it mutants when its changed lines hold logic. A test run that ends
+  unclearly (a signal, a test timeout) is reported and not kept. The script
+  keeps results per file under a key of the file, its test files and the Go
+  version, and uses its own `GOCACHE`.
+- The run happens off this public repository: on a private runner, or locally
+  through the maintainers' test gate. It never runs in this repository's
+  Actions, and its report is kept private.
 - Tags are made with the kit's `release.sh`, never with `git tag` by hand. It
   checks the commit and CI, pushes the tag, waits for the workflow and
   publishes the draft with its notes.

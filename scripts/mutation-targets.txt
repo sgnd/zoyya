@@ -1,0 +1,58 @@
+# Mutation targets for scripts/mutation.sh.
+#
+# Three kinds of line, separated by '|':
+#   run|<package>|<test regexp>      the tests that run against a mutant of
+#                                    ./internal/<package>/
+#   target|<file>                    a guard or auth file; its mutants run when it
+#                                    changed between the base and the commit (a
+#                                    changed file without mutants is listed as
+#                                    "no mutant lines", e.g. a struct field only)
+#   mutant|<id>|<file>|<packages>|<exact text>|<replacement>
+#                                    one code edit; the text must occur once in
+#                                    the file. <packages> is a comma list of run
+#                                    lines. In a text, \n is a new line and \p
+#                                    is a '|'.
+#
+# Add mutants for the changed lines of a target file before a tag. Keep each
+# line a plain code edit; the id says which file it belongs to.
+
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes)$
+run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
+run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
+
+target|internal/daemon/identity.go
+target|internal/daemon/server.go
+target|internal/daemon/api/data.go
+target|internal/store/schema.go
+target|internal/store/store.go
+
+mutant|identity-01|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := need != nil && need.Yes == 0
+mutant|identity-02|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := false
+mutant|identity-03|internal/daemon/identity.go|daemon|if confirm && need.Command != "" {|if confirm && need.Command == "" {
+mutant|identity-04|internal/daemon/identity.go|daemon|if confirm && need.Command != "" {|if false {
+mutant|identity-05|internal/daemon/identity.go|daemon|ok && cf.Flag != "" {|ok && cf.Flag == "" {
+mutant|identity-06|internal/daemon/identity.go|daemon|ok && cf.Flag != "" {|ok \p\p cf.Flag != "" {
+mutant|identity-07|internal/daemon/identity.go|daemon|run = "`" + need.Command + " " + cf.Flag + "`"|run = "`" + need.Command + "`"
+mutant|identity-08|internal/daemon/identity.go|daemon|if oe != nil && confirm && out.Code|if oe != nil && out.Code
+mutant|identity-09|internal/daemon/identity.go|daemon|out.Code(oe.Code) != out.AdminRequired &&|out.Code(oe.Code) == out.AdminRequired &&
+mutant|identity-10|internal/daemon/identity.go|daemon|out.Code(oe.Code) != out.AdminRequired &&|true &&
+mutant|identity-11|internal/daemon/identity.go|daemon|out.ExitFor(out.Code(oe.Code)) == out.ExitApproval {|out.ExitFor(out.Code(oe.Code)) != out.ExitApproval {
+mutant|identity-12|internal/daemon/identity.go|daemon|out.ExitFor(out.Code(oe.Code)) == out.ExitApproval {|true {
+mutant|identity-13|internal/daemon/identity.go|daemon|oe.Hint += "; " + plannedChange|_ = plannedChange
+mutant|identity-14|internal/daemon/identity.go|daemon|if need != nil && need.Yes != 0 && mayAskPerson(id.Caller) {|if need != nil && need.Yes != 0 {
+mutant|identity-15|internal/daemon/identity.go|daemon|if need != nil && need.Yes != 0 && mayAskPerson(id.Caller) {|if need != nil && need.Yes != 0 && !mayAskPerson(id.Caller) {
+mutant|server-01|internal/daemon/server.go|daemon|if t == tier.TierProtected \p\p t == tier.TierDangerous {|if t == tier.TierProtected && t == tier.TierDangerous {
+mutant|server-02|internal/daemon/server.go|daemon|if t == tier.TierProtected \p\p t == tier.TierDangerous {|if t == tier.TierDangerous {
+mutant|server-03|internal/daemon/server.go|daemon|if t == tier.TierProtected \p\p t == tier.TierDangerous {|if t == tier.TierProtected {
+mutant|server-04|internal/daemon/server.go|daemon|if t == tier.TierProtected \p\p t == tier.TierDangerous {|if t != tier.TierProtected \p\p t == tier.TierDangerous {
+mutant|server-05|internal/daemon/server.go|daemon|			t = tier.TierPerson\n		}\n		if req.DryRun {|			_ = tier.TierPerson\n		}\n		if req.DryRun {
+mutant|server-06|internal/daemon/server.go|daemon|if !mayAskPerson(id.Caller) {\n		yes = 0|if mayAskPerson(id.Caller) {\n		yes = 0
+mutant|server-07|internal/daemon/server.go|daemon|		yes = 0\n	}\n	if t == tier.TierPerson {|		_ = yes\n	}\n	if t == tier.TierPerson {
+mutant|server-08|internal/daemon/server.go|daemon|def(&l.MaxConnsPerAccount, api.ConnsPerAccount)|def(&l.MaxConnsPerAccount, api.ConnsPerAccount+1)
+mutant|server-09|internal/daemon/server.go|daemon|def(&l.RateBurst, api.RateBurst)|def(&l.RateBurst, api.RateBurst+1)
+mutant|server-10|internal/daemon/server.go|daemon|l.RatePerSecond = api.RatePerSecond|l.RatePerSecond = api.RatePerSecond + 1
+mutant|data-01|internal/daemon/api/data.go|daemon,cli|RatePerSecond   = 20|RatePerSecond   = 21
+mutant|data-02|internal/daemon/api/data.go|daemon,cli|RateBurst       = 40|RateBurst       = 41
+mutant|data-03|internal/daemon/api/data.go|daemon,cli|ConnsPerAccount = 8 |ConnsPerAccount = 9
+mutant|schema-01|internal/store/schema.go|store|{3, schemaV3}, {4, schemaV4}}|{3, schemaV3}}
+mutant|schema-02|internal/store/schema.go|store|silent_count INTEGER NOT NULL DEFAULT 0;|silent_count INTEGER NOT NULL DEFAULT 1;
