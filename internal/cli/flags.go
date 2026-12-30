@@ -25,7 +25,7 @@ var flagDefs = []Flag{
 	{"output", "o", "word", "text or json; JSON by default when piped"},
 	{"help", "h", "bool", "show the next words, or the help of the command"},
 	{"yes", "y", "bool", "a person's yes; the person check (an admin's password or a typed code) confirms it, never the flag alone"},
-	{"allow-dangerous", "", "bool", "a person's yes to a change that cannot be undone; the person check confirms it, never the flag alone"},
+	{"allow-dangerous", "", "bool", "will carry a person's yes to a change that cannot be undone; no change asks for it yet"},
 	{"reveal", "", "bool", "will carry a person's yes to show a secret value; no command reads it yet"},
 	{"limit", "n", "int", "the most rows to show; 0 means no limit"},
 	{"since", "", "when", "from this point in time (30m, 7d, today, a date)"},
