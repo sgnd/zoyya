@@ -196,9 +196,11 @@ sudo install -D -t /root/zoyya "$(go env GOPATH)/bin/zoyya" "$(go env GOPATH)/bi
 sudo /root/zoyya/zoyya service install
 ```
 
-The second line copies the two programs to a folder only root can change, since `service install` refuses a folder your group can write, as `~/go/bin` may be. The eBPF programs of the sensor are part of the source, so no clang is needed. To upgrade, run the three lines again. On macOS and Windows only the first line applies, for the command line (see [Platforms](#platforms)).
+The second line copies the two programs to a folder only root can change, since `service install` refuses a folder your group can write, as `~/go/bin` may be. The eBPF programs of the sensor are part of the source, so no clang is needed. With `GOBIN` set, `go install` puts the two programs there: name that folder in the second line. To upgrade, run the three lines again.
 
-Such a build differs from a release package: `zoyya version` says `dev`, not the release; the country database is not there, so `--group country` shows `unknown`; and it has no build provenance to verify, only Go's own checksum database.
+`@latest` is the newest release that is not a candidate. Such a build differs from a release package: `zoyya version` says `dev`, not the release; the country database is not there; and it has no build provenance to verify, only Go's own checksum database.
+
+Two things depend on the release you get. In v0.4.3 `zoyya connection list --group country` answers Coming soon; from v0.5.0 on it runs, and without the database every country is `unknown`. v0.4.3 was tested on Linux only; from v0.5.0 on the first line also builds the command line on macOS and Windows (see [Platforms](#platforms)).
 
 ### The person check
 

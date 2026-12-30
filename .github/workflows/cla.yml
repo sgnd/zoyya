@@ -1,19 +1,25 @@
-# Checks that everyone who wrote a commit in an outside pull request signed
-# the Contributor License Agreement (CLA.md), in words GitHub records as
-# theirs:
+# Checks that everyone whose work is in a pull request signed the
+# Contributor License Agreement (CLA.md), in words GitHub records as theirs:
 #   - the person who opened it: the CLA sentence on a line of its own in the
 #     description;
-#   - every other commit author: a comment on the pull request, written by
-#     them, that holds the sentence. A maintainer then re-runs this check.
-# The maintainer squash-merges an outside pull request with a
-# "CLA-Signed-By:" trailer, so git keeps the record (see CONTRIBUTING.md).
+#   - every other commit author, and everyone a commit names in a
+#     "Co-authored-by:" trailer: a comment on the pull request, written by
+#     them, with the sentence on a line of its own. A maintainer then re-runs
+#     this check.
+# The maintainers and the AI assistant's own address in a trailer need no
+# signature.
+#
+# A pull request from another account is never merged: a maintainer makes a
+# wanted change again in a pull request of their own and credits its author
+# in a "Co-authored-by:" trailer (see CONTRIBUTING.md). So the trailers are
+# what this check reads there.
 #
 # It runs on pull_request, so a fork gets a read-only token and no secrets.
 # It checks out no code: it reads the description from the event and the
 # commit authors and comments from the API. pull-requests: read covers both
 # (GitHub lists "Issues" or "Pull requests" read for issue comments).
-# A commit maps to a login by its email, which GitHub does not verify; the
-# opener must still sign, so no pull request passes unsigned.
+# A commit or a trailer maps to a login by its email, which GitHub does not
+# verify; an email of no account fails the check.
 # The script is tested in internal/ci.
 name: CLA
 
@@ -42,7 +48,9 @@ jobs:
           set -f # logins such as dependabot[bot] are not file patterns
           sentence='I have read the CLA Document and I hereby sign the CLA'
           exempt() { case "$1" in sgnd | 'dependabot[bot]') return 0 ;; esac; return 1; }
-          commenters=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | contains("I have read the CLA Document and I hereby sign the CLA")) | .user.login')
+          # A comment signs with the sentence on a line of its own; one that
+          # quotes it, or holds it inside other words, does not.
+          commenters=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select([.body | split("\n")[] | rtrimstr("\r")] | any(. == "I have read the CLA Document and I hereby sign the CLA")) | .user.login')
           signed() {
             if [ "$1" = "$AUTHOR" ]; then
               printf '%s\n' "$BODY" | tr -d '\r' | grep -Fxq "$sentence"
@@ -50,12 +58,27 @@ jobs:
               printf '%s\n' "$commenters" | grep -Fxq "$1"
             fi
           }
-          authors=$(gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[] | (.author.login // "unknown")')
+          # authors holds the commit's author and its Co-authored-by trailers.
+          # The assistant's address is left out there only: as the author of
+          # a commit it must sign like anyone.
+          # shellcheck disable=SC2016 # the $ names are GraphQL's
+          query='query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+            repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+              commits(first: 100, after: $endCursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes { commit {
+                  author { user { login } }
+                  authors(first: 100) { nodes { email user { login } } }
+                } }
+              }
+            } }
+          }'
+          authors=$(gh api graphql --paginate -f query="$query" -f owner="${REPO%/*}" -f name="${REPO#*/}" -F pr="$PR" --jq '.data.repository.pullRequest.commits.nodes[].commit | (.author.user.login // "unknown"), (.authors.nodes[] | select((.email // "" | ascii_downcase) != "noreply@anthropic.com") | .user.login // "unknown")')
           missing=0
           for who in $(printf '%s\n%s\n' "$AUTHOR" "$authors" | sort -u); do
             [ -n "$who" ] || continue
             if [ "$who" = unknown ]; then
-              echo "::error::A commit has an author with no GitHub account; set the commit email to one on your account"
+              echo "::error::A commit has an author or a Co-authored-by trailer with no GitHub account; use an email of that person's account"
               missing=1
             elif exempt "$who" || signed "$who"; then
               echo "signed or exempt: $who"
@@ -63,7 +86,7 @@ jobs:
               if [ "$who" = "$AUTHOR" ]; then
                 echo "::error::$who has not signed: add the line '$sentence' to the description"
               else
-                echo "::error::$who has not signed: $who writes a comment on this pull request with '$sentence', then a maintainer re-runs this check"
+                echo "::error::$who has not signed: $who writes a comment on this pull request with the line '$sentence', then a maintainer re-runs this check"
               fi
               missing=1
             fi

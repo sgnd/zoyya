@@ -72,13 +72,16 @@ I have read the CLA Document and I hereby sign the CLA
 ```
 
 Type it yourself, on a line of its own. Did someone else write commits in
-your pull request? Each of them signs in their own words: they write a
-comment on the pull request that holds the same sentence. Nobody can sign
-for someone else.
+your pull request, or does a commit name them in a `Co-authored-by:` line?
+Each of them signs themselves: they write a comment on the pull request with
+the same sentence on a line of its own. Nobody can sign for someone else.
 
-A check on the pull request looks for your line and for a comment from every
-other commit author. When the pull request is merged, the maintainer adds a
-`CLA-Signed-By: <login> (#<number>, <date>)` line to the merge commit for
-each signer, so the record stays in git.
+The maintainers do not merge a pull request from another account. When they
+want your change, they read it and make it again in a pull request of their
+own, which credits you in a `Co-authored-by:` line. They ask you to write the
+sentence in a comment there too. A check on each pull request looks for these
+signatures, and the maintainer adds a
+`CLA-Signed-By: <login> (#<number>, <date>)` line to the commit for each
+signer, so the record stays in git.
 
 Signing for a company? Email **hi@efolusi.com** first.

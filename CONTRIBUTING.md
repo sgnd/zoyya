@@ -5,11 +5,17 @@ Thank you for helping. Keep changes small: one change, one pull request.
 ## Licence of contributions
 
 Zoyya is open source under the [AGPL-3.0](LICENSE), and is also sold under a
-[commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Before your
-first pull request is merged, please sign the
-[Contributor License Agreement](CLA.md): type its sentence in the pull request
-description. Every other commit author writes it in a comment of their own. The
-check `CLA signed` looks for both. You keep the copyright of what you wrote.
+[commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Please sign
+the [Contributor License Agreement](CLA.md) in your pull request: type its
+sentence in the description. Every other author of a commit writes it in a
+comment of their own. The check `CLA signed` looks for both. You keep the
+copyright of what you wrote.
+
+## What happens to your pull request
+
+The maintainers never merge a pull request from another account. They read it
+as a proposal. When they want the change, they make it again in a pull request
+of their own, which credits you in a `Co-authored-by:` line and links yours.
 
 ## Before you open a pull request
 
@@ -55,15 +61,22 @@ packaging/country.sh check
 
 The first line writes the new month and its sums to `packaging/country.lock`. The second downloads the file again and stops when its sums differ. The third writes the month into `THIRD_PARTY_NOTICES`. Commit both files in one pull request.
 
-## Merging outside pull requests
+## Take over an outside pull request
 
-For maintainers. When a co-author signs by a comment, re-run the check `CLA signed` on the pull request: it runs on pull request events, not on comments. GitHub maps a commit to a login by its email, which it does not verify; the person who opened the pull request must still sign, so nothing unsigned is merged. A pull request from outside that changes `.github/workflows/cla.yml` changes its own check: read the signatures by hand.
+For maintainers. A pull request from another account is never merged. To take a change from one:
 
-Squash-merge a pull request from outside, and add one trailer per signer to the merge commit, so git keeps the record:
+1. Read it, and check that its author signed there. A pull request that changes `.github/workflows/cla.yml` changes its own check: read the signatures by hand.
+2. Make the change again on a branch of your own. Credit the author in the commit with an email of their GitHub account, and record the signature with the number of the pull request they signed:
 
-```
-CLA-Signed-By: <login> (#<number>, <YYYY-MM-DD>)
-```
+   ```
+   Co-authored-by: <name> <email>
+   CLA-Signed-By: <login> (#<number>, <YYYY-MM-DD>)
+   ```
+
+3. Open your pull request with a link to theirs, and ask the author to write the sentence of `CLA.md` in a comment on it. Then re-run the check `CLA signed`: it runs on pull request events, not on comments. It reads the `Co-authored-by:` lines and fails until everyone they name has signed.
+4. Close their pull request with a link to yours.
+
+GitHub maps an email to an account without verifying who wrote the commit, so the comment, not the line, is the signature.
 
 ## Make a release
 

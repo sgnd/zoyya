@@ -4,7 +4,9 @@
 # step. Each command is printed with its output and exit code, so the log of
 # the run is the record of the walk. It runs as root, on a machine that is
 # thrown away after: CI runs it on a fresh GitHub runner (deb, archive), in a
-# Fedora VM (rpm), and on a fresh arm64 runner (all three).
+# Fedora VM (rpm), and on a fresh arm64 runner (all three). The arm64 runner
+# is Ubuntu, so its rpm walk uses Ubuntu's dnf and a stand-in package for the
+# rpm's dependencies: it does not cover those or a Fedora system on arm64.
 #
 #   packaging/rehearse.sh deb|rpm|archive DIR PREVIOUS CANDIDATE
 #
