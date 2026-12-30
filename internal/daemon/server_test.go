@@ -825,3 +825,15 @@ func TestSensorProgramsDownMakeTheServiceDegraded(t *testing.T) {
 		}
 	}
 }
+
+// The limits zoyyad holds a caller to by default are the ones `zoyya schema`
+// states.
+func TestDefaultLimitsAreTheStatedOnes(t *testing.T) {
+	l, err := Limits{}.withDefaults()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.MaxConnsPerAccount != api.ConnsPerAccount || l.RateBurst != api.RateBurst || l.RatePerSecond != api.RatePerSecond {
+		t.Fatalf("limits %+v; want %d connections, burst %d, %d a second", l, api.ConnsPerAccount, api.RateBurst, api.RatePerSecond)
+	}
+}

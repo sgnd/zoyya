@@ -93,7 +93,8 @@ func TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier(t *testing.T) {
 			if f.read(config.RulesFile) != before {
 				t.Fatal("a refused change wrote rules.toml")
 			}
-			if c.tier != "person" && !strings.Contains(resp.Error.Hint, "editing rules.toml as root") {
+			// The planned-change way is named only for a change that names a flag.
+			if (c.tier != "person") != strings.Contains(resp.Error.Hint, "editing rules.toml as root") {
 				t.Fatalf("hint %q", resp.Error.Hint)
 			}
 		})
@@ -140,7 +141,11 @@ func TestTheSafetyTierStaysMissingWithEveryFlag(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		wantCode(t, h.mustCall(withFlags(request("update", agent))), out.TierMissing)
+		resp := h.mustCall(withFlags(request("update", agent)))
+		wantCode(t, resp, out.TierMissing)
+		if strings.Contains(resp.Error.Hint, plannedChange) {
+			t.Fatalf("agent=%v: a refusal that asks no approval names the planned change: %q", agent, resp.Error.Hint)
+		}
 		if ran {
 			t.Fatalf("agent=%v: the change ran", agent)
 		}
@@ -187,5 +192,17 @@ func TestADryRunOfAConfirmTierNamesThePersonAndTheFlag(t *testing.T) {
 	got := strings.Join(h.mustCall(req).Meta.WouldNeed, "; ")
 	if !strings.Contains(got, "a person's yes at the person check") || !strings.Contains(got, "--yes") {
 		t.Fatalf("would_need %q", got)
+	}
+}
+
+// A caller without admin rights that gives the flag of a protected rule is
+// told to use sudo, and nothing more: the planned change is for root.
+func TestAUserWithTheFlagIsToldOnlyToUseSudo(t *testing.T) {
+	f := newFx(t, fxOpts{rules: confirmRules})
+	h := start(t, f.config(func(c *Config) { c.PeerOf = asUID(me() + 1000) }), nil)
+	resp := h.mustCall(withFlags(editReq(false, "1", map[string]string{"note": "x"})))
+	wantCode(t, resp, out.AdminRequired)
+	if resp.Error.Hint != "run it again with sudo" {
+		t.Fatalf("hint %q", resp.Error.Hint)
 	}
 }
