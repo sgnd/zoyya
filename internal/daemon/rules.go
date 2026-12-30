@@ -499,6 +499,10 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 			applyErr = err
 			return "", err
 		}
+		if d, ok := p.answer.(api.ImportData); ok && len(d.Held) > 0 {
+			d.Waits = modeWait(snap)
+			p.answer = d
+		}
 		fs, _ := snap.File(p.ch.File)
 		return fs.Hash, nil
 	})

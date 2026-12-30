@@ -29,6 +29,21 @@ type HeldPlan struct {
 	Settings []SettingChange
 }
 
+// After is snap as it will be with the rules and the mode of the plan in
+// force, for a check that has to judge them before they are.
+func (p HeldPlan) After(snap *Snapshot) (*Snapshot, error) {
+	next := *snap
+	if p.File != RulesFile {
+		return &next, nil
+	}
+	m, err := rules.NewMatcher(p.rules, snap.managed)
+	if err != nil {
+		return nil, err
+	}
+	next.local, next.matcher = cloneSet(p.rules), m
+	return &next, nil
+}
+
 // PlanHeld plans the import of the held parts of the file name, RulesFile or
 // SettingsFile. The store reads the file itself, after the trust check, so
 // what is planned is what the file in the config folder says and never what

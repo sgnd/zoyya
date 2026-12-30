@@ -221,6 +221,13 @@ func (c call) importHeld(name string) (Result, *out.Error) {
 		fmt.Fprintf(&b, "held part of %s %s: %s\n", name, verb, plain(p))
 	}
 	b.WriteString(writeText("import", d.RuleWriteData, a.resp.Meta.WouldNeed))
+	for _, p := range d.NoUndo {
+		fmt.Fprintf(&b, "no command undoes: %s\n", plain(p))
+	}
+	if d.Waits != nil {
+		b.WriteString(waitText(*d.Waits) + "\n")
+	}
+	b.WriteString(strictText(d.Strict))
 	return Result{Data: a.resp.Data, WouldNeed: a.resp.Meta.WouldNeed, Warnings: a.resp.Meta.Warnings, Text: b.String()}, nil
 }
 

@@ -178,3 +178,30 @@ func TestImportOfTheHeldFileSendsOnlyItsName(t *testing.T) {
 		t.Fatalf("a file elsewhere sent %+v", a)
 	}
 }
+
+// An import that set a strict mode says what `config set mode` says: when
+// block-all goes back, what the mode cuts and its warnings. It also names
+// what no command undoes.
+func TestImportOfAHeldModeSaysWhatItCuts(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(dir, "rules.toml")
+	d := &daemonStub{answer: func(req api.Request) (api.Response, error) {
+		var data any = config.ShowData{Files: []config.FileState{{Name: "rules.toml", Held: []string{"the whole edit"}, Import: "sudo zoyya import " + own}}}
+		if req.Command == "import" {
+			data = api.ImportData{Held: []string{"the whole edit"}, NoUndo: []string{"mode ask: Coming soon"},
+				RuleWriteData: api.RuleWriteData{Changed: true, Rules: []api.RuleData{}, Undo: []string{}},
+				Waits:         &api.ModeWait{To: "silent-allow"},
+				Strict:        &api.StrictData{Cuts: []string{"every new outgoing connection"}, Session: api.SessionData{Way: "local"}, Warnings: []string{"keep a console at hand"}}}
+		}
+		return api.Response{ID: req.ID, Envelope: out.Envelope{OK: true, Command: req.Command, Data: data}}, nil
+	}}
+	r := runWith(t, d, true, caller.Person, "import", own)
+	for _, p := range []string{"no command undoes: mode ask: Coming soon\n", "block-all goes back to silent-allow", "cuts: every new outgoing connection\n", "warning: keep a console at hand\n"} {
+		if !strings.Contains(r.stdout, p) {
+			t.Errorf("no %q in\n%s", p, r.stdout)
+		}
+	}
+}

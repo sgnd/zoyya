@@ -107,4 +107,11 @@ type ImportData struct {
 	// Held are the parts of a hand edit the import applied, as `config show`
 	// named them while they were held.
 	Held []string `json:"held,omitempty"`
+	// NoUndo names what such an import changed that no command of Undo
+	// brings back, each with the reason.
+	NoUndo []string `json:"no_undo,omitempty"`
+	// Strict and Waits are what `config set mode` answers, when the hand
+	// edit set a strict mode, and while block-all waits for its confirmation.
+	Strict *StrictData `json:"strict,omitempty"`
+	Waits  *ModeWait   `json:"waits,omitempty"`
 }
