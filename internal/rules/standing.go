@@ -55,7 +55,7 @@ const (
 	// silent-deny and block-all would; silent-allow and ask leave it empty.
 	LeftMode LeftReason = iota + 1
 	// LeftNotPlain: the rule names a program, a group, an identity, a host,
-	// a net class, an owner, no address, a protocol other than TCP, UDP,
+	// a net class, an owner or account, no address, a protocol other than TCP, UDP,
 	// ICMP and ICMPv6, or a port with ICMP: the hook cannot judge it.
 	LeftNotPlain
 	// LeftIncoming: the rule is for incoming connections only; the hooks
@@ -144,7 +144,7 @@ func plain(r *Rule) bool {
 		(r.Program == "" || r.Program == "*") &&
 		r.Group == "" && r.Via == "" && !r.Children && r.Identity == "" && !r.Signed &&
 		r.Host == "" && r.Net == NetNone && r.Filter == "" &&
-		r.Owner == OwnerAnyone && plainProtocol(r)
+		r.Owner == OwnerAnyone && r.Account == "" && plainProtocol(r)
 }
 
 // plainProtocol reports whether the map can hold the rule's protocol and

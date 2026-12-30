@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon"
 	"github.com/sgnd/zoyya/internal/daemon/transport"
@@ -161,7 +162,8 @@ func serve(ctx context.Context, path string, opts config.Options, hup <-chan os.
 	// takes the first message as the answer to the start.
 	var ready atomic.Bool
 	obs := &daemon.Observer{Log: log, Rules: rulesOf(cfg), Policy: policyOf(cfg), Lookups: lookups, Facts: platformFacts(),
-		Beat: heartbeat(sen, notify, ready.Load).Beat}
+		Accounts: account.System(),
+		Beat:     heartbeat(sen, notify, ready.Load).Beat}
 	observed := make(chan struct{})
 	go func() {
 		defer close(observed)

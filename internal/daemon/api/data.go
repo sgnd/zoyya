@@ -250,8 +250,10 @@ type ConnectionListArgs struct {
 	Find      string `json:"find,omitempty"`  // text in the program, the host or the address
 	Focus     string `json:"focus,omitempty"` // one program, domain, host or address
 	HideSelf  bool   `json:"hide_self,omitempty"`
-	// Group is "program", "domain" or "server": the answer counts the rows
-	// per group instead of listing them.
+	// Denied keeps the connections that were held back: verdict deny or ask.
+	Denied bool `json:"denied,omitempty"`
+	// Group is "program", "domain", "server", "country" or "program-server":
+	// the answer counts the rows per group instead of listing them.
 	Group string `json:"group,omitempty"`
 	// Follow asks for the rows above After, the oldest first. Without it the
 	// answer holds the newest rows below Before (0: from the newest).
@@ -371,6 +373,12 @@ type ConnectionGroup struct {
 	// last row: the one seen last, the higher id on a tie.
 	LastVerdict   string `json:"last_verdict"`
 	LastDecidedBy string `json:"last_decided_by"`
+	// Program and Server are the two parts of Key, and LastID the number of
+	// the last row for `connection show`; only the grouping program-server
+	// has them.
+	Program string `json:"program,omitempty"`
+	Server  string `json:"server,omitempty"`
+	LastID  int64  `json:"last_id,omitempty"`
 }
 
 // ConnectionShowArgs are the arguments of `connection show`: the id of a

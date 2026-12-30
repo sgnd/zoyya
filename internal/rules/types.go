@@ -267,7 +267,12 @@ type Rule struct {
 	// Signed limits a rule for any program to programs with a valid signature.
 	Signed bool
 
-	Owner     Owner
+	Owner Owner
+	// Account limits the rule to one user account of the machine: its user
+	// id in decimal, "" for every account. A name is resolved by the daemon
+	// before it reaches a rule, so a login renamed or made anew under
+	// another id never moves a rule. It is not used together with Owner.
+	Account   string
 	Direction Direction
 
 	// Host, IP and Net are the destination; at most one is set.
@@ -350,6 +355,14 @@ type Connection struct {
 	// programs the platform does not know may have started this one.
 	ParentsKnown bool
 	Account      Account
+	// UID is the user id of the process that made the connection, read only
+	// when UIDKnown is set. Login is the user id of the login it counts as:
+	// the owner of the range of subordinate ids UID is in (a rootless
+	// container), else UID itself. A rule by account that holds back or
+	// notifies reads both, so an account cannot leave its deny through a
+	// container; one that allows or hides reads UID alone.
+	UID, Login uint32
+	UIDKnown   bool
 	// Host is the name seen for the remote end, "" when it is not known.
 	Host string
 	// NoHost tells that the remote end is known to have no name. When it is

@@ -1,6 +1,8 @@
 package account
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,3 +43,33 @@ func TestAMissingTableLeavesEachUIDItsOwnAccount(t *testing.T) {
 }
 
 var farFuture = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func TestUIDAndLogin(t *testing.T) {
+	dir := t.TempDir()
+	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
+	for path, text := range map[string]string{passwd: "root:x:0:0::/root:/bin/sh\nann:x:1000:1000::/h:/bin/sh\n",
+		subuid: "ann:100000:65536\ngone:231072:10\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := NewTable(passwd, subuid)
+	if uid, ok := a.UID("ann"); !ok || uid != 1000 {
+		t.Errorf("ann: %d, %v", uid, ok)
+	}
+	if uid, ok := a.UID("root"); !ok || uid != 0 {
+		t.Errorf("root: %d, %v", uid, ok)
+	}
+	if _, ok := a.UID("bob"); ok {
+		t.Error("a name that is not there has a user id")
+	}
+	if _, ok := NewTable(filepath.Join(dir, "missing"), subuid).UID("ann"); ok {
+		t.Error("a missing passwd file names ann")
+	}
+	// A range whose owner has no user id leaves the id as it is.
+	for uid, want := range map[uint32]uint32{0: 0, 1000: 1000, 100005: 1000, 231073: 231073, 7: 7} {
+		if got := a.Login(uid, time.Now()); got != want {
+			t.Errorf("login of %d: %d, want %d", uid, got, want)
+		}
+	}
+}

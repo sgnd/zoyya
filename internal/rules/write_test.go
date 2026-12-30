@@ -198,7 +198,9 @@ func randomRule(r *rand.Rand) Rule {
 			rule.Via = "/usr/bin/ssh"
 		}
 	}
-	rule.Owner = Owner(r.Intn(3))
+	if rule.Owner = Owner(r.Intn(3)); rule.Owner == OwnerAnyone && r.Intn(2) == 0 {
+		rule.Account = pick("0", "1000", "4294967294")
+	}
 	rule.Direction = Direction(r.Intn(3))
 
 	switch r.Intn(6) {

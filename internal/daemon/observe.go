@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgnd/zoyya/internal/account"
 	"github.com/sgnd/zoyya/internal/names"
 	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/sensor"
@@ -42,6 +43,9 @@ type Observer struct {
 	// Facts tell the locality of an address and the file servers the host
 	// mounted. nil: neither is known.
 	Facts Facts
+	// Accounts names the login a subordinate user id counts as, for the
+	// rules by account. nil: every user id is its own.
+	Accounts *account.Table
 	// Beat runs after each pass of Run, with the time of the pass: a result
 	// of a lookup, a deadline, a row that began to wait, or an idle tick.
 	// Run's goroutine is its only caller, so a Run that is stuck stops it,
@@ -164,7 +168,7 @@ func (o *Observer) decide(ev sensor.Event, now time.Time, start bool, confirmed 
 	if o.Rules != nil {
 		m, q = o.Rules()
 	}
-	out := names.Decide(m, q, build(ev, o.Facts), cands)
+	out := names.Decide(m, q, o.connection(ev), cands)
 	if !start || o.Lookups == nil || o.ctx == nil {
 		return out, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -529,5 +530,30 @@ func TestRowID(t *testing.T) {
 		if _, ok := rowID(name); ok {
 			t.Errorf("%q is read as an id", name)
 		}
+	}
+}
+
+// The denied view gives a caller its own account's connections only, as
+// every read does.
+func TestConnectionListDeniedIsTheCallersOwn(t *testing.T) {
+	f := newFx(t, fxOpts{})
+	deny := func(c store.Connection) store.Connection {
+		c.Verdict, c.DecidedBy = "deny", "mode"
+		return c
+	}
+	other := me() + 1000
+	logged(t, f,
+		deny(connOf(0, strconv.FormatUint(uint64(other), 10), "/usr/bin/curl", "a.example", "192.0.2.1", 443)), // 1
+		deny(connOf(1, "0", "/usr/bin/wget", "b.example", "192.0.2.2", 443)),                                   // 2
+		connOf(2, "0", "/usr/bin/wget", "c.example", "192.0.2.3", 443),                                         // 3: allowed
+	)
+	args := api.ConnectionListArgs{Denied: true, Group: store.GroupProgramServer}
+	d := listOf(t, start(t, f.config(nil), nil), args)
+	if len(d.Groups) != 2 || d.Groups[0].Program != "/usr/bin/curl" || d.Groups[1].Server != "b.example" || d.Groups[1].LastID != 2 {
+		t.Fatalf("root sees %+v", d.Groups)
+	}
+	d = listOf(t, start(t, f.config(func(c *Config) { c.PeerOf = asUID(other) }), nil), args)
+	if len(d.Groups) != 1 || d.Groups[0].Program != "/usr/bin/curl" || d.Accounts != api.AccountsOwn {
+		t.Fatalf("another account sees %+v", d)
 	}
 }

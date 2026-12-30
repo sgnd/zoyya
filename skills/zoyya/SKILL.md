@@ -35,7 +35,7 @@ it. Installing is theirs.
 |---|---|
 | `zoyya status -o json` | The state of Zoyya now |
 | `zoyya doctor -o json` | Checks the install; a fix for each fault |
-| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
+| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied` (what was blocked, counted per `program` and `server`, with `last_id` for `connection show`), `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
 | `zoyya connection traffic list -o json` | Bytes sent and received per program over time. `--since 1h`, `--group program` |
 | `zoyya connection show ID -o json` | One connection or program, with the rule that denied it. `address_check: true` (also in `connection list`): a UDP connect that sent nothing, glibc sorting the addresses of a name; the key is absent when that is not proven, which says nothing about the cause |
 | `zoyya rule list -o json` | The rules, in the order in which they win |
@@ -84,7 +84,8 @@ work around it.
    human the rule's id and that command.
 
 A rule names a program (`--program`), a destination (`--host`, `--ip` or
-`--net`), `--port`, `--protocol` and `--action`. `--expires 2h` makes it
+`--net`), `--port`, `--protocol` and `--action`. `--account NAME` limits
+it to one user account. `--expires 2h` makes it
 temporary. Check it worked with `zoyya connection list --denied --since 5m -o json`.
 
 ## Tiers: you may tighten, only a person may loosen

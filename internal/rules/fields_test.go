@@ -83,6 +83,7 @@ func TestFieldValuesRoundTrip(t *testing.T) {
 		{Action: ActionDeny},
 		{Program: "/usr/bin/curl", Host: "*.github.com", Match: MatchGlob, Port: Port{8000, 8100}, Action: ActionAllow},
 		{Program: "ssh", Via: "/usr/bin/sudo", Owner: OwnerSystem, Direction: DirectionOut, Action: ActionAsk, Protected: true},
+		{Program: "/usr/bin/curl", Account: "1000", Action: ActionDeny},
 		{Program: "app", Children: true, Identity: "sha256:" + string(make64('a')), Action: ActionDeny, Note: `say "hi"`},
 		{Signed: true, Net: NetLocal, Protocol: Protocol{Set: true, Number: 47}, Action: ActionNotify, Priority: true},
 		{IP: "2001:db8::/32", Protocol: Protocol{Set: true, Number: ProtocolUDP}, Action: ActionHide,

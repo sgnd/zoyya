@@ -66,6 +66,30 @@ func (a *Table) Of(uid uint32, now time.Time) ID {
 	return In(a.ranges, uid)
 }
 
+// UID is the user id of the login name in the passwd file as it is now. ok
+// is false for a name that is not there, such as one only a directory
+// service knows.
+func (a *Table) UID(name string) (uid uint32, ok bool) {
+	f, err := os.Open(a.passwd)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = f.Close() }()
+	uid, ok = ParsePasswd(io.LimitReader(f, maxTableSize))[name]
+	return uid, ok
+}
+
+// Login is the user id of the login uid counts as: the owner of the range of
+// /etc/subuid that holds it, or uid itself, also when the range's owner has
+// no user id known here.
+func (a *Table) Login(uid uint32, now time.Time) uint32 {
+	id := a.Of(uid, now)
+	if id&RangeBit != 0 {
+		return uid
+	}
+	return uint32(id)
+}
+
 // Ranges are the ranges of the table as read at now, a copy.
 func (a *Table) Ranges(now time.Time) []Range {
 	a.mu.Lock()

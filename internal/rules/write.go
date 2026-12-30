@@ -51,6 +51,7 @@ func writeRule(b *bytes.Buffer, r *Rule) {
 	if r.Owner != OwnerAnyone {
 		str("owner", r.Owner.String())
 	}
+	str("account", r.Account)
 	if r.Direction != DirectionAny {
 		str("direction", r.Direction.String())
 	}
