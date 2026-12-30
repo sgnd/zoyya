@@ -14,7 +14,9 @@ type Flag struct {
 var globalFlags = []string{"output", "help", "yes", "allow-dangerous", "reveal"}
 
 // approvalFlags carry a person's yes. They take no value: --yes=false is a
-// usage error, never a "no" that a presence check would read as a yes.
+// usage error, never a "no" that a presence check would read as a yes. A
+// flag only names the change the person means: zoyyad sees no terminal of
+// its caller, so the person check confirms it.
 var approvalFlags = []string{"yes", "allow-dangerous", "reveal"}
 
 // flagDefs is the dictionary. A command lists the flag names it has in the
@@ -23,9 +25,9 @@ var approvalFlags = []string{"yes", "allow-dangerous", "reveal"}
 var flagDefs = []Flag{
 	{"output", "o", "word", "text or json; JSON by default when piped"},
 	{"help", "h", "bool", "show the next words, or the help of the command"},
-	{"yes", "y", "bool", "a person said yes"},
-	{"allow-dangerous", "", "bool", "a person said yes to a change that cannot be undone"},
-	{"reveal", "", "bool", "a person said yes to show a secret value"},
+	{"yes", "y", "bool", "a person's yes; the person check (an admin's password or a typed code) confirms it, never the flag alone"},
+	{"allow-dangerous", "", "bool", "a person's yes to a change that cannot be undone; the person check confirms it, never the flag alone"},
+	{"reveal", "", "bool", "a person's yes to show a secret value; the person check confirms it, never the flag alone"},
 	{"limit", "n", "int", "the most rows to show; 0 means no limit"},
 	{"since", "", "when", "from this point in time (30m, 7d, today, a date)"},
 	{"until", "", "when", "up to this point in time"},

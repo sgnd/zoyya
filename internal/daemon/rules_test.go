@@ -248,6 +248,10 @@ func TestRuleEditTiers(t *testing.T) {
 	if !strings.Contains(resp.Error.Hint, "`sudo zoyya rule edit deny-curl --note x --yes`") {
 		t.Fatalf("hint %q", resp.Error.Hint)
 	}
+	// The hint names the person check: the flag alone confirms nothing.
+	if !strings.Contains(resp.Error.Hint, "confirms it at the person check") || strings.Contains(resp.Error.Hint, "if a person said yes") {
+		t.Fatalf("hint %q does not name the person check", resp.Error.Hint)
+	}
 	req := editReq(false, "1", map[string]string{"note": "x"})
 	req.Approve.Yes = true
 	wantCode(t, h.mustCall(req), "")

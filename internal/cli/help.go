@@ -141,8 +141,8 @@ func writeFlag(b *strings.Builder, name string) {
 var tierSentence = map[tier.Tier]string{
 	tier.TierRead:      "It only looks. An agent may run it.",
 	tier.TierChange:    "It can be undone, or it only tightens. An agent may run it.",
-	tier.TierProtected: "It changes a protected target. It needs a person's yes.",
-	tier.TierDangerous: "It cannot be undone. It needs a person's yes.",
+	tier.TierProtected: "It changes a protected target. It needs a person's yes at the person check.",
+	tier.TierDangerous: "It cannot be undone. It needs a person's yes at the person check.",
 	tier.TierSafety:    "It turns off a check of Zoyya. It needs a person's yes.",
 	tier.TierPerson:    "Only a person runs it. No flag opens it for an agent. zoyyad asks the person to confirm it each time: an admin's password in polkit's prompt, or a code typed on the terminal.",
 }
@@ -155,10 +155,13 @@ func safetyLine(k tier.Key) string {
 	b.WriteString("Safety: " + t.String() + ". " + tierSentence[t])
 	for _, c := range tier.ConfirmsOf(k) {
 		b.WriteString("\n  When " + c.When + ": ")
-		if c.Flag == "" {
+		switch {
+		case c.Flag == "":
 			b.WriteString("only a person runs it, confirmed by the person check.")
-		} else {
-			b.WriteString("needs `" + c.Flag + "` after a person's yes.")
+		case c.Tier == tier.TierSafety:
+			b.WriteString("needs `" + c.Flag + "` and the person check; zoyyad does not check this case yet, so it does not run.")
+		default:
+			b.WriteString("a person runs it with `" + c.Flag + "` and confirms it at the person check; the flag alone is not enough, and an agent gets NEEDS_PERSON.")
 		}
 	}
 	return b.String()

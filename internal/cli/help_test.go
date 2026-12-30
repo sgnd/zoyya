@@ -254,6 +254,12 @@ func TestSafetyLineIsGeneratedFromTheTable(t *testing.T) {
 			t.Errorf("safety line %q lacks the case %q", line, c.When)
 		}
 	}
+	// A case with a flag names the person check: the flag alone is not the
+	// person's yes.
+	if want := "a person runs it with `--yes` and confirms it at the person check"; !strings.Contains(line, want) ||
+		strings.Contains(line, "after a person's yes") {
+		t.Errorf("rule remove safety line = %q; want it to say %q", line, want)
+	}
 	l, _ = leafByCommand("status")
 	if got := safetyLine(l.Key); !strings.HasPrefix(got, "Safety: read.") {
 		t.Errorf("status safety line = %q", got)

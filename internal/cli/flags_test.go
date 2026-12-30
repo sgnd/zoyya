@@ -172,3 +172,31 @@ func TestRuleCreateTakesAConnectionNotAFile(t *testing.T) {
 		t.Error("rule create has no --connection")
 	}
 }
+
+// The help of an approval flag says that the person check confirms the
+// change, never the flag alone: an agent that reads the help must not take
+// the flag for the person's yes.
+func TestApprovalFlagHelpNamesThePersonCheck(t *testing.T) {
+	for _, name := range approvalFlags {
+		f, ok := flagByName(name)
+		if !ok {
+			t.Fatalf("approval flag --%s is not in the dictionary", name)
+		}
+		for _, want := range []string{"a person's yes", "the person check", "never the flag alone"} {
+			if !strings.Contains(f.Meaning, want) {
+				t.Errorf("--%s meaning %q does not say %q", name, f.Meaning, want)
+			}
+		}
+		if strings.Contains(f.Meaning, "said yes") {
+			t.Errorf("--%s meaning %q reads as if the flag were the yes", name, f.Meaning)
+		}
+	}
+	l, _ := leafByCommand("rule remove")
+	text := leafHelp(l).Text
+	for _, name := range approvalFlags {
+		f, _ := flagByName(name)
+		if !strings.Contains(text, f.Meaning) {
+			t.Errorf("rule remove --help does not show the meaning of --%s:\n%s", name, text)
+		}
+	}
+}
