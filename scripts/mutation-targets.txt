@@ -16,15 +16,21 @@
 # Add mutants for the changed lines of a target file before a tag. Keep each
 # line a plain code edit; the id says which file it belongs to.
 
-run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes)$
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestWireGuardEndpointsReadInPartOnlyWarn)$
 run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
 run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
+run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwnerOfATableReadInPart|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
 
 target|internal/daemon/identity.go
 target|internal/daemon/server.go
+target|internal/daemon/strict.go
+target|internal/daemon/config.go
 target|internal/daemon/api/data.go
 target|internal/store/schema.go
 target|internal/store/store.go
+target|internal/wayin/wayin.go
+target|internal/wayin/proc.go
+target|internal/wayin/system_linux.go
 
 mutant|identity-01|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := need != nil && need.Yes == 0
 mutant|identity-02|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := false
@@ -56,3 +62,136 @@ mutant|data-02|internal/daemon/api/data.go|daemon,cli|RateBurst       = 40|RateB
 mutant|data-03|internal/daemon/api/data.go|daemon,cli|ConnsPerAccount = 8 |ConnsPerAccount = 9
 mutant|schema-01|internal/store/schema.go|store|{3, schemaV3}, {4, schemaV4}}|{3, schemaV3}}
 mutant|schema-02|internal/store/schema.go|store|silent_count INTEGER NOT NULL DEFAULT 0;|silent_count INTEGER NOT NULL DEFAULT 1;
+mutant|strict-01|internal/daemon/strict.go|daemon|(mode != rules.ModeSilentDeny && mode != rules.ModeBlockAll)|(mode != rules.ModeSilentDeny)
+mutant|strict-02|internal/daemon/strict.go|daemon|(mode != rules.ModeSilentDeny && mode != rules.ModeBlockAll)|(mode != rules.ModeBlockAll)
+mutant|strict-03|internal/daemon/strict.go|daemon|(ch.Same && !ch.Confirm) \p\p |
+mutant|strict-04|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !mayAskPerson(id.Caller):
+mutant|strict-05|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !id.Admin:
+mutant|strict-06|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !id.Admin && !mayAskPerson(id.Caller):
+mutant|strict-07|internal/daemon/strict.go|daemon|s.cfg.WayIn(ctx, id.PID), true|s.cfg.WayIn(ctx, id.PID), false
+mutant|strict-08|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && ch.Confirm && way.Kind == wayin.Unknown {
+mutant|strict-09|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && looked && way.Kind == wayin.Unknown {
+mutant|strict-10|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind != wayin.Unknown {
+mutant|strict-11|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if false {
+mutant|strict-12|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && looked {|if false {
+mutant|strict-13|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if !ch.Confirm {
+mutant|strict-14|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if false {
+mutant|strict-15|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if true {
+mutant|strict-16|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll {\n		if ch.Confirm {|if mode != rules.ModeBlockAll {\n		if ch.Confirm {
+mutant|strict-17|internal/daemon/strict.go|daemon|sd.Session.Kept = checked && len(missing) == 0|sd.Session.Kept = checked
+mutant|strict-18|internal/daemon/strict.go|daemon|sd.Session.Kept = checked && len(missing) == 0|sd.Session.Kept = len(missing) == 0
+mutant|strict-19|internal/daemon/strict.go|daemon|case !checked:|case checked:
+mutant|strict-20|internal/daemon/strict.go|daemon|case !checked:|case false:
+mutant|strict-21|internal/daemon/strict.go|daemon|case len(missing) == 0:|case len(missing) >= 0:
+mutant|strict-22|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case !hostRuleFor(snap, way.Program):
+mutant|strict-23|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case false:
+mutant|strict-24|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case true:
+mutant|strict-25|internal/daemon/strict.go|daemon|case ch.Old.Text == string(rules.ModeBlockAll):|case ch.Old.Text != string(rules.ModeBlockAll):
+mutant|strict-26|internal/daemon/strict.go|daemon|case ch.Old.Text == string(rules.ModeBlockAll):|case false:
+mutant|strict-27|internal/daemon/strict.go|daemon|const maxRulesNamed = 3|const maxRulesNamed = 2
+mutant|strict-28|internal/daemon/strict.go|daemon|const maxRulesNamed = 3|const maxRulesNamed = 4
+mutant|strict-29|internal/daemon/strict.go|daemon|if more := len(missing) - len(named); more > 0 {|if more := len(missing) - len(named); more > 2 {
+mutant|strict-30|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll {\n		return []string{|if mode != rules.ModeBlockAll {\n		return []string{
+mutant|strict-31|internal/daemon/strict.go|daemon|if mode == rules.ModeSilentDeny {|if mode != rules.ModeSilentDeny {
+mutant|strict-32|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-localhost") {|if true {
+mutant|strict-33|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-dns") {|if true {
+mutant|strict-34|internal/daemon/strict.go|daemon|return ok && v.Text == "on"|return ok
+mutant|strict-35|internal/daemon/strict.go|daemon|PeersUnread: w.Kind == wayin.Tunnel && w.Unread|PeersUnread: false
+mutant|strict-36|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program != "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {
+mutant|strict-37|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program == "" && (w.Via != wayin.WireGuard \p\p len(w.Peers) == 0) {
+mutant|strict-38|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if false {
+mutant|strict-39|internal/daemon/strict.go|daemon|rules.Program{Path: w.Program,|rules.Program{Path: "",
+mutant|strict-40|internal/daemon/strict.go|daemon|if w.Unread \p\p len(w.Peers) == 0 {|if len(w.Peers) == 0 {
+mutant|strict-41|internal/daemon/strict.go|daemon|if w.Unread \p\p len(w.Peers) == 0 {|if w.Unread {
+mutant|strict-42|internal/daemon/strict.go|daemon|if allows(m, q, rules.Connection{Direction: rules.DirectionOut, Program: prog}) {|if !allows(m, q, rules.Connection{Direction: rules.DirectionOut, Program: prog}) {
+mutant|strict-43|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if (localhost \p\p true) && f.Addr.Addr().IsLoopback() {
+mutant|strict-44|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if localhost {
+mutant|strict-45|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if localhost && !f.Addr.Addr().IsLoopback() {
+mutant|strict-46|internal/daemon/strict.go|daemon|IP: f.Addr.Addr(),|
+mutant|strict-47|internal/daemon/strict.go|daemon|Port: f.Addr.Port(), Protocol|Port: 0, Protocol
+mutant|strict-48|internal/daemon/strict.go|daemon|Protocol: f.Protocol}|Protocol: wayin.UDP}
+mutant|strict-49|internal/daemon/strict.go|daemon|if !allows(m, q, c) {|if allows(m, q, c) {
+mutant|strict-50|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return d.Matched
+mutant|strict-51|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return true
+mutant|strict-52|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.Local()}
+mutant|strict-53|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.ManagedRules()}
+mutant|strict-54|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-55|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-56|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-57|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Via != "" {
+mutant|strict-58|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" {
+mutant|strict-59|internal/daemon/strict.go|daemon|anyProgram := r.Program == "" \p\p r.Program == "*"|anyProgram := r.Program == "*"
+mutant|strict-60|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if anyProgram \p\p (program != "" && r.Program == program) {
+mutant|strict-61|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if (program == "" && (anyProgram \p\p true)) \p\p (program != "" && r.Program == program) {
+mutant|strict-62|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if program == "" && anyProgram {
+mutant|strict-63|internal/daemon/strict.go|daemon|if program != "" {|if program == "" {
+mutant|strict-64|internal/daemon/strict.go|daemon|if f.Protocol == wayin.TCP {|if f.Protocol != wayin.TCP {
+mutant|config-01|internal/daemon/config.go|daemon|strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)\n	if oe != nil {|strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)\n	if false {
+mutant|config-02|internal/daemon/config.go|daemon|if strict != nil {|if false {
+mutant|config-03|internal/daemon/config.go|daemon|DryRun: true, Strict: strict,|DryRun: true, Strict: nil,
+mutant|config-04|internal/daemon/config.go|daemon|Strict: p.strict,|Strict: nil,
+mutant|wayin-01|internal/wayin/wayin.go|wayin|case why != "":|case false:
+mutant|wayin-02|internal/wayin/wayin.go|wayin|case !found:\n		return Way{Kind: Local}|case !found:\n		return Way{Kind: Unknown}
+mutant|wayin-03|internal/wayin/wayin.go|wayin|return Way{Kind: Unknown, Why: "the session's "|return Way{Kind: Local, Why: "the session's "
+mutant|wayin-04|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if false {
+mutant|wayin-05|internal/wayin/wayin.go|wayin|w.Kind, w.Why = Unknown, "no interface|w.Kind, w.Why = Network, "no interface
+mutant|wayin-06|internal/wayin/wayin.go|wayin|w.Kind, w.Via = Tunnel, WireGuard|w.Kind, w.Via = Network, WireGuard
+mutant|wayin-07|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = (err != nil && false) \p\p cut \p\p len(w.Peers) == 0
+mutant|wayin-08|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = err != nil \p\p (cut && false) \p\p len(w.Peers) == 0
+mutant|wayin-09|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = err != nil \p\p cut
+mutant|wayin-10|internal/wayin/wayin.go|wayin|w.Kind, w.Via = Tunnel, Tun\n|w.Kind, w.Via = Network, Tun\n
+mutant|wayin-11|internal/wayin/wayin.go|wayin|w.Unread = true\n			return w\n		}\n		return withFlows(ctx, sys, w, holder)|w.Unread = false\n			return w\n		}\n		return withFlows(ctx, sys, w, holder)
+mutant|wayin-12|internal/wayin/wayin.go|wayin|w.Kind, w.Why = Unknown, "the program at the other end|w.Kind, w.Why = Local, "the program at the other end
+mutant|wayin-13|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if t.Program != "" && !t.Unread {
+mutant|wayin-14|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if t.Program != "" && len(t.Peers) == 0 {
+mutant|wayin-15|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if false {
+mutant|wayin-16|internal/wayin/wayin.go|wayin|if err != nil \p\p !strings.HasPrefix(prog, "/") {|if err != nil {
+mutant|wayin-17|internal/wayin/wayin.go|wayin|if err != nil \p\p !strings.HasPrefix(prog, "/") {|if !strings.HasPrefix(prog, "/") && err == nil {
+mutant|wayin-18|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = (unread && false) \p\p cut \p\p err != nil
+mutant|wayin-19|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = unread \p\p (cut && false) \p\p err != nil
+mutant|wayin-20|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = unread \p\p cut
+mutant|wayin-21|internal/wayin/wayin.go|wayin|if seen[f] {|if false {
+mutant|wayin-22|internal/wayin/wayin.go|wayin|if len(out) == maxFlows {|if len(out) == maxFlows+1 {
+mutant|wayin-23|internal/wayin/wayin.go|wayin|if len(out) == maxFlows {|if len(out) == maxFlows-1 {
+mutant|wayin-24|internal/wayin/wayin.go|wayin|return out, true|return out, false
+mutant|wayin-25|internal/wayin/wayin.go|wayin|return "", false, "the processes above the caller could not be followed to the first one"|return "", false, ""
+mutant|wayin-26|internal/wayin/wayin.go|wayin|return "", false, "a process above the caller could not be read"|return "", false, ""
+mutant|wayin-27|internal/wayin/wayin.go|wayin|return "", false, "the environment of a process above the caller could not be read"|return "", false, ""
+mutant|wayin-28|internal/wayin/wayin.go|wayin|ok && v != "" {|ok && v == "" {
+mutant|wayin-29|internal/wayin/wayin.go|wayin|strconv.ParseUint(f[1], 10, 16)|strconv.ParseUint(f[1], 10, 32)
+mutant|wayin-30|internal/wayin/wayin.go|wayin|pa.WithZone("").Unmap()|pa.WithZone("")
+mutant|wayin-31|internal/wayin/wayin.go|wayin|pa.WithZone("").Unmap()|pa.Unmap()
+mutant|wayin-32|internal/wayin/wayin.go|wayin|la.WithZone("").Unmap()|la.WithZone("")
+mutant|wayin-33|internal/wayin/wayin.go|wayin|la.WithZone("").Unmap()|la.Unmap()
+mutant|proc-01|internal/wayin/proc.go|wayin|return out, sc.Err() == nil|return out, true
+mutant|proc-02|internal/wayin/proc.go|wayin|if s.state == stateListen {|if s.state != stateListen {
+mutant|proc-03|internal/wayin/proc.go|wayin|if !mine[s.inode] {|if false {
+mutant|proc-04|internal/wayin/proc.go|wayin|unread = unread \p\p proto == UDP|unread = true
+mutant|proc-05|internal/wayin/proc.go|wayin|unread = unread \p\p proto == UDP|unread = unread \p\p proto == TCP
+mutant|proc-06|internal/wayin/proc.go|wayin|if r.IsLoopback() {|if false {
+mutant|proc-07|internal/wayin/proc.go|wayin|if proto == TCP && (s.state != stateEstablished \p\p listen[s.local.Port()]) {|if proto == TCP && s.state != stateEstablished {
+mutant|proc-08|internal/wayin/proc.go|wayin|if proto == TCP && (s.state != stateEstablished \p\p listen[s.local.Port()]) {|if proto == TCP && listen[s.local.Port()] {
+mutant|proc-09|internal/wayin/proc.go|wayin|return n, err == nil && strings.HasSuffix(v, "]")|return n, err == nil
+mutant|proc-10|internal/wayin/proc.go|wayin|if len(out) == maxEndpoints {\n			return out, false|if len(out) == maxEndpoints {\n			return out, true
+mutant|proc-11|internal/wayin/proc.go|wayin|if len(out) == maxEndpoints {\n			return out, false|if len(out) == maxEndpoints-1 {\n			return out, false
+mutant|proc-12|internal/wayin/proc.go|wayin|len(name) > 15|len(name) > 25
+mutant|proc-13|internal/wayin/proc.go|wayin| \p\p strings.HasPrefix(name, "-")|
+mutant|proc-14|internal/wayin/proc.go|wayin| \p\p name == ".."|
+mutant|proc-15|internal/wayin/proc.go|wayin|return !strings.ContainsAny(name,|return true \p\p !strings.ContainsAny(name,
+mutant|system-01|internal/wayin/system_linux.go|wayin|if err != nil \p\p iffOf(b) != name {|if err != nil \p\p iffOf(b) == "" {
+mutant|system-02|internal/wayin/system_linux.go|wayin|err != nil \p\p ns != self {|err != nil \p\p ns == "" {
+mutant|system-03|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if errors.Is(err, ErrNotFound) && other && false {
+mutant|system-04|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if other {
+mutant|system-05|internal/wayin/system_linux.go|wayin|if err != nil {\n			return 0, err\n		}\n		for _, so|if false {\n			return 0, err\n		}\n		for _, so
+mutant|system-06|internal/wayin/system_linux.go|wayin|unread := len(fds) > s.lim.procFDs|unread := false
+mutant|system-07|internal/wayin/system_linux.go|wayin|unread := len(fds) > s.lim.procFDs|unread := len(fds) >= s.lim.procFDs
+mutant|system-08|internal/wayin/system_linux.go|wayin|if err != nil && !errors.Is(err, fs.ErrNotExist) {|if err != nil && false {
+mutant|system-09|internal/wayin/system_linux.go|wayin|if err != nil && !errors.Is(err, fs.ErrNotExist) {|if err != nil {
+mutant|system-10|internal/wayin/system_linux.go|wayin|unread = unread \p\p u|_ = u
+mutant|system-11|internal/wayin/system_linux.go|wayin|if !whole {\n		return nil, errCut|if !whole && false {\n		return nil, errCut
+mutant|system-12|internal/wayin/system_linux.go|wayin|return eps, errCut|return eps, nil
+mutant|system-13|internal/wayin/system_linux.go|wayin|if s.run == nil \p\p !plainName(name) {|if s.run == nil {
+mutant|system-14|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |
+mutant|system-15|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |n >= s.lim.scanFDs \p\p 
+mutant|system-16|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if int64(len(b)) >= limit {
+mutant|system-17|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if false {

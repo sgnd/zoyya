@@ -13,6 +13,9 @@
 # named tests of its packages run. A target file that changed since <base>
 # but has no mutant line is listed in the report as "no mutant lines".
 #
+# A target named *_linux.go is built only on Linux. On another system its
+# mutants do not run: it is listed as "needs Linux" and the exit code is 10.
+#
 # Results are kept per target file under a key: the sha256 of the file, of the
 # test files of every package its mutants run, of its mutant lines and test
 # selections, the Go version and MUTANT_FORMAT. A kept result counts only
@@ -29,7 +32,8 @@
 # The run uses its own GOCACHE in a temporary folder and removes it at the end.
 # Exit codes: 0 every mutant killed or not viable, 1 a mutant lived or was
 # unclear, 2 usage, 3 time limit, 6 a baseline fails, 8 a mutant text is not
-# found once, 9 the source copy is not clean after, 130 stopped by a signal.
+# found once, 9 the source copy is not clean after, 10 all that ran is killed
+# but a changed target needs Linux, 130 stopped by a signal.
 set -eu
 
 COMMIT=${1:-}
@@ -64,15 +68,18 @@ grep '^mutant|' "$OUT/data.txt" | cut -d'|' -f2- > "$OUT/all-mutants.txt"
 pkgrun() { grep "^run|$1|" "$OUT/data.txt" | cut -d'|' -f3-; }
 
 # The targets that changed since the base; only their mutants run.
-: > "$OUT/mutants.txt"; TARGETS=""
+: > "$OUT/mutants.txt"; TARGETS=""; NEEDS_LINUX=0; GOOS_HERE=$(go env GOOS)
 grep '^target|' "$OUT/data.txt" | cut -d'|' -f2 > "$OUT/targets.txt"
 while read -r f; do
   if git diff --quiet "$BASE" HEAD -- "$f"; then echo "unchanged since $BASE: $f" | tee -a "$OUT/summary.txt"; continue; fi
   if ! grep -q "^[^|]*|$f|" "$OUT/all-mutants.txt"; then echo "no mutant lines: $f changed since $BASE" | tee -a "$OUT/summary.txt"; continue; fi
+  case $f in *_linux.go) if [ "$GOOS_HERE" != linux ]; then
+    echo "needs Linux: $f changed since $BASE, its mutants do not run on $GOOS_HERE" | tee -a "$OUT/summary.txt"; NEEDS_LINUX=1; continue
+  fi ;; esac
   grep "^[^|]*|$f|" "$OUT/all-mutants.txt" >> "$OUT/mutants.txt"
   TARGETS="$TARGETS $f"
 done < "$OUT/targets.txt"
-[ -n "$TARGETS" ] || { echo "DONE: no changed target file has mutant lines"; exit 0; }
+[ -n "$TARGETS" ] || { echo "DONE: no changed target file has mutants to run here"; [ "$NEEDS_LINUX" -eq 0 ] || exit 10; exit 0; }
 PKGS=$(cut -d'|' -f3 "$OUT/mutants.txt" | tr ',' '\n' | sort -u)
 
 # Baselines: the named tests must pass.
@@ -159,4 +166,5 @@ echo "results: $(wc -l < "$OUT/results.txt" | tr -d ' ') mutants, $(grep -c ' ki
 grep -e ' lived ' -e ' unclear ' "$OUT/results.txt" > "$OUT/survivors.txt" || true
 echo "time: $(( $(date +%s) - START )) s" | tee -a "$OUT/summary.txt"
 echo "DONE: report in $OUT"
-[ "$lived" -eq 0 ]
+[ "$lived" -eq 0 ] || exit 1
+[ "$NEEDS_LINUX" -eq 0 ] || exit 10

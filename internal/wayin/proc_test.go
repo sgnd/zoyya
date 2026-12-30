@@ -80,6 +80,11 @@ func TestFlowsOfKeepOnlyOutgoingConnections(t *testing.T) {
 	if flows, _ := flowsOf(TCP, tcp, map[uint64]bool{}, listen); len(flows) != 0 {
 		t.Errorf("another process's sockets: %v", flows)
 	}
+	const synSent = 0x02 // a connection not open yet
+	opening := []socket{{netip.MustParseAddrPort("10.0.0.5:40003"), netip.MustParseAddrPort("203.0.113.9:443"), synSent, 1005}}
+	if flows, _ := flowsOf(TCP, opening, map[uint64]bool{1005: true}, listen); len(flows) != 0 {
+		t.Errorf("a connection not open yet: %v", flows)
+	}
 }
 
 func TestTheSmallTextsOfProcAndSys(t *testing.T) {
