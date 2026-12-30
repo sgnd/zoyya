@@ -45,6 +45,9 @@ const (
 	ServiceDenied Code = "SERVICE_DENIED"
 	ListFailed    Code = "LIST_FAILED"
 	LogFailed     Code = "LOG_FAILED" // the log cannot be written, so a change that needs an audit row is refused
+	// LockoutDenied: a strict mode would cut the tunnel the caller's own
+	// session comes in over; the hint names the allow rule or the way.
+	LockoutDenied Code = "LOCKOUT_DENIED"
 
 	// Exit 6: an approval is needed.
 	AdminRequired   Code = "ADMIN_REQUIRED"
@@ -90,7 +93,7 @@ var catalog = []CodeInfo{
 
 	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable}, {ManagedUnreachable, ExitUnreachable},
 
-	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied}, {LogFailed, ExitDenied},
+	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied}, {LogFailed, ExitDenied}, {LockoutDenied, ExitDenied},
 
 	{AdminRequired, ExitApproval}, {NeedsPerson, ExitApproval}, {ProtectedTarget, ExitApproval},
 	{PolicyBlocked, ExitApproval}, {SafetySetting, ExitApproval}, {ConfirmRequired, ExitApproval},

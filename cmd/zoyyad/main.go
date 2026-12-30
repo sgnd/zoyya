@@ -38,6 +38,7 @@ import (
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/service"
 	"github.com/sgnd/zoyya/internal/store"
+	"github.com/sgnd/zoyya/internal/wayin"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -122,12 +123,13 @@ func run(ctx context.Context, path string, opts config.Options, sen sensor.Senso
 }
 
 // callers is how zoyyad tells who calls it: the look at the processes
-// above a caller for an AI agent, and the person check. A zero callers
-// looks at nothing, so every caller is unknown and never a person, and has
-// no person check.
+// above a caller for an AI agent, the person check, and how the caller's
+// session reaches this machine. A zero callers looks at nothing, so every
+// caller is unknown and never a person, and has no person check.
 type callers struct {
 	ancestors func(pid int32) (agent string, done bool)
 	person    presence.Checker
+	wayIn     func(pid int32) wayin.Way
 }
 
 // serve serves with the log, or with logErr, why it did not open, until ctx
@@ -419,7 +421,7 @@ func listen(ctx context.Context, path string, opts config.Options, log *store.St
 	countries, countriesErr := openCountries(countryFile)
 	srv, err := daemon.New(daemon.Config{Version: version, Store: cfg, Audit: log, LogProblem: logErr,
 		Countries: countries, CountriesProblem: countriesErr, Paths: opts.Paths, Owner: opts.Owner, Sensor: sen, Lookups: lookups, Stop: stop, Self: self, ProgramPath: platformProgramPath(),
-		Ancestors: who.ancestors, Person: who.person})
+		Ancestors: who.ancestors, Person: who.person, WayIn: who.wayIn})
 	if err != nil {
 		_ = ln.Close()
 		return nil, nil, nil, err

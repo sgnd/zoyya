@@ -163,6 +163,10 @@ func ParentAgent() (agent string, done bool) { return AncestorAgent(osProcs(), o
 // of this system: the look zoyyad makes above each caller.
 func AncestorsOf(pid int32) (agent string, done bool) { return AncestorAgent(osProcs(), int(pid)) }
 
+// Processes is the process table of this system, as AncestorsOf reads it:
+// nil where the system lists no processes.
+func Processes() ProcTable { return osProcs() }
+
 // osProcs is the process table of this system: /proc where there is one,
 // the ps program on the other systems that have it, and none on Windows.
 func osProcs() ProcTable {

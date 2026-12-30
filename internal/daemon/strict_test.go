@@ -1,0 +1,261 @@
+//go:build linux || darwin
+
+package daemon
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sgnd/zoyya/internal/config"
+	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/wayin"
+)
+
+var (
+	derpPeer = wayin.Flow{Addr: netip.MustParseAddrPort("203.0.113.9:443"), Protocol: wayin.TCP}
+	wgPeer   = wayin.Flow{Addr: netip.MustParseAddrPort("198.51.100.7:51820"), Protocol: wayin.UDP}
+
+	tailscale = wayin.Way{Kind: wayin.Tunnel, Via: wayin.Tun, Interface: "tailscale0", Program: "/usr/sbin/tailscaled",
+		Peer: netip.MustParseAddrPort("100.64.0.1:50000"), Peers: []wayin.Flow{derpPeer}}
+	kernelWG = wayin.Way{Kind: wayin.Tunnel, Via: wayin.WireGuard, Interface: "wg0",
+		Peer: netip.MustParseAddrPort("10.8.0.1:50000"), Peers: []wayin.Flow{wgPeer}}
+	cloudflared = wayin.Way{Kind: wayin.Tunnel, Via: wayin.Relay, Program: "/usr/bin/cloudflared",
+		Peer: netip.MustParseAddrPort("127.0.0.1:40000"), Unread: true}
+)
+
+// guardFx is a store with rules, a person who says yes, and a look that
+// gives way for every caller.
+func guardFx(t *testing.T, rulesFile string, way wayin.Way) (*fx, *harness, *fakePerson) {
+	t.Helper()
+	f := newFx(t, fxOpts{rules: rulesFile})
+	yes := &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) {
+		c.Person = yes
+		c.WayIn = func(int32) wayin.Way { return way }
+	}), nil)
+	return f, h, yes
+}
+
+func dryRun(req api.Request) api.Request {
+	req.DryRun = true
+	return req
+}
+
+// silent-deny from a session over a tunnel this machine keeps is refused
+// while no allow rule lets the tunnel's program reach its peers: in the dry
+// run and the real run alike, before a person is asked, and nothing is
+// written. The refusal names the rule to add. With that rule in force the
+// same change runs, and its answer says the rule keeps the session.
+func TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		way       wayin.Way
+		wantRule  string
+		keeps     string // a rule that keeps the tunnel
+		keepsNone string // a rule that looks close and does not
+	}{
+		{"a tun device's program and its peer", tailscale,
+			"sudo zoyya rule create --program /usr/sbin/tailscaled --ip 203.0.113.9 --port 443 --protocol tcp --action allow",
+			"program = \"/usr/sbin/tailscaled\"\nip = \"203.0.113.9\"\nport = 443\nprotocol = \"tcp\"\naction = \"allow\"\n",
+			"program = \"/usr/sbin/tailscaled\"\nip = \"203.0.113.9\"\nport = 443\nprotocol = \"udp\"\naction = \"allow\"\n"},
+		// The kernel's WireGuard sends from no program, so only a rule for
+		// any program keeps it.
+		{"the kernel's WireGuard endpoint", kernelWG,
+			"sudo zoyya rule create --ip 198.51.100.7 --port 51820 --protocol udp --action allow",
+			"ip = \"198.51.100.7\"\nport = 51820\nprotocol = \"udp\"\naction = \"allow\"\n",
+			"program = \"/usr/bin/wg\"\nip = \"198.51.100.7\"\nport = 51820\nprotocol = \"udp\"\naction = \"allow\"\n"},
+		// Where no peer could be read, only a rule for the program to
+		// anywhere is known to keep it.
+		{"a relay whose peers could not be read", cloudflared,
+			"sudo zoyya rule create --program /usr/bin/cloudflared --action allow",
+			"program = \"/usr/bin/cloudflared\"\naction = \"allow\"\n",
+			"program = \"/usr/bin/cloudflared\"\nip = \"203.0.113.9\"\naction = \"allow\"\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, rulesFile := range []string{"mode = \"silent-allow\"\n",
+				"mode = \"silent-allow\"\n[[rule]]\n" + tt.keepsNone} {
+				f, h, yes := guardFx(t, rulesFile, tt.way)
+				before := f.read(config.RulesFile)
+				for _, req := range []api.Request{dryRun(setReq("mode", "silent-deny", false)), setReq("mode", "silent-deny", false)} {
+					resp := h.mustCall(req)
+					wantCode(t, resp, out.LockoutDenied)
+					if e := resp.Error; e.Suggestion != tt.wantRule || !strings.Contains(e.Hint, "`"+tt.wantRule+"`") ||
+						!strings.Contains(e.Message, "silent-deny") {
+						t.Fatalf("refusal %+v; want the rule %q", e, tt.wantRule)
+					}
+				}
+				if len(yes.calls) != 0 {
+					t.Errorf("a person was asked for a change that is refused")
+				}
+				if f.read(config.RulesFile) != before {
+					t.Errorf("a refused change wrote the rules file")
+				}
+			}
+			_, h, yes := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\n"+tt.keeps, tt.way)
+			d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+			if !d.Changed || d.Strict == nil || !d.Strict.Session.Kept || d.Strict.Session.Way != "tunnel" {
+				t.Fatalf("with the rule: %+v", d)
+			}
+			if len(yes.calls) != 1 {
+				t.Errorf("%d person checks; want one", len(yes.calls))
+			}
+		})
+	}
+}
+
+// Many peers without a rule: the hint names three rules and counts the rest.
+func TestTheRefusalNamesAtMostThreeRules(t *testing.T) {
+	way := tailscale
+	way.Peers = nil
+	for i := range 5 {
+		way.Peers = append(way.Peers, wayin.Flow{Addr: netip.AddrPortFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i + 1)}), 443), Protocol: wayin.TCP})
+	}
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n", way)
+	resp := h.mustCall(setReq("mode", "silent-deny", false))
+	wantCode(t, resp, out.LockoutDenied)
+	if n := strings.Count(resp.Error.Hint, "rule create"); n != 3 || !strings.Contains(resp.Error.Hint, "and 2 more") {
+		t.Errorf("hint names %d rules: %q", n, resp.Error.Hint)
+	}
+}
+
+// Setting block-all from a session over a tunnel runs, with a warning: it
+// goes back by itself. Its confirmation from that session is refused, since
+// no rule passes block-all, and the mode keeps waiting; from a session that
+// rides no tunnel it is confirmed.
+func TestBlockAllIsNotConfirmedFromInsideATunnel(t *testing.T) {
+	f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n"})
+	yes := &fakePerson{yes: true}
+	var cur atomic.Pointer[wayin.Way]
+	tunnel, local := tailscale, wayin.Way{Kind: wayin.Local}
+	cur.Store(&tunnel)
+	h := start(t, f.config(func(c *Config) {
+		c.Person = yes
+		c.WayIn = func(int32) wayin.Way { return *cur.Load() }
+	}), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
+	if !d.Changed || d.Waits == nil || d.Strict == nil || !hasText(d.Strict.Warnings, "its confirmation is refused from this session") {
+		t.Fatalf("set from a tunnel: %+v", d)
+	}
+	for _, req := range []api.Request{dryRun(setReq("mode", "block-all", false)), setReq("mode", "block-all", false)} {
+		resp := h.mustCall(req)
+		wantCode(t, resp, out.LockoutDenied)
+		if !strings.Contains(resp.Error.Hint, "console") {
+			t.Errorf("hint %q", resp.Error.Hint)
+		}
+	}
+	if sd := decodeData[api.StatusData](t, h.mustCall(request("status", false))); sd.Waits == nil {
+		t.Fatalf("a refused confirmation ended the wait")
+	}
+	cur.Store(&local)
+	d = decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "block-all", false)))
+	if !d.Changed || d.Waits != nil {
+		t.Fatalf("confirmation from the console: %+v", d)
+	}
+	if sd := decodeData[api.StatusData](t, h.mustCall(request("status", false))); sd.Waits != nil || sd.Mode != "block-all" {
+		t.Fatalf("status once confirmed: %+v", sd)
+	}
+}
+
+// Out of block-all, silent-deny lets more through, so it is not refused
+// for the session's tunnel: the answer warns and names the rule.
+func TestOutOfBlockAllSilentDenyOnlyWarns(t *testing.T) {
+	_, h, _ := guardFx(t, "mode = \"block-all\"\n", tailscale)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || d.Strict == nil || d.Strict.Session.Kept ||
+		!hasText(d.Strict.Warnings, "sudo zoyya rule create --program /usr/sbin/tailscaled") {
+		t.Fatalf("answer %+v", d)
+	}
+}
+
+// An allow rule that names the tunnel's program by host name cannot be
+// read here: the change runs, and the warning names the rule by address.
+func TestAHostRuleForTheTunnelsProgramOnlyWarns(t *testing.T) {
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\nhost = \"derp.example\"\naction = \"allow\"\n", tailscale)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || d.Strict == nil || !hasText(d.Strict.Warnings, "host name") {
+		t.Fatalf("answer %+v", d)
+	}
+}
+
+// A session the look could not read, a session over the network and a
+// tunnel whose program could not be read are never refused: the answer
+// warns where it cannot tell. Every answer names what the mode cuts and
+// what stays, with the switches that are on, and warns about logins that
+// need the network.
+func TestStrictModesSayWhatTheyCutAndWarn(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		way      wayin.Way
+		mode     string
+		settings string
+		warn     string // a warning beside the one about logins; "" for none
+		stays    []string
+	}{
+		{"unknown", wayin.Way{Kind: wayin.Unknown, Why: "a process above the caller could not be read"}, "silent-deny", "",
+			"a process above the caller could not be read",
+			[]string{"connections already open", "incoming connections", "new outgoing connections an allow rule matches",
+				"connections to this machine over loopback (allow-localhost)", "DNS to this machine's resolvers (allow-dns)"}},
+		{"network, dns off", wayin.Way{Kind: wayin.Network, Interface: "eth0", Peer: netip.MustParseAddrPort("192.0.2.9:50000")},
+			"block-all", "allow-dns = \"off\"\n", "",
+			[]string{"connections already open", "incoming connections", "connections to this machine over loopback (allow-localhost)"}},
+		{"a tun device nobody is seen holding", wayin.Way{Kind: wayin.Tunnel, Via: wayin.Tun, Interface: "tun0", Unread: true},
+			"silent-deny", "allow-localhost = \"off\"\n", "could not read where the tunnel connects",
+			[]string{"connections already open", "incoming connections", "new outgoing connections an allow rule matches",
+				"DNS to this machine's resolvers (allow-dns)"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n", settings: tt.settings})
+			yes := &fakePerson{yes: true}
+			h := start(t, f.config(func(c *Config) {
+				c.Person = yes
+				c.WayIn = func(int32) wayin.Way { return tt.way }
+			}), nil)
+			d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", tt.mode, false)))
+			s := d.Strict
+			if !d.Changed || s == nil || len(s.Cuts) != 1 || !slices.Equal(s.Stays, tt.stays) || s.Session.Way != string(tt.way.Kind) {
+				t.Fatalf("answer %+v strict %+v", d, s)
+			}
+			if !hasText(s.Warnings, "LDAP or Kerberos") {
+				t.Errorf("no warning about logins that need the network: %q", s.Warnings)
+			}
+			if tt.warn != "" && !hasText(s.Warnings, tt.warn) {
+				t.Errorf("warnings %q; want one with %q", s.Warnings, tt.warn)
+			}
+			if tt.warn == "" && len(s.Warnings) != 1 {
+				t.Errorf("warnings %q; want only the one about logins", s.Warnings)
+			}
+			if len(yes.calls) != 1 || !strings.Contains(yes.calls[0].Text, "it cuts every new outgoing connection") {
+				t.Errorf("the person check does not say what is cut: %+v", yes.calls)
+			}
+		})
+	}
+}
+
+// A change out of the strict modes, or of another setting, says nothing
+// of what is cut and looks at no session; nor does a change into one by a
+// caller who may be an agent, which a person makes instead.
+func TestOtherChangesSayNothingOfStrictModes(t *testing.T) {
+	var looked atomic.Int32
+	f := newFx(t, fxOpts{rules: "mode = \"silent-deny\"\n"})
+	h := start(t, f.config(func(c *Config) {
+		c.Person = &fakePerson{yes: true}
+		c.WayIn = func(int32) wayin.Way { looked.Add(1); return tailscale }
+	}), nil)
+	for _, req := range []api.Request{setReq("mode", "silent-allow", false), setReq("retention", "60d", false)} {
+		if d := decodeData[api.ConfigSetData](t, h.mustCall(req)); d.Strict != nil {
+			t.Errorf("%s: strict %+v", req.Args, d.Strict)
+		}
+	}
+	wantCode(t, h.mustCall(setReq("mode", "block-all", true)), out.NeedsPerson)
+	if n := looked.Load(); n != 0 {
+		t.Errorf("the session was looked at %d times", n)
+	}
+}
+
+func hasText(lines []string, part string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, part) })
+}

@@ -50,6 +50,7 @@ import (
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/store"
 	"github.com/sgnd/zoyya/internal/tier"
+	"github.com/sgnd/zoyya/internal/wayin"
 )
 
 // Config is what the server needs from around it.
@@ -60,6 +61,10 @@ type Config struct {
 	// done says the look reached the first process of the system. nil: no
 	// look runs, and every caller is unknown, which is never a person.
 	Ancestors func(pid int32) (agent string, done bool)
+	// WayIn tells how the session of process pid reaches this machine
+	// (wayin.Find), for the guard of the strict modes. nil: it is not known,
+	// and a change into a strict mode says so in a warning.
+	WayIn func(pid int32) wayin.Way
 	// Person is the person check of the person tier. nil: there is none, and
 	// every person-tier request gets NEEDS_PERSON.
 	Person presence.Checker

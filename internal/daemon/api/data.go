@@ -114,6 +114,44 @@ type ConfigSetData struct {
 	// Waits is set when the change turned block-all on: it waits for its
 	// confirmation, the same set again.
 	Waits *ModeWait `json:"waits,omitempty"`
+	// Strict is set when the change turns silent-deny or block-all on, or
+	// confirms block-all: what the mode cuts and what stays.
+	Strict *StrictData `json:"strict,omitempty"`
+}
+
+// StrictData says what a change into silent-deny or block-all cuts and what
+// stays, how the caller's own session reaches this machine, and what to
+// look out for.
+type StrictData struct {
+	Cuts     []string    `json:"cuts"`
+	Stays    []string    `json:"stays"`
+	Session  SessionData `json:"session"`
+	Warnings []string    `json:"warnings"`
+}
+
+// SessionData is how the session of the caller reaches this machine.
+type SessionData struct {
+	// Way is local (a console or a terminal of this machine), network (over
+	// SSH on an interface no tunnel holds), tunnel (over a tunnel this
+	// machine keeps by its own outgoing connections) or unknown.
+	Way string `json:"way"`
+	// From is the far end of the session's connection.
+	From      string `json:"from,omitempty"`
+	Interface string `json:"interface,omitempty"`
+	// Tunnel is wireguard, tun or relay.
+	Tunnel string `json:"tunnel,omitempty"`
+	// Program keeps the tunnel; empty for the kernel's WireGuard.
+	Program string `json:"program,omitempty"`
+	// Peers are where the tunnel's own outgoing connections go, as
+	// address:port/protocol.
+	Peers []string `json:"peers,omitempty"`
+	// PeersUnread: the tunnel has connections whose far end could not be
+	// read, such as UDP sent without a fixed peer.
+	PeersUnread bool `json:"peers_unread,omitempty"`
+	// Kept: in silent-deny an allow rule lets each peer through.
+	Kept bool `json:"kept,omitempty"`
+	// Why says what could not be read, for unknown.
+	Why string `json:"why,omitempty"`
 }
 
 // ServiceData is the answer of `service stop` and `service uninstall`, also
