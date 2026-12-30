@@ -214,6 +214,79 @@ func TestReadmeCommandsSectionMatchesTheTable(t *testing.T) {
 	}
 }
 
+// readmeBlockMax is the most characters one block of prose in the README
+// may hold: a paragraph, or one paragraph of a list item.
+const readmeBlockMax = 1200
+
+// readmeBlocks are the blocks of prose of a Markdown text: the lines between
+// blank lines, outside code blocks, tables and headings, with a list item
+// starting a block of its own. Each comes with the line it starts on.
+func readmeBlocks(text string) (blocks []string, lines []int) {
+	code := false
+	var cur []string
+	start := 0
+	flush := func() {
+		if len(cur) > 0 {
+			blocks = append(blocks, strings.Join(cur, " "))
+			lines = append(lines, start)
+		}
+		cur = nil
+	}
+	for i, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "```"):
+			flush()
+			code = !code
+			continue
+		case code:
+			continue
+		case trimmed == "", strings.HasPrefix(trimmed, "|"), strings.HasPrefix(trimmed, "#"):
+			flush()
+			continue
+		case strings.HasPrefix(trimmed, "- "), strings.HasPrefix(trimmed, "* "):
+			flush()
+		}
+		if len(cur) == 0 {
+			start = i + 1
+		}
+		cur = append(cur, trimmed)
+	}
+	flush()
+	return blocks, lines
+}
+
+// No block of the README is a wall of text, so a newcomer can read it to
+// its end. Seen 2026-12-29: the Daemon section was one paragraph of more
+// than 12,000 characters, and a reader gave up on it.
+func TestReadmeHasNoWallOfText(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, lines := readmeBlocks(string(b))
+	if len(blocks) < 50 {
+		t.Fatalf("read only %d blocks of prose in README.md", len(blocks))
+	}
+	for i, block := range blocks {
+		if n := len([]rune(block)); n > readmeBlockMax {
+			t.Errorf("README.md line %d starts a block of %d characters, more than %d: split it at a sentence: %.60s…", lines[i], n, readmeBlockMax, block)
+		}
+	}
+}
+
+func TestReadmeBlocksSplitAsMarkdownDoes(t *testing.T) {
+	text := "# Title\n\nOne line\nand the next.\n\n- an item\n  its next line\n- another\n\n  a second paragraph\n\n| a | table |\n\n```\ncode that is long\n```\nlast"
+	blocks, lines := readmeBlocks(text)
+	want := []string{"One line and the next.", "- an item its next line", "- another", "a second paragraph", "last"}
+	if !slices.Equal(blocks, want) {
+		t.Errorf("blocks = %q, want %q", blocks, want)
+	}
+	if !slices.Equal(lines, []int{3, 6, 8, 10, 17}) {
+		t.Errorf("lines = %v", lines)
+	}
+}
+
 // The layout table of AGENTS.md names every folder that holds code.
 func TestAgentsLayoutNamesEveryPackageFolder(t *testing.T) {
 	b, err := os.ReadFile("../../AGENTS.md")
