@@ -84,10 +84,13 @@ type RuleCheckData struct {
 
 // ImportArgs are the arguments of `import`: the rules the command line
 // read from a file, each as the fields of `rule create`. zoyyad checks
-// each again, as it checks `rule create`.
+// each again, as it checks `rule create`. With Held they hold nothing else.
 type ImportArgs struct {
 	Format string       `json:"format"` // the format the file was read as, for the audit row
 	Rules  []ImportRule `json:"rules"`
+	// Held names the config file whose held hand edit is applied instead:
+	// rules.toml or config.toml. zoyyad reads that file itself.
+	Held string `json:"held,omitempty"`
 }
 
 // ImportRule is one rule to import.
@@ -101,4 +104,7 @@ type ImportData struct {
 	RuleWriteData
 	// Same counts the rules left out because a local rule like each is there.
 	Same int `json:"same"`
+	// Held are the parts of a hand edit the import applied, as `config show`
+	// named them while they were held.
+	Held []string `json:"held,omitempty"`
 }
