@@ -147,6 +147,10 @@ var tierSentence = map[tier.Tier]string{
 	tier.TierPerson:    "Only a person runs it. No flag opens it for an agent. zoyyad asks the person to confirm it each time: an admin's password in polkit's prompt, or a code typed on the terminal.",
 }
 
+// safetyCase is the help of a safety-tier case: zoyyad does not check that
+// tier on its own yet, and the case falls under the person check meanwhile.
+const safetyCase = "zoyyad does not check this case on its own yet; meanwhile a change in this case needs a person's yes at the person check."
+
 // safetyLine is the Safety line of help, generated from the tier table: the
 // base tier, and every case that needs more.
 func safetyLine(k tier.Key) string {
@@ -159,7 +163,7 @@ func safetyLine(k tier.Key) string {
 		case c.Flag == "":
 			b.WriteString("only a person runs it, confirmed by the person check.")
 		case c.Tier == tier.TierSafety:
-			b.WriteString("needs `" + c.Flag + "` and the person check; zoyyad does not check this case yet, so it does not run.")
+			b.WriteString(safetyCase)
 		default:
 			b.WriteString("a person runs it with `" + c.Flag + "` and confirms it at the person check; the flag alone is not enough, and an agent gets NEEDS_PERSON.")
 		}

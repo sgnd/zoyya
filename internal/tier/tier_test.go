@@ -223,7 +223,7 @@ func TestDangerousAndSafetyRows(t *testing.T) {
 	}
 	has("rule remove", TierDangerous, "--yes") // more than 3 rules in one command
 	has("update", TierSafety, "--yes")         // to an older version
-	has("config set", TierSafety, "--yes")     // retention below the minimum
+	has("config set", TierSafety, "--yes")     // a shorter retention
 }
 
 // Reading needs no rights. Every change needs admin, apart from the few
