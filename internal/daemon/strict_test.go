@@ -303,6 +303,17 @@ func TestAHostRuleForAnyProgramOnlyWarns(t *testing.T) {
 	}
 }
 
+// For a tunnel with a program, a host rule for any program says nothing
+// about that tunnel: silent-deny stays refused until a rule names it.
+func TestAHostRuleForAnyProgramDoesNotCoverATunnelWithAProgram(t *testing.T) {
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nhost = \"pypi.org\"\naction = \"allow\"\n", tailscale)
+	resp := h.mustCall(setReq("mode", "silent-deny", false))
+	wantCode(t, resp, out.LockoutDenied)
+	if want := "sudo zoyya rule create --program /usr/sbin/tailscaled --ip 203.0.113.9 --port 443 --protocol tcp --action allow"; resp.Error.Suggestion != want {
+		t.Fatalf("suggestion %q; want %q", resp.Error.Suggestion, want)
+	}
+}
+
 // The confirmation of block-all from a session the look could not read is
 // refused, the safer side; setting it says so beforehand.
 func TestBlockAllIsNotConfirmedFromAnUnreadSession(t *testing.T) {

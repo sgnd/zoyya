@@ -239,15 +239,17 @@ func allows(m *rules.Matcher, q rules.Query, c rules.Connection) bool {
 }
 
 // hostRuleFor reports whether an allow rule in force, switched on, names a
-// host and could match the tunnel's flows: one for program, or for any
-// program (the only kind that matches the kernel's WireGuard, program "").
+// host and is meant for the tunnel's flows: for a tunnel with a program, a
+// rule that names that program; for the kernel's WireGuard (program ""),
+// whose flows only a rule for any program matches, a rule for any program.
 func hostRuleFor(snap *config.Snapshot, program string) bool {
 	for _, set := range []rules.Set{snap.Local(), snap.ManagedRules()} {
 		for _, r := range set.Rules {
 			if r.Off || r.Action != rules.ActionAllow || r.Host == "" || r.Group != "" || r.Via != "" {
 				continue
 			}
-			if r.Program == "" || r.Program == "*" || (program != "" && r.Program == program) {
+			anyProgram := r.Program == "" || r.Program == "*"
+			if (program == "" && anyProgram) || (program != "" && r.Program == program) {
 				return true
 			}
 		}
