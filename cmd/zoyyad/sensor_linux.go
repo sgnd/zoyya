@@ -7,6 +7,7 @@ import (
 	"github.com/sgnd/zoyya/internal/sensor"
 	"github.com/sgnd/zoyya/internal/sensor/linux"
 	"github.com/sgnd/zoyya/internal/service"
+	"github.com/sgnd/zoyya/internal/wayin"
 )
 
 // platformSensor makes the pin folder, then the eBPF sensor, on every
@@ -32,11 +33,13 @@ func platformSensor() (sensor.Sensor, error) {
 // and the file servers from its mount table.
 func platformFacts() daemon.Facts { return linux.NewFacts() }
 
-// platformCallers looks at the processes above each caller in /proc, and
-// runs the person check of Linux, polkit through busctl or a typed code on
-// the caller's terminal.
+// platformCallers looks at the processes above each caller in /proc, runs
+// the person check of Linux, polkit through busctl or a typed code on the
+// caller's terminal, and reads how each caller's session reaches this
+// machine from /proc, /sys and `wg`.
 func platformCallers() callers {
-	return callers{ancestors: caller.AncestorsOf, person: presence.NewLinux(service.Exec{})}
+	return callers{ancestors: caller.AncestorsOf, person: presence.NewLinux(service.Exec{}),
+		wayIn: wayin.Look(wayin.NewLinux(service.Exec{}.Output))}
 }
 
 // platformProgramPath reads a rule's program as the sensor sees it: by its

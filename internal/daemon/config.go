@@ -130,19 +130,28 @@ func (s *Server) configSetNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			"see what is in force with `zoyya config show`",
 			"%s: Coming soon", ch.Key)
 	}
+	// A strict mode is checked against the caller's own session before a
+	// person is asked, also in a dry run.
+	strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)
+	if oe != nil {
+		return Need{}, oe
+	}
 	need := Need{
 		Tier:    tier.TierChange,
 		Command: "sudo zoyya config set " + shellQuote(ch.Key) + " " + shellQuote(valueText(ch.New)),
 		Text:    fmt.Sprintf("set %s from %q to %q", ch.Key, valueText(ch.Old), valueText(ch.New)),
-		Plan:    ch,
+		Plan:    setPlan{change: ch, strict: strict},
 		State:   planState(snap, ch),
 		Preview: api.ConfigSetData{
 			Key: ch.Key, OldValue: settingValue(ch.Key, ch.Old), Value: settingValue(ch.Key, ch.New),
-			Changed: !ch.Same, DryRun: true,
+			Changed: !ch.Same, DryRun: true, Strict: strict,
 		},
 	}
 	if ch.Confirm {
 		need.Text = "confirm mode block-all: it stays, and no longer goes back by itself"
+	}
+	if strict != nil {
+		need.Text += "; it cuts " + strings.Join(strict.Cuts, "; ") + ", while open and incoming connections stay"
 	}
 	if ch.Loosens && !ch.Same {
 		need.Tier = tier.TierPerson
@@ -180,13 +189,15 @@ func shellQuote(s string) string {
 // is written. If the file is written and its outcome row is not, the change
 // stands and the answer says so.
 func (s *Server) configSet(ctx context.Context, c Call) (any, *out.Error) {
-	ch, ok := c.Plan.(config.SettingChange)
+	p, ok := c.Plan.(setPlan)
 	w, isWriter := s.cfg.Store.(ConfigWriter)
 	if !ok || !isWriter {
 		return nil, out.Errf(out.TierMissing, "this is a bug in Zoyya: report it", "config set has no plan")
 	}
+	ch := p.change
 	data := api.ConfigSetData{
 		Key: ch.Key, OldValue: settingValue(ch.Key, ch.Old), Value: settingValue(ch.Key, ch.New), Changed: !ch.Same,
+		Strict: p.strict,
 	}
 	if ch.Same {
 		return data, nil

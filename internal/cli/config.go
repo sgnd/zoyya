@@ -137,7 +137,7 @@ func setText(d api.ConfigSetData, need []string) string {
 		if len(need) > 0 {
 			needs = plainJoin(need)
 		}
-		return fmt.Sprintf("would set %s from %s to %s\nwould need: %s\n", key, old, now, needs)
+		return fmt.Sprintf("would set %s from %s to %s\nwould need: %s\n", key, old, now, needs) + strictText(d.Strict)
 	case !d.Changed:
 		return fmt.Sprintf("%s is %s already: nothing was changed\n", key, now)
 	}
@@ -145,7 +145,49 @@ func setText(d api.ConfigSetData, need []string) string {
 	if d.Waits != nil {
 		text += waitText(*d.Waits) + "\n"
 	}
-	return text
+	return text + strictText(d.Strict)
+}
+
+// strictText says what a strict mode cuts and what stays, how the session
+// reaches this machine, and the warnings, one line each. "" for nil.
+func strictText(s *api.StrictData) string {
+	if s == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "cuts: %s\n", plainJoin(s.Cuts))
+	fmt.Fprintf(&b, "stays: %s\n", plainJoin(s.Stays))
+	fmt.Fprintf(&b, "your session: %s\n", sessionText(s.Session))
+	for _, w := range s.Warnings {
+		fmt.Fprintf(&b, "warning: %s\n", plain(w))
+	}
+	return b.String()
+}
+
+// sessionText is how the session reaches this machine, in one line.
+func sessionText(d api.SessionData) string {
+	switch d.Way {
+	case "local":
+		return "on this machine, not over the network"
+	case "network":
+		return fmt.Sprintf("over SSH from %s on %s, which a strict mode does not cut", plain(d.From), plain(d.Interface))
+	case "tunnel":
+		text := fmt.Sprintf("over SSH from %s through the %s tunnel", plain(d.From), plain(d.Tunnel))
+		if d.Interface != "" {
+			text += " " + plain(d.Interface)
+		}
+		if d.Program != "" {
+			text += " of " + plain(d.Program)
+		}
+		if d.Kept {
+			text += ", which an allow rule keeps"
+		}
+		return text
+	}
+	if d.Why != "" {
+		return "not known: " + plain(d.Why)
+	}
+	return "not known"
 }
 
 // waitText says that block-all goes back by itself, and how to keep it.
