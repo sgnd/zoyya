@@ -22,7 +22,10 @@
 // The daemon is the only writer. A write goes to a new file with a random name
 // in the same folder, is flushed, renamed over the old file, and the folder is
 // flushed. A failure at any step leaves the old file or the new one, never part
-// of one.
+// of one. A crash can also leave the new file under its temporary name, which
+// nothing reads: New removes it when it passes the trust check of a config
+// file, and Leftovers names what is there for `zoyya doctor`. A link, a
+// folder or a file of another account under such a name is never touched.
 //
 // The store makes the config folder (0755), the state folder and its
 // last-good folder (0700) when they are missing, and sets the mode through
@@ -46,7 +49,8 @@
 // unknown, so the base is the strictest one: silent-deny, no allow rule, every
 // allow-*, agent-read and show-other-users switch off. Only a first start,
 // with no copy at all, applies the file whole. A file state with held parts
-// names the command that applies them.
+// names the command that applies them: PlanHeld plans the file whole, and
+// ApplyChange writes it once a person confirmed the plan.
 //
 // A hand edit to block-all waits RollbackAfter for ConfirmMode; without it
 // the mode before comes back. A write that keeps block-all does not end the
