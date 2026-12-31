@@ -32,6 +32,9 @@ type Env struct {
 	// Admin reports whether the command runs with admin rights (root).
 	// nil: it does not.
 	Admin func() bool
+	// Home is the home folder of the person who runs the command, for the
+	// commands that write the person's own files. nil: it is not known.
+	Home func() (string, error)
 	// PersonAgent starts what lets zoyyad's person check ask this person for
 	// an admin's password on this terminal (polkit's terminal agent), and
 	// returns the function that stops it. nil: nothing is started.
@@ -93,10 +96,13 @@ type router struct {
 	// systemChecks are the commands above read tier whose one need, admin
 	// rights, the system checks.
 	systemChecks map[tier.Key]bool
+	// ownFiles are the commands above read tier that change only zoyya's own
+	// files in the caller's home, so they need no check.
+	ownFiles map[tier.Key]bool
 }
 
 var tableRouter = router{tree: root, tierOf: tier.TierOf, handlers: handlers, daemonChecks: daemonChecks,
-	systemChecks: systemChecks}
+	systemChecks: systemChecks, ownFiles: ownFiles}
 
 // Run routes args to a command, prints its result and returns the exit code.
 func Run(args []string, env Env) int { return tableRouter.run(args, env) }
@@ -145,11 +151,12 @@ func (r router) run(args []string, env Env) int {
 			}
 		}
 		h = notBuilt
-	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] && !r.systemChecks[leaf.Key] {
+	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] && !r.systemChecks[leaf.Key] && !r.ownFiles[leaf.Key] {
 		// The command line checks no tier above read (a person's yes, a
 		// caller that is not an agent). A command above read tier does not
-		// run unless zoyyad checks it, or the system checks its one need,
-		// so a handler added without that check cannot be reached.
+		// run unless zoyyad checks it, the system checks its one need, or it
+		// is listed as one that needs no check, so a handler added without
+		// one of these cannot be reached.
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
 	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env, format: s.format, built: r.handlers})

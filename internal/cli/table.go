@@ -202,10 +202,10 @@ var rows = []row{
 		[]string{"zoyya dns list", "zoyya dns list --since 1h --find example.com"}},
 
 	// About zoyya.
-	{"agent skill install", v060, "[AGENT]", "Write the Zoyya skill for an AI agent", nil,
-		[]string{"zoyya agent skill install", "zoyya agent skill install --dry-run"}},
-	{"agent skill uninstall", v060, "[AGENT]", "Remove the Zoyya skill of an AI agent", nil,
-		[]string{"zoyya agent skill uninstall", "zoyya agent skill uninstall --dry-run"}},
+	{"agent skill install", v050, "[AGENT]", "Write the Zoyya skill for an AI agent", nil,
+		[]string{"zoyya agent skill install", "zoyya agent skill install claude --dry-run"}},
+	{"agent skill uninstall", v050, "[AGENT]", "Remove the Zoyya skill of an AI agent", nil,
+		[]string{"zoyya agent skill uninstall", "zoyya agent skill uninstall claude --dry-run"}},
 	{"agent mcp start", v060, "", "Start the local MCP server", nil,
 		[]string{"zoyya agent mcp start", "zoyya agent mcp start --dry-run"}},
 	{"agent mcp stop", v060, "", "Stop the local MCP server", nil,
