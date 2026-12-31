@@ -16,16 +16,23 @@
 # Add mutants for the changed lines of a target file before a tag. Keep each
 # line a plain code edit; the id says which file it belongs to.
 
-run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn)$
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestUndoOfAProtectedRuleCarriesYes|TestTheHeldText[A-Za-z]*|TestAHeld[A-Za-z]*|TestRemoveCommandCarriesTheYesItNeeds|TestNotCreatedNamesWhatRuleCreateRefuses|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn)$
 run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
 run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
+run|config|^(TestPlanHeld[A-Za-z]*|TestIsTempName|TestAStartRemovesTheLeftoversOfAnInterruptedWrite|TestAStartLeavesWhatItDidNotMake|TestLeftovers[A-Za-z]*|TestCrashLeftoverTemporaryFileIsNotRead)$
 run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwner[A-Za-z]*|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
 
 target|internal/daemon/identity.go
 target|internal/daemon/server.go
 target|internal/daemon/strict.go
 target|internal/daemon/config.go
+target|internal/daemon/importheld.go
+target|internal/daemon/import.go
+target|internal/daemon/rules.go
 target|internal/daemon/api/data.go
+target|internal/config/held.go
+target|internal/config/leftovers.go
+target|internal/config/store.go
 target|internal/store/schema.go
 target|internal/store/store.go
 target|internal/wayin/wayin.go
@@ -204,3 +211,70 @@ mutant|wayin-35|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p 
 mutant|system-18|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.state == stateEstablished && so.inode != 0 {
 mutant|system-19|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.inode != 0 {
 mutant|system-20|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.state == stateEstablished {
+mutant|held-01|internal/config/held.go|daemon|if p.File != RulesFile {|if p.File == RulesFile {
+mutant|held-02|internal/config/held.go|daemon|rules.NewMatcher(p.rules, snap.managed)|rules.NewMatcher(p.rules)
+mutant|held-03|internal/config/held.go|daemon|next.local, next.matcher = cloneSet(p.rules), m|next.local, _ = cloneSet(p.rules), m
+mutant|held-04|internal/config/held.go|daemon|next.local, next.matcher = cloneSet(p.rules), m|_, next.matcher = cloneSet(p.rules), m
+mutant|held-05|internal/config/held.go|config|Loosens: true, rules: next}|Loosens: false, rules: next}
+mutant|held-06|internal/config/held.go|config|rulesNotIn(cur, next), rulesNotIn(next, cur)|rulesNotIn(next, cur), rulesNotIn(cur, next)
+mutant|held-07|internal/config/held.go|config|if ov.equal(nv) {|if false {
+mutant|held-08|internal/config/held.go|daemon|ok && !nv.equal(mv) {|ok && nv.equal(mv) {
+mutant|held-09|internal/config/held.go|daemon|ok && !nv.equal(mv) {|ok && false && !nv.equal(mv) {
+mutant|held-10|internal/config/held.go|config|if len(t.state.Held) == 0 {|if false {
+mutant|held-11|internal/config/held.go|config|if r.err != nil {|if false {
+mutant|held-12|internal/config/held.go|config|if r.hash != t.state.Hash {|if false {
+mutant|held-13|internal/config/held.go|config|if r.absent {|if false {
+mutant|held-14|internal/config/held.go|config|if have[k] > 0 {|if false {
+mutant|held-15|internal/config/held.go|config|if m == "" {|if false {
+mutant|leftovers-01|internal/config/leftovers.go|config|if ok && len(rnd) == 2*tmpRandom && strings.Trim(rnd, "0123456789abcdef") == "" {|if ok && strings.Trim(rnd, "0123456789abcdef") == "" {
+mutant|leftovers-02|internal/config/leftovers.go|config|if ok && len(rnd) == 2*tmpRandom && strings.Trim(rnd, "0123456789abcdef") == "" {|if ok && len(rnd) == 2*tmpRandom {
+mutant|leftovers-03|internal/config/leftovers.go|config|if err := walk(dir, strict, owner); err != nil {|if err := walk(dir, strict, owner); err != nil && false {
+mutant|leftovers-04|internal/config/leftovers.go|config|err = checkFile(path, f, owner)|_ = checkFile(path, f, owner)
+mutant|leftovers-05|internal/config/leftovers.go|config|if err == nil && remove {|if err == nil {
+mutant|leftovers-06|internal/config/leftovers.go|config|if err == nil && remove {|if remove {
+mutant|leftovers-07|internal/config/leftovers.go|config|return s.leftovers(false)|return s.leftovers(true)
+mutant|leftovers-08|internal/config/leftovers.go|config|leftovers(s.lastGoodDir(), s.state, s.owner, remove)|leftovers(s.lastGoodDir(), s.state, s.owner, false)
+mutant|confstore-01|internal/config/store.go|config|s.leftovers(true)|s.leftovers(false)
+mutant|importheld-01|internal/daemon/importheld.go|daemon|if len(a.Rules) > 0 \p\p a.Format != "" {|if len(a.Rules) > 0 {
+mutant|importheld-02|internal/daemon/importheld.go|daemon|if len(a.Rules) > 0 \p\p a.Format != "" {|if a.Format != "" {
+mutant|importheld-03|internal/daemon/importheld.go|daemon|case errors.Is(err, config.ErrManagedLocked):|case false:
+mutant|importheld-04|internal/daemon/importheld.go|daemon|strict, oe := s.checkHeldMode(ctx, snap, hp, c.Identity)\n	if oe != nil {|strict, oe := s.checkHeldMode(ctx, snap, hp, c.Identity)\n	if false {
+mutant|importheld-05|internal/daemon/importheld.go|daemon|programs, oe := s.checkHeldRules(hp.Added)\n	if oe != nil {|programs, oe := s.checkHeldRules(hp.Added)\n	if false {
+mutant|importheld-06|internal/daemon/importheld.go|daemon|text, oe := heldText(hp, strict)\n	if oe != nil {|text, oe := heldText(hp, strict)\n	if false {
+mutant|importheld-07|internal/daemon/importheld.go|daemon|plan.answer, plan.programs = data, programs|plan.answer, plan.programs = data, programs[:0]
+mutant|importheld-08|internal/daemon/importheld.go|daemon|if hp.OldMode == hp.NewMode {|if hp.OldMode != hp.NewMode {
+mutant|importheld-09|internal/daemon/importheld.go|daemon|if config.ModeRelease(hp.NewMode) != "" {|if false {
+mutant|importheld-10|internal/daemon/importheld.go|daemon|s.strictCheck(ctx, after, |s.strictCheck(ctx, func() *config.Snapshot { _ = after; return snap }(), 
+mutant|importheld-11|internal/daemon/importheld.go|daemon|return strict, oe\n|return strict, nil\n
+mutant|importheld-12|internal/daemon/importheld.go|daemon|if oe != nil && oe.Suggestion != "" {|if false {
+mutant|importheld-13|internal/daemon/importheld.go|daemon|if oe := comingSoon(fields); oe != nil {|if oe := comingSoon(fields); false {
+mutant|importheld-14|internal/daemon/importheld.go|daemon|pf, oe := s.programChecks(prefix, fields, ref.Rule)\n		if oe != nil {|pf, oe := s.programChecks(prefix, fields, ref.Rule)\n		if false {
+mutant|importheld-15|internal/daemon/importheld.go|daemon|var must, rest []string\n	if hp.OldMode != hp.NewMode {|var must, rest []string\n	if hp.OldMode == hp.NewMode {
+mutant|importheld-16|internal/daemon/importheld.go|daemon|if strict != nil {|if false {
+mutant|importheld-17|internal/daemon/importheld.go|daemon|if hp.NewMode == rules.ModeBlockAll {|if hp.NewMode != rules.ModeBlockAll {
+mutant|importheld-18|internal/daemon/importheld.go|daemon|must = append(must, "add "+heldRule(ref))|rest = append(rest, "add "+heldRule(ref))
+mutant|importheld-19|internal/daemon/importheld.go|daemon|must = append(must, "remove "+heldRule(ref))|rest = append(rest, "remove "+heldRule(ref))
+mutant|importheld-20|internal/daemon/importheld.go|daemon|case !config.KeyInForce(ch.Key):|case false:
+mutant|importheld-21|internal/daemon/importheld.go|daemon|case ch.Loosens:|case false:
+mutant|importheld-22|internal/daemon/importheld.go|daemon|room := presence.MaxText\n|room := 2 * presence.MaxText\n
+mutant|importheld-23|internal/daemon/importheld.go|daemon|if len(text) > room {|if false {
+mutant|importheld-24|internal/daemon/importheld.go|daemon|if len(text)+len(sep)+len(p) > room {|if false {
+mutant|importheld-25|internal/daemon/importheld.go|daemon|if r.Note != "" {|if false {
+mutant|importheld-26|internal/daemon/importheld.go|daemon|offText(r) + note|note
+mutant|importheld-27|internal/daemon/importheld.go|daemon|if why := s.notCreated(ref.Rule); why != "" {|if why := s.notCreated(ref.Rule); false {
+mutant|importheld-28|internal/daemon/importheld.go|daemon|protected = protected \p\p ref.Rule.Protected|protected = false
+mutant|importheld-29|internal/daemon/importheld.go|daemon|case config.ModeRelease(hp.OldMode) != "":|case false:
+mutant|importheld-30|internal/daemon/importheld.go|daemon|if !config.KeyInForce(ch.Key) {|if false {
+mutant|importheld-31|internal/daemon/importheld.go|daemon|case r.Off:|case false:
+mutant|importheld-32|internal/daemon/importheld.go|daemon|case ended(r, s.now()):|case false:
+mutant|importheld-33|internal/daemon/importheld.go|daemon|case comingSoon(fields) != nil:|case false:
+mutant|importheld-34|internal/daemon/importheld.go|daemon|s.programChecks("", fields, r); oe != nil {|s.programChecks("", fields, r); oe != nil && false {
+mutant|import-01|internal/daemon/import.go|daemon|if a.Held != "" {|if false {
+mutant|import-02|internal/daemon/import.go|daemon|protected = protected \p\p r.Protected|protected = false
+mutant|import-03|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if len(ids) > 3 {
+mutant|import-04|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if protected {
+mutant|import-05|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if protected \p\p len(ids) > 2 {
+mutant|rules-01|internal/daemon/rules.go|daemon|removeCommand([]string{r.ID}, r.Protected)|removeCommand([]string{r.ID}, false)
+mutant|rules-02|internal/daemon/rules.go|daemon|removeCommand([]string{r.ID}, r.Protected)|removeCommand([]string{r.ID}, true)
+mutant|rules-03|internal/daemon/rules.go|daemon|if r.Protected {\n		undo +=|if false {\n		undo +=
+mutant|rules-04|internal/daemon/rules.go|daemon|ok && len(d.Held) > 0 {|ok && false && len(d.Held) > 0 {

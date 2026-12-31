@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/wayin"
 )
 
@@ -149,6 +151,11 @@ func TestImportOfHeldPartsRefusesWhatIsNotBuilt(t *testing.T) {
 	h := start(t, f.config(nil), nil)
 	wantCode(t, h.mustCall(withArgs("import", false, `{"held":"rules.toml","format":"zoyya"}`)), out.CodeUsage)
 	wantCode(t, h.mustCall(heldReq(false, "/etc/passwd")), out.CodeUsage)
+	b, err := json.Marshal(api.ImportArgs{Held: config.RulesFile, Rules: []api.ImportRule{imp(map[string]string{"host": "a.example", "action": "deny"})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, h.mustCall(withArgs("import", false, string(b))), out.CodeUsage)
 }
 
 // The undo of an import, a create and an edit carries --yes when the rule
@@ -274,9 +281,12 @@ func TestAHeldStrictModeIsJudgedWithTheRulesOfTheFile(t *testing.T) {
 	for _, tt := range []struct {
 		name, before, after string
 		code                out.Code
+		kept                bool
 	}{
-		{"the edit adds the rule", wholeBefore, "mode = \"silent-deny\"\n" + wholeAfter + keepsTunnel, ""},
-		{"the edit takes the rule out", wholeBefore + keepsTunnel, "mode = \"silent-deny\"\n" + wholeAfter, out.LockoutDenied},
+		{"the edit adds the rule", wholeBefore, "mode = \"silent-deny\"\n" + wholeAfter + keepsTunnel, "", true},
+		{"the edit adds a rule by host", wholeBefore,
+			"mode = \"silent-deny\"\n" + wholeAfter + keepsTunnel + "host = \"derp.example\"\n", "", false},
+		{"the edit takes the rule out", wholeBefore + keepsTunnel, "mode = \"silent-deny\"\n" + wholeAfter, out.LockoutDenied, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, h, yes := guardFx(t, tt.before, tailscale)
@@ -293,7 +303,7 @@ func TestAHeldStrictModeIsJudgedWithTheRulesOfTheFile(t *testing.T) {
 				return
 			}
 			d := decodeData[api.ImportData](t, resp)
-			if d.Strict == nil || !d.Strict.Session.Kept || !hasText(d.Strict.Warnings, "a login that needs the network") {
+			if d.Strict == nil || d.Strict.Session.Kept != tt.kept || !hasText(d.Strict.Warnings, "a login that needs the network") {
 				t.Fatalf("strict %+v", d.Strict)
 			}
 		})
@@ -310,7 +320,8 @@ func TestAHeldBlockAllSaysThatItGoesBack(t *testing.T) {
 	if d.Waits == nil || d.Waits.To != "silent-allow" || d.Waits.At.IsZero() || d.Strict == nil || len(d.Strict.Cuts) == 0 {
 		t.Fatalf("waits %+v strict %+v", d.Waits, d.Strict)
 	}
-	if !strings.Contains(yes.calls[0].Text, "goes back after 60 seconds unless confirmed") {
+	if text := yes.calls[0].Text; !strings.Contains(text, "goes back after 60 seconds unless confirmed") ||
+		!strings.Contains(text, "which cuts every new outgoing connection") {
 		t.Fatalf("text %q", yes.calls[0].Text)
 	}
 }
@@ -334,6 +345,112 @@ func TestAHeldImportNamesWhatNoCommandUndoes(t *testing.T) {
 	for _, p := range []string{"mode ask: Coming soon", "rule e, taken out: its end time has passed", "rule o, taken out: it was switched off"} {
 		if !strings.Contains(without, p) {
 			t.Errorf("no undo %q; want %q", without, p)
+		}
+	}
+}
+
+// A managed rule for the tunnel counts for a strict mode in the edit, as it
+// will once the edit is in force.
+func TestAHeldStrictModeCountsManagedRules(t *testing.T) {
+	set, err := rules.ParseAs([]byte("[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\naction = \"allow\"\n"), rules.OriginManaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &managedPolicy{}
+	policy.set(config.Managed{Rules: set})
+	f := newFx(t, fxOpts{rules: wholeBefore, managed: policy})
+	h := start(t, f.config(func(c *Config) {
+		c.Person = &fakePerson{yes: true}
+		c.WayIn = func(context.Context, int32) wayin.Way { return tailscale }
+	}), nil)
+	f.put(config.RulesFile, "mode = \"silent-deny\"\n"+wholeAfter)
+	f.cfg.Reload(context.Background())
+	d := decodeData[api.ImportData](t, h.mustCall(heldReq(false, config.RulesFile)))
+	if d.Strict == nil || !d.Strict.Session.Kept {
+		t.Fatalf("strict %+v", d.Strict)
+	}
+}
+
+// A setting the managed policy sets is refused before a person is asked.
+func TestAHeldSettingThePolicySetsIsRefused(t *testing.T) {
+	policy := &managedPolicy{}
+	policy.set(config.Managed{Settings: map[string]config.Value{"agent-read": {Text: "off"}}})
+	f := newFx(t, fxOpts{settings: "agent-read = \"off\"\n", managed: policy})
+	yes := &fakePerson{yes: true}
+	h := start(t, f.config(func(c *Config) { c.Person = yes }), nil)
+	f.put(config.SettingsFile, "agent-read = \"on\"\n")
+	f.cfg.Reload(context.Background())
+	wantCode(t, h.mustCall(heldReq(false, config.SettingsFile)), out.ManagedLocked)
+	if len(yes.calls) != 0 {
+		t.Fatal("a person was asked for a change the policy refuses")
+	}
+}
+
+// The programs of the rules an edit adds get the checks of rule create: a
+// name alone is refused before a person is asked, a link at the write.
+func TestAHeldRuleGetsTheProgramChecks(t *testing.T) {
+	bin, look := programHost(t)
+	for program, asked := range map[string]int{"curl": 0, filepath.Join(bin, "python3"): 1} {
+		yes := &fakePerson{yes: true}
+		f := heldFx(t, heldBefore, heldBefore+"\n[[rule]]\nprogram = \""+program+"\"\naction = \"allow\"\n")
+		h := start(t, f.config(func(c *Config) { c.Person, c.ProgramPath = yes, look }), nil)
+		wantCode(t, h.mustCall(heldReq(false, config.RulesFile)), out.RuleInvalid)
+		if len(yes.calls) != asked || len(f.cfg.Current().Local().Rules) != 1 {
+			t.Errorf("%s: %d person check(s), want %d; rules %+v", program, len(yes.calls), asked, f.cfg.Current().Local().Rules)
+		}
+	}
+}
+
+// The text counts no rule that is taken out: too many are refused, as too
+// many added ones are. A rule that is off is shown as off.
+func TestTheHeldTextShowsEveryRule(t *testing.T) {
+	var many []rules.RuleRef
+	for i := range 12 {
+		many = append(many, rules.RuleRef{Number: i + 1, Rule: rules.Rule{Host: fmt.Sprintf("host-%d.example.com", i), Action: rules.ActionDeny}})
+	}
+	if text, oe := heldText(config.HeldPlan{Removed: many}, nil); oe == nil {
+		t.Errorf("twelve rules taken out: %q", text)
+	}
+	off := many[:1]
+	off[0].Rule.Off = true
+	if text, oe := heldText(config.HeldPlan{Added: off}, nil); oe != nil || !strings.Contains(text, "switched off") {
+		t.Errorf("a rule that is off: %q %v", text, oe)
+	}
+}
+
+// removeCommand asks for --yes for a protected rule, or for more than three.
+func TestRemoveCommandCarriesTheYesItNeeds(t *testing.T) {
+	for _, tt := range []struct {
+		ids       []string
+		protected bool
+		yes       bool
+	}{
+		{[]string{"a", "b", "c"}, false, false},
+		{[]string{"a", "b", "c", "d"}, false, true},
+		{[]string{"a"}, true, true},
+	} {
+		if got := removeCommand(tt.ids, tt.protected); strings.HasSuffix(got, " --yes") != tt.yes {
+			t.Errorf("%v, protected %v: %q", tt.ids, tt.protected, got)
+		}
+	}
+}
+
+// A rule with a field that is Coming soon, or a program by its name alone,
+// is not one rule create makes again.
+func TestNotCreatedNamesWhatRuleCreateRefuses(t *testing.T) {
+	_, look := programHost(t)
+	f := newFx(t, fxOpts{})
+	h := start(t, f.config(func(c *Config) { c.ProgramPath = look }), nil)
+	for _, tt := range []struct {
+		rule rules.Rule
+		want string
+	}{
+		{rules.Rule{Host: "a.example", Action: rules.ActionDeny}, ""},
+		{rules.Rule{Host: "a.example", Action: rules.ActionDeny, Profile: "work"}, "Coming soon"},
+		{rules.Rule{Program: "curl", Action: rules.ActionDeny}, "without its full path"},
+	} {
+		if got := h.srv.notCreated(tt.rule); !strings.Contains(got, tt.want) || (got == "") != (tt.want == "") {
+			t.Errorf("%+v: %q; want %q", tt.rule, got, tt.want)
 		}
 	}
 }

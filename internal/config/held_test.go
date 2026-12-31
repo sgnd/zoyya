@@ -134,4 +134,26 @@ func TestPlanHeldRefuses(t *testing.T) {
 	if s.Current().Mode() != rules.ModeSilentDeny {
 		t.Fatal("a refused import changed the mode")
 	}
+	// A file others can write is not read, whatever it holds.
+	if err := os.Chmod(filepath.Join(f.paths.Dir, RulesFile), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.PlanHeld(RulesFile)
+	wantOut(t, err, out.ConfigInvalid)
+}
+
+// A rule the edit keeps is neither added nor removed.
+func TestPlanHeldLeavesOutARuleThatDidNotMove(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	s := f.open()
+	f.put(RulesFile, denyCurl+"\n[[rule]]\nid = \"allow-nc\"\nprogram = \"/usr/bin/nc\"\naction = \"allow\"\n")
+	s.Reload(context.Background())
+	p, err := s.PlanHeld(RulesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Added) != 1 || p.Added[0].Rule.ID != "allow-nc" || p.Added[0].Number != 2 || len(p.Removed) != 0 {
+		t.Fatalf("added %+v removed %+v", p.Added, p.Removed)
+	}
 }
