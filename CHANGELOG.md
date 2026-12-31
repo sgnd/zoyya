@@ -4,7 +4,7 @@ All notable changes to Zoyya are listed here.
 
 ## v0.5.0-rc.2
 
-The second release candidate of v0.5.0: a check before a strict mode cuts your own way in, a held hand edit applied with one command, long help for every command, and a person's yes at the person check for every change that needs `--yes`. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
+The second release candidate of v0.5.0: a check before a strict mode cuts your own way in, a held hand edit applied with one command, one command that installs the agent skill, long help for every command, and a person's yes at the person check for every change that needs `--yes`. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
 
 ### ✨ New
 
@@ -16,6 +16,10 @@ The second release candidate of v0.5.0: a check before a strict mode cuts your o
   - The person check names the mode, every rule added or taken out and every setting that loosens. An edit too large to show whole is refused, with the hint to apply it in parts.
   - A strict mode in the edit gets the check above, judged with the rules of the file.
   - The answer prints the commands that undo the edit and names what no command brings back. JSON has `held`, `no_undo`, `strict` and `waits`.
+- **One command for the agent skill:** `zoyya agent skill install` writes the skill that teaches an AI agent to use Zoyya: for Claude Code in `~/.claude/skills`, for Codex, Cursor and Gemini CLI in `~/.agents/skills`. Name one agent, or leave the name out for both folders. `zoyya agent skill uninstall` removes it. `--dry-run` names each file first.
+  - Run it without `sudo`, and again after an update of Zoyya. An AI agent may run it too.
+  - A file that Zoyya did not write, or that was changed since, is never overwritten or removed: install answers the new error code `SKILL_EXISTS` (exit 8) and writes nothing. The new code `SKILL_FAILED` (exit 5) says that a folder cannot be used, for example because it is a link or belongs to another account.
+- **Install with `go install`:** the README has the three lines that build Zoyya from source and install it, and says what such a build lacks. `@latest` gives the newest full release, not this candidate.
 - **Long help for every command:** `--help` says what a command does and returns and what its usage words mean, and says Coming soon for a command that is not built. `zoyya schema -o json` has the same text in the new field `long` of each command.
 - **Address checks are marked:** on Linux, `zoyya connection list` ends a row with `[address check]` when each of its connects was a UDP connect that sent nothing, as glibc does to sort the addresses of a name. `zoyya connection show` says the same on a line `sent`, and JSON has `address_check: true`. A row without the mark says nothing about its cause.
 - **The last verdict of each group:** `zoyya connection list --group` shows, in a new column `LAST VERDICT`, the verdict of each group's newest row and what gave it. JSON has `last_verdict` and `last_decided_by`.
@@ -28,6 +32,9 @@ The second release candidate of v0.5.0: a check before a strict mode cuts your o
 ### 🔧 Changed
 
 - **Changes that need `--yes` also need the person check:** a change of a protected rule, and a removal of more than three rules at once, now ask a person at a terminal to confirm with an admin's password or a typed code, after `--yes`. A caller with no terminal, such as a script, and an AI agent get `NEEDS_PERSON` (exit 6), and the hint names the command a person runs. A script that makes such a change edits `rules.toml` as root instead: `zoyyad` applies the parts that tighten at once and holds the rest for a person. `--dry-run` lists the person's yes among what the change needs.
+- **The text you confirm shows the whole change:** the person check leads with the action of a rule, and `zoyya rule edit` also names the rule it changes. `zoyya rule remove` says first how many rules go, how many of them deny or ask, and how many are protected. The text of a note is left out, and the text says so. In one long rule the long values are shortened, each with the number of bytes left out.
+  - A host pattern (`--match glob` or `regex`) is not shortened, since its middle can decide what it matches. When a person has to confirm a rule and its pattern does not fit whole in the 512 bytes of the person check, `zoyya rule create`, `zoyya rule edit` and `zoyya import` answer `USAGE` before anyone is asked: shorten the pattern, or split it over two rules. A removal of one rule is never refused for this.
+  - A removal of several rules that does not fit is refused the same way: remove them in smaller batches. An import of many rules still runs; its text leads with the counts and ends with `[cut: there is more]` when it is cut.
 - **Help says what a flag does:** the help of `--yes` says that the person check confirms the change, never the flag alone. The help of `--allow-dangerous` and `--reveal` says that nothing asks for them yet. The safety lines of `--help`, the text of exit code 6 in `zoyya schema`, the hints of `PROTECTED_TARGET` and `CONFIRM_REQUIRED`, and the agent skill say the same. The skill tells an agent to hand such a command to the person, not to add `--yes`.
 - **`--group` has the type `word`:** help and `zoyya schema` called it a `list`, and it always took one value. A program that reads flag types from the schema sees the new type.
 - **Lists in one flag:** `--kind` of `zoyya rule list` and `zoyya export` takes values with commas, as its help says. A list flag given twice is still refused, and the message now shows the comma form.
@@ -45,6 +52,7 @@ The second release candidate of v0.5.0: a check before a strict mode cuts your o
 ### 📝 Docs
 
 - The long paragraphs of the README are split under headings.
+- Each change of Zoyya now also installs, runs and removes the arm64 packages and archive on an arm64 machine.
 
 ## v0.5.0-rc.1
 
