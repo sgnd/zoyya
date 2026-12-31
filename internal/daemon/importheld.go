@@ -134,7 +134,8 @@ func (s *Server) checkHeldRules(added []rules.RuleRef) ([]programField, *out.Err
 // all fit, or the import is refused. A setting that tightens, or that nothing
 // in this release reads, is named while there is room and counted after that.
 // An edit of one rule cannot be made smaller, so its long values are
-// shortened, as for `rule edit`, before it is refused.
+// shortened, as for `rule edit`, before it is refused. The host pattern of
+// a rule it adds stays whole.
 func heldText(hp config.HeldPlan, strict *api.StrictData) (string, *out.Error) {
 	var mode, set, rest []string
 	if hp.OldMode != hp.NewMode {
@@ -158,20 +159,32 @@ func heldText(hp config.HeldPlan, strict *api.StrictData) (string, *out.Error) {
 			rest = append(rest, p)
 		}
 	}
-	build := func(keep int) string {
+	pattern := slices.ContainsFunc(hp.Added, func(ref rules.RuleRef) bool { return hostPattern(ref.Rule) })
+	build := func(c cut) string {
 		must := slices.Clone(mode)
 		for _, ref := range hp.Added {
-			must = append(must, "add "+shownRule(ref, keep, false))
+			must = append(must, "add "+shownRule(ref, c, false))
 		}
 		for _, ref := range hp.Removed {
-			must = append(must, "remove "+shownRule(ref, keep, true))
+			gone := c
+			if pattern { // the added one stays whole, so this one gives way
+				gone.host = c.rest
+			}
+			must = append(must, "remove "+shownRule(ref, gone, true))
 		}
 		return "apply the held hand edit of " + hp.File + ": " + strings.Join(append(must, set...), "; ")
 	}
 	// One rule added, taken out or changed. Settings are in the other file.
 	text := build(whole)
 	if len(hp.Added) <= 1 && len(hp.Removed) <= 1 {
-		text = shorten(build)
+		var fits bool
+		text, fits = shorten(pattern, build)
+		if len(mode)+len(hp.Removed) == 0 && pattern {
+			// The rule alone: no smaller part of the edit is left to try.
+			if oe := patternFits(tier.TierPerson, fits); oe != nil {
+				return "", oe
+			}
+		}
 	}
 	sep := "; "
 	if len(mode)+len(set)+len(hp.Added)+len(hp.Removed) == 0 {

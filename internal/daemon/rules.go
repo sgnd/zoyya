@@ -283,7 +283,10 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
 		Undo: []string{removeCommand([]string{r.ID}, r.Protected)}}
-	text := createText(ref.Number, flags)
+	text, fits := createText(ref)
+	if oe := patternFits(t, fits); oe != nil {
+		return Need{}, oe
+	}
 	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), text,
 		ch, fieldArgs(flags), data), programs), nil
 }
@@ -355,7 +358,10 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
 		Changed: !ch.Same, Undo: []string{undo}}
-	text := editText(ref, changed)
+	text, fits := editText(ref, r, changed)
+	if oe := patternFits(t, fits); oe != nil {
+		return Need{}, oe
+	}
 	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), text,
 		ch, append([]store.Arg{{Name: "name", Value: name}}, fieldArgs(changed)...), data), programs), nil
 }

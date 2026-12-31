@@ -100,14 +100,14 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	if len(ids) > 0 {
 		data.Undo = []string{removeCommand(ids, protected)}
 	}
-	build := func(keep int) string {
+	build := func(c cut) string {
 		text := "import " + strconv.Itoa(len(ids)) + " rule(s), " + strconv.Itoa(allows) + " of them allow"
 		for i, ref := range shown {
 			sep := ", "
 			if i == 0 {
 				sep = ": "
 			}
-			text += sep + shownRule(ref, keep, false)
+			text += sep + shownRule(ref, c, false)
 		}
 		if more := len(ids) - len(shown); more > 0 {
 			text += ", and " + strconv.Itoa(more) + " more"
@@ -116,7 +116,11 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	text := build(whole)
 	if len(ids) == 1 {
-		text = shorten(build)
+		var fits bool
+		text, fits = shorten(hostPattern(shown[0].Rule), build)
+		if oe := patternFits(tier.TierPerson, fits); oe != nil {
+			return Need{}, oe
+		}
 	}
 	args := []store.Arg{{Name: "format", Value: a.Format}, {Name: "rules", Value: strconv.Itoa(len(ids))}}
 	need := s.ruleNeed(0, snap, "import", tier.TierPerson, "FILE", text, ch, args, data.RuleWriteData)
