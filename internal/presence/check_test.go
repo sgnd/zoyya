@@ -447,8 +447,14 @@ func TestPlainText(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 	long := strings.Repeat("é", MaxText) // 2 bytes each
-	if got := plainText(long); len(got) > MaxText || !strings.HasPrefix(long, got) {
-		t.Fatalf("cut to %d bytes, a whole character: %v", len(got), strings.HasPrefix(long, got))
+	got := plainText(long)
+	kept, marked := strings.CutSuffix(got, cutMark)
+	if len(got) > MaxText || !marked || !strings.HasPrefix(long, kept) || kept == "" {
+		t.Fatalf("cut to %d bytes, marked %v, a whole character: %v", len(got), marked, strings.HasPrefix(long, kept))
+	}
+	// A text that just fits is shown as it is.
+	if fits := strings.Repeat("a", MaxText); plainText(fits) != fits {
+		t.Fatal("a text that fits was cut")
 	}
 }
 

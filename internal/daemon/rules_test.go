@@ -331,7 +331,7 @@ func TestRuleRemoveOfManyDenyRulesNeedsYesAndNamesThem(t *testing.T) {
 	if oe != nil {
 		t.Fatal(oe)
 	}
-	if !strings.Contains(n.Text, "rule 1 (--program /usr/bin/curl --action deny)") || !strings.Contains(n.Text, "rule 2 (--host example.com --action allow)") {
+	if !strings.Contains(n.Text, "rule 1 (--action deny --program /usr/bin/curl)") || !strings.Contains(n.Text, "rule 2 (--action allow --host example.com)") {
 		t.Fatalf("text %q", n.Text)
 	}
 }

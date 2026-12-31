@@ -92,7 +92,7 @@ func TestImportAppliesHeldParts(t *testing.T) {
 		t.Fatalf("undo %q", d.Undo)
 	}
 	text := "apply the held hand edit of rules.toml: mode silent-deny to silent-allow; " +
-		"add rule 1 (--program /usr/bin/nc --action allow --protected true); remove rule 1 (--program /usr/bin/curl --action deny --protected true)"
+		"add rule 1 (--action allow --program /usr/bin/nc --protected true); remove rule 1 (--action deny --program /usr/bin/curl --protected true)"
 	if len(yes.calls) != 1 || yes.calls[0].Text != text {
 		t.Fatalf("person check %+v", yes.calls)
 	}
