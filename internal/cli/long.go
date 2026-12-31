@@ -121,10 +121,15 @@ var longs = map[string]string{
 	"dns list":   "Lists the names that programs looked up. `--find` keeps those that hold a text, and `--follow` prints new ones until Ctrl-C.",
 
 	// About Zoyya.
-	"agent skill install":   "Writes the skill that teaches an AI agent to use zoyya. AGENT is the agent; without it the skill is written for every agent zoyya knows.",
-	"agent skill uninstall": "Removes the skill that zoyya wrote for an AI agent. AGENT is the agent; without it the skill is removed from every agent.",
-	"agent mcp start":       "Starts an MCP server on this computer that offers an AI agent the commands it may run, with the same safety tiers.",
-	"agent mcp stop":        "Stops the MCP server of this computer.",
+	"agent skill install": "Writes the skill that teaches an AI agent to use zoyya, as `zoyya/SKILL.md` in the skill folder of your home. " +
+		"AGENT is `claude` (`~/.claude/skills`), or `codex`, `cursor` or `gemini`, which share `~/.agents/skills`; without it both folders get the skill. " +
+		"Run it again after an update of Zoyya. It names each file and folder it writes, follows no link, " +
+		"and writes nothing when a file there is not as zoyya wrote it. Restart the agent afterwards.",
+	"agent skill uninstall": "Removes the skill file that `zoyya agent skill install` wrote, and its folder when nothing else is in it. " +
+		"AGENT is `claude`, or `codex`, `cursor` or `gemini`, which share one file; without it the skill is removed for all of them. " +
+		"A file that zoyya did not write, or that was changed since, stays and is named.",
+	"agent mcp start": "Starts an MCP server on this computer that offers an AI agent the commands it may run, with the same safety tiers.",
+	"agent mcp stop":  "Stops the MCP server of this computer.",
 
 	"audit list": "Lists the record of changes, the newest 100 rows unless `--limit` says otherwise: each change and its outcome, " +
 		"each answer of the person check, and the reads of connections, traffic and this record by a caller that may be an AI agent, " +

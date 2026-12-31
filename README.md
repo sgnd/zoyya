@@ -32,7 +32,7 @@ Zoyya shows which program talks to which host. It is for a person's own devices,
 - Keeps a hash-chained record of every change, read with `zoyya audit list` and checked with `zoyya audit check`.
 - Prunes its log by the `retention` setting and a 1 GiB cap.
 - Asks for a person's yes, through polkit or a typed code, before a change that loosens or stops it.
-- Gives a person and an AI agent the same commands, with a stable JSON output, and an agent skill, [`skills/zoyya/SKILL.md`](skills/zoyya/SKILL.md), that tells an agent what it may do; copy it into your agent's skill folder (an install command is Coming soon).
+- Gives a person and an AI agent the same commands, with a stable JSON output, and an agent skill, [`skills/zoyya/SKILL.md`](skills/zoyya/SKILL.md), that tells an agent what it may do; `zoyya agent skill install` puts it in your agent's skill folder (see [The agent skill](#the-agent-skill)).
 
 Coming soon: the mode that asks, questions for unknown connections, `zoyya run`, the macOS sensor and the Windows sensor.
 
@@ -48,7 +48,7 @@ Coming soon: the mode that asks, questions for unknown connections, `zoyya run`,
 
 A command is `zoyya NOUN [AREA] VERB [NAME] [flags]`, and a built-in is `zoyya VERB`, apart from the settings, which take a verb after `config` (`zoyya config get mode`).
 
-Only `zoyya version`, `zoyya schema`, `zoyya status`, `zoyya doctor`, `zoyya config show`, `zoyya config get`, `zoyya config set`, `zoyya service install`, `zoyya service uninstall`, `zoyya service start`, `zoyya service stop`, `zoyya service read`, `zoyya service management add`, `zoyya service management remove`, `zoyya service management show`, `zoyya service management status`, `zoyya service management update`, `zoyya service management check`, `zoyya connection list`, `zoyya connection show`, `zoyya connection traffic list`, `zoyya audit list`, `zoyya audit check`, `zoyya rule create`, `zoyya rule edit`, `zoyya rule list`, `zoyya rule show`, `zoyya rule remove`, `zoyya rule check`, `zoyya export` and `zoyya import` run today; `status`, `doctor`, `config show`, `config get`, `config set`, `service stop`, `service uninstall`, the `service management` commands, `connection list`, `connection show`, `connection traffic list`, `audit list`, `audit check`, the `rule` commands, `export` and `import` talk to `zoyyad` over its local socket and answer `SERVICE_UNREACHABLE` (exit 4) when it does not answer.
+Only `zoyya version`, `zoyya schema`, `zoyya status`, `zoyya doctor`, `zoyya config show`, `zoyya config get`, `zoyya config set`, `zoyya service install`, `zoyya service uninstall`, `zoyya service start`, `zoyya service stop`, `zoyya service read`, `zoyya service management add`, `zoyya service management remove`, `zoyya service management show`, `zoyya service management status`, `zoyya service management update`, `zoyya service management check`, `zoyya connection list`, `zoyya connection show`, `zoyya connection traffic list`, `zoyya audit list`, `zoyya audit check`, `zoyya rule create`, `zoyya rule edit`, `zoyya rule list`, `zoyya rule show`, `zoyya rule remove`, `zoyya rule check`, `zoyya export`, `zoyya import`, `zoyya agent skill install` and `zoyya agent skill uninstall` run today; `status`, `doctor`, `config show`, `config get`, `config set`, `service stop`, `service uninstall`, the `service management` commands, `connection list`, `connection show`, `connection traffic list`, `audit list`, `audit check`, the `rule` commands, `export` and `import` talk to `zoyyad` over its local socket and answer `SERVICE_UNREACHABLE` (exit 4) when it does not answer.
 
 Every other command answers `NOT_BUILT` (exit 1) until its work lands. One that only a person may run, such as `zoyya request allow`, answers `NEEDS_PERSON` (exit 6) first to an AI agent, and to a caller Zoyya cannot tell from one.
 
@@ -64,12 +64,36 @@ Every other command answers `NOT_BUILT` (exit 1) until its work lands. One that 
 - Ask any level for its next words with `--help`, for example `zoyya rule --help`. The help of a command says what it does, what its words mean, its safety tier, its flags and examples. A flag is given once: a flag that takes a list takes its values with commas between them, such as `--admin-key main.pub,backup.pub`. `zoyya --help` starts with five commands in order of first use, each of them built, with `sudo` in front of the one that needs admin rights.
 - The output is plain text at a terminal and one JSON envelope when piped. `-o json` or `-o text` decides either way.
 - Plain synonyms: `ls` for `list`, `rm` for `remove`, and the plurals of five nouns: `rules`, `profiles`, `connections`, `requests`, `hostlists`.
-- The tier table marks what an AI agent may do: read, and tighten (create a deny rule). It marks every command that loosens as person-only: no flag opens it for an agent. The command line checks no tier itself: `zoyya config set`, `zoyya rule create`, `zoyya rule edit`, `zoyya rule remove` and `zoyya import` go to `zoyyad`, which checks the tier of each call, and so do `zoyya service stop`, `zoyya service uninstall` and the `service management` commands that change something. `zoyya service install` and `zoyya service start` need admin rights only, which the system checks. The other commands above read tier are not built yet.
+- The tier table marks what an AI agent may do: read, and tighten (create a deny rule). It marks every command that loosens as person-only: no flag opens it for an agent. The command line checks no tier itself: `zoyya config set`, `zoyya rule create`, `zoyya rule edit`, `zoyya rule remove` and `zoyya import` go to `zoyyad`, which checks the tier of each call, and so do `zoyya service stop`, `zoyya service uninstall` and the `service management` commands that change something. `zoyya service install` and `zoyya service start` need admin rights only, which the system checks. `zoyya agent skill install` and `zoyya agent skill uninstall` change only Zoyya's own skill files in your home folder, so they need neither. The other commands above read tier are not built yet.
 - `zoyyad` takes 20 calls a second from one account, in bursts of up to 40, over at most 8 open connections; a call past that answers `SERVICE_DENIED` and changes nothing. `zoyya schema` states these numbers in `request_limit`, so an app or an agent can pace its calls.
 - A command that needs admin rights and was run without them answers `ADMIN_REQUIRED` with the whole command line again, `sudo` in front and each word quoted for a shell, ready to paste.
 - `zoyya status` says whether `zoyyad` runs (`degraded` while its queue ended in a strict mode and the network is held closed until it runs again), the mode in force and what happens to connections when `zoyyad` stops (see [Modes](#modes); a mode the config files name that is not built yet, `ask`, is shown on its own line as Coming soon, and `silent-allow` is in force meanwhile), the profile, the rules in force, what `zoyyad` made of each config file (parts held, with the command that applies them, and problems), the state of the log with its last row, how many accounts may lack host names after a DNS loss, and why, and who `zoyyad` takes the caller for.
 
   `zoyya doctor` checks the socket folder, the daemon, the state folder, both config files, the audit chain, the last good copies and the temporary files an interrupted write left, gives a fix for each fault, lists what the sensor found on Linux and says whether the country database is installed; when `zoyyad` does not answer it says so and gives the checks it could make alone. `zoyya config set KEY` with no value prints the values the setting takes. A new install runs the mode `silent-allow`: it records every connection and blocks only what a deny or ask rule names.
+
+### The agent skill
+
+The skill teaches an AI agent which commands exist, what it may do and when to stop and ask you. It is the file [`skills/zoyya/SKILL.md`](skills/zoyya/SKILL.md), in the open [Agent Skills format](https://agentskills.io/specification), and it is inside the `zoyya` program too.
+
+```
+zoyya agent skill install
+zoyya agent skill install claude --dry-run
+zoyya agent skill uninstall
+```
+
+- Install writes `~/.claude/skills/zoyya/SKILL.md` for Claude Code (`claude`) and `~/.agents/skills/zoyya/SKILL.md` for Codex, Cursor and Gemini CLI (`codex`, `cursor`, `gemini`, one shared file). With no name it writes both. Restart the agent afterwards, and run it again after an update of Zoyya.
+- Run it as yourself, without `sudo`: it uses your own home folder and refuses one of another account. An AI agent may run it too.
+- It ends the file with a line that holds a hash of the text. A file without that line, or changed since, is not Zoyya's: install answers `SKILL_EXISTS` and writes nothing, in the other folder too, and uninstall leaves the file and names it.
+- It follows no link. When a folder on the way is one, install answers `SKILL_FAILED`; copy the file there yourself.
+- Uninstall removes the file, and its folder `zoyya` when nothing else is in it. The folders above stay.
+
+To install the skill from this repository instead, without the `zoyya` program, use the GitHub command line (its `skill` commands are a preview):
+
+```
+gh skill install sgnd/zoyya zoyya@main --agent claude-code --scope user
+```
+
+`--agent` also takes `codex`, `cursor`, `gemini-cli` and others. Without `@main` it takes the newest full release, which has to hold the folder `skills/zoyya`. `gh` adds its own lines to the file, so Zoyya leaves such a copy alone; update it with `gh skill update zoyya`. You can also copy `skills/zoyya` into your agent's skill folder by hand.
 
 ## Rules
 
