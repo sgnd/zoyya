@@ -78,6 +78,9 @@ var handlers = map[tier.Key]handler{
 
 	{Verb: "export"}: runExport,
 	{Verb: "import"}: runImport,
+
+	{Scope: "agent", Area: "skill", Verb: "install"}:   runSkillInstall,
+	{Scope: "agent", Area: "skill", Verb: "uninstall"}: runSkillUninstall,
 }
 
 // daemonChecks are the commands above read tier whose handler only asks
@@ -105,6 +108,15 @@ var daemonChecks = map[tier.Key]bool{
 var systemChecks = map[tier.Key]bool{
 	{Scope: "service", Verb: "install"}: true,
 	{Scope: "service", Verb: "start"}:   true,
+}
+
+// ownFiles are the commands above read tier that change only files zoyya
+// itself wrote in the home of whoever runs them. Each is change tier with no
+// case that needs more and needs no admin rights, so an agent may run it and
+// there is nothing to check. A test pins that each stays so.
+var ownFiles = map[tier.Key]bool{
+	{Scope: "agent", Area: "skill", Verb: "install"}:   true,
+	{Scope: "agent", Area: "skill", Verb: "uninstall"}: true,
 }
 
 // personStop is the stop of a person-only leaf that is not built, or nil
