@@ -1,7 +1,6 @@
 package config
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -248,9 +247,7 @@ func writeFile(dir, strict, name string, data []byte, perm fs.FileMode, owner ui
 		return fault(s)
 	}
 
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:]) // crypto/rand.Read never fails
-	tmp := "." + name + ".tmp-" + hex.EncodeToString(rnd[:])
+	tmp := tempName(name)
 	if err := step(stepCreate); err != nil {
 		return err
 	}

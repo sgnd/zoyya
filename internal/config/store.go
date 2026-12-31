@@ -460,7 +460,8 @@ func (s *Store) askManaged(ctx context.Context) *managedAnswer {
 	return &managedAnswer{seq: seq, m: m, err: err}
 }
 
-// New makes the store and loads the files once. A file that fails does not
+// New makes the store, removes the temporary files an interrupted write of
+// an earlier run left, and loads the files once. A file that fails does not
 // fail New: the snapshot names it and holds the last good copy or the
 // defaults. New fails only for options it cannot use and on a system the
 // store does not support.
@@ -490,6 +491,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	ma := s.askManaged(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// What a write of an earlier run left behind. A file that stays is named
+	// by Leftovers.
+	s.leftovers(true)
 	s.refresh(ctx, true, true, ma)
 	return s, nil
 }

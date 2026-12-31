@@ -38,8 +38,11 @@ func (s *Server) doctor(ctx context.Context, _ Call) (any, *out.Error) {
 	}
 	checks = append(checks,
 		s.checkLastGood(),
-		s.checkPerson(ctx),
 	)
+	if st, ok := s.cfg.Store.(interface{ Leftovers() []config.Leftover }); ok {
+		checks = append(checks, leftoversCheck(st.Leftovers()))
+	}
+	checks = append(checks, s.checkPerson(ctx))
 	if snap := s.configSnapshot(ctx); snap != nil && s.cfg.ProgramPath != nil {
 		checks = append(checks, s.checkBarePrograms(snap))
 	}
@@ -312,6 +315,34 @@ func (s *Server) checkPerson(ctx context.Context) api.Check {
 	}
 	return fail(name, "none: "+p.Problem+", so no person-tier change can be confirmed",
 		"on Linux, install polkit 125 or newer, or run Zoyya from a terminal; zoyyad asks there")
+}
+
+// leftoversCheck is the doctor line of the temporary files an interrupted
+// write left. They change nothing in force. zoyyad removes its own at each
+// start; anything else under such a name it leaves for a person to look at.
+func leftoversCheck(left []config.Leftover) api.Check {
+	const name = "temporary files"
+	if len(left) == 0 {
+		return pass(name, "no interrupted write left a temporary file beside the config files or their last good copies")
+	}
+	var own, other []string
+	for _, l := range left {
+		if l.Err == nil {
+			own = append(own, l.Path)
+		} else {
+			other = append(other, l.Err.Error())
+		}
+	}
+	var msg, fix []string
+	if len(own) > 0 {
+		msg = append(msg, "an interrupted write left "+strings.Join(own, ", ")+", which zoyyad does not read")
+		fix = append(fix, "restart zoyyad with `sudo zoyya service stop` and `sudo zoyya service start`: it removes its own temporary files at the start")
+	}
+	if len(other) > 0 {
+		msg = append(msg, "zoyyad did not remove a file with the name of a temporary file: "+strings.Join(other, "; "))
+		fix = append(fix, "look at each file named, and remove it by hand when nothing needs it")
+	}
+	return fail(name, strings.Join(msg, "; "), strings.Join(fix, "; "))
 }
 
 func (s *Server) checkLastGood() api.Check {

@@ -164,7 +164,7 @@ func TestTornWriteLeavesTheOldFileOrTheNewWhole(t *testing.T) {
 	}
 }
 
-func TestCrashLeftoverTemporaryFileIsIgnored(t *testing.T) {
+func TestCrashLeftoverTemporaryFileIsNotRead(t *testing.T) {
 	f := newFixture(t)
 	f.put(RulesFile, denyCurl)
 	// What a crash between write and rename leaves: half a file under the
