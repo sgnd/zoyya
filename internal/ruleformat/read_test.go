@@ -184,6 +184,10 @@ func TestReadRefuses(t *testing.T) {
 		{Zoyya, "[[rule]]\naction = \"bogus\"\n"},
 		{LSRules, `{"rules": []}`},
 		{LuLu, `{}`},
+		{OpenSnitch, `{}`},
+		{OpenSnitch, `[]`},
+		{OpenSnitch, `{"name": "a"} trailing`},
+		{OpenSnitch, ``},
 		{LSRules, `{"rules": []} trailing`},
 	} {
 		if _, err := Read(c.format, []byte(c.data), now); err == nil {

@@ -111,7 +111,7 @@ func runImport(c call) (Result, *out.Error) {
 		format = ruleformat.Zoyya
 	}
 	if !slices.Contains(ruleformat.Formats, format) {
-		return Result{}, out.Usage("--format takes zoyya, lsrules or lulu")
+		return Result{}, out.Usage("--format takes zoyya, lsrules, lulu or opensnitch")
 	}
 	path := names[0]
 	if format == ruleformat.Zoyya {

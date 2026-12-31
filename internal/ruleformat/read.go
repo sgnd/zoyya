@@ -1,7 +1,7 @@
 // Package ruleformat reads files of rules for `zoyya import` and writes
-// them for `zoyya export`. Three formats are read: zoyya's own rules.toml,
-// Little Snitch's rule group format (.lsrules, JSON) and LuLu's export
-// (JSON). The readers are written from the public descriptions of those
+// them for `zoyya export`. Four formats are read: zoyya's own rules.toml,
+// Little Snitch's rule group format (.lsrules, JSON), LuLu's export (JSON)
+// and OpenSnitch's rule files (JSON). The readers are written from the public descriptions of those
 // formats; no code of those programs is used.
 //
 // A file to import comes from anyone, so every reader is bounded in size
@@ -23,13 +23,14 @@ import (
 
 // The formats Read takes.
 const (
-	Zoyya   = "zoyya"
-	LSRules = "lsrules"
-	LuLu    = "lulu"
+	Zoyya      = "zoyya"
+	LSRules    = "lsrules"
+	LuLu       = "lulu"
+	OpenSnitch = "opensnitch"
 )
 
 // Formats are the words of --format, in the order help shows them.
-var Formats = []string{Zoyya, LSRules, LuLu}
+var Formats = []string{Zoyya, LSRules, LuLu, OpenSnitch}
 
 var (
 	// ErrTooLarge is a file over rules.MaxFileBytes, or one that gives
@@ -75,8 +76,10 @@ func Read(format string, data []byte, now time.Time) (Result, error) {
 		err = readLSRules(&b, data)
 	case LuLu:
 		err = readLuLu(&b, data)
+	case OpenSnitch:
+		err = readOpenSnitch(&b, data)
 	default:
-		return Result{}, fmt.Errorf("format %.32q is not one of zoyya, lsrules or lulu", format)
+		return Result{}, fmt.Errorf("format %.32q is not one of zoyya, lsrules, lulu or opensnitch", format)
 	}
 	if err != nil {
 		return Result{}, err

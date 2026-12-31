@@ -138,6 +138,11 @@
 // same, and a path with an empty, "." or ".." part is read exactly. A rule
 // with a path and no identity matches that exact path, version included.
 //
+// An identity of the form sha256:<hash> pins a rule to one content of the
+// program's file. An allow or hide matches only while the file has that hash.
+// A deny, ask or notify matches the program at its path whatever the hash, so
+// replacing the file does not end it.
+//
 // # Tiers
 //
 // A rule has an Origin. Rules of OriginManaged sit above the person's own.
