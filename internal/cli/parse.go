@@ -143,6 +143,9 @@ func isGlobalFlag(a string) bool {
 // before: a flag is given once.
 func (s *scanned) once(name string) *out.Error {
 	if s.seen[name] {
+		if f, _ := flagByName(name); f.Type == "list" {
+			return out.Usage("--%s is given twice: give it once, with commas between the values: --%s a,b", name, name)
+		}
 		return out.Usage("--%s is given twice: give it once", name)
 	}
 	s.seen[name] = true

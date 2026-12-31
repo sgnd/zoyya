@@ -144,6 +144,36 @@ func TestOffIsABoolAndThereIsNoOn(t *testing.T) {
 	}
 }
 
+// The help of every list flag, at a terminal and in the schema, says that
+// its values go in one word with commas; no other flag says so.
+func TestEveryListFlagSaysItTakesCommas(t *testing.T) {
+	lists := 0
+	check := func(where, typ, text string) {
+		if list := typ == "list"; list != strings.Contains(text, "separate several with commas: a,b") {
+			t.Errorf("%s, type %s: %q", where, typ, text)
+		} else if list {
+			lists++
+		}
+	}
+	for _, l := range Leaves() {
+		text := leafHelp(l).Text
+		for _, name := range l.Flags {
+			f, _ := flagByName(name)
+			_, line, _ := strings.Cut(text, "    --"+name+" ")
+			line, _, _ = strings.Cut(line, "\n")
+			check(l.Command()+" --help, --"+name, f.Type, line)
+		}
+	}
+	for _, c := range readSchema(t).Commands {
+		for _, f := range c.Flags {
+			check("schema of "+c.Path+", --"+f.Name, f.Type, f.Usage)
+		}
+	}
+	if lists == 0 {
+		t.Error("no list flag was read")
+	}
+}
+
 // The life of a rule is one flag that takes a span or a word.
 func TestExpiresIsTheOnlyLifetimeFlag(t *testing.T) {
 	f, ok := flagByName("expires")

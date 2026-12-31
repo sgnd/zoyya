@@ -115,6 +115,24 @@ func ruleLine(r api.RuleData) string {
 	return strings.Join(parts, " ")
 }
 
+// ruleKind reads --kind, a list of kinds of rules: "user" when it names
+// them, or "" when it names none. The other kinds are not built.
+func (c call) ruleKind(hint string) (string, *out.Error) {
+	kind := ""
+	for _, k := range strings.Split(c.in.flags["kind"], ",") {
+		switch k {
+		case "":
+		case "user":
+			kind = k
+		case "default", "platform", "third-party", "recent":
+			return "", out.Errf(out.NotBuilt, hint, "--kind %s: Coming soon", k)
+		default:
+			return "", out.Usage("--kind of %s takes user", c.leaf.Command()).WithHint(hint)
+		}
+	}
+	return kind, nil
+}
+
 // runRuleList lists the rules in the order in which they win.
 func runRuleList(c call) (Result, *out.Error) {
 	if _, oe := c.names(0, 0, "no name"); oe != nil {
@@ -123,13 +141,9 @@ func runRuleList(c call) (Result, *out.Error) {
 	if c.in.flags["usage"] == "true" {
 		return Result{}, out.Errf(out.NotBuilt, "run `zoyya rule list` without --usage", "--usage: Coming soon")
 	}
-	kind := c.in.flags["kind"]
-	switch kind {
-	case "", "user":
-	case "default", "platform", "third-party", "recent":
-		return Result{}, out.Errf(out.NotBuilt, "run `zoyya rule list --kind user`", "--kind %s: Coming soon", kind)
-	default:
-		return Result{}, out.Usage("--kind of rule list takes user").WithHint("run `zoyya rule list --kind user`")
+	kind, oe := c.ruleKind("run `zoyya rule list --kind user`")
+	if oe != nil {
+		return Result{}, oe
 	}
 	a := c.ask("rule list", api.RuleListArgs{Kind: kind, Find: c.in.flags["find"]}, false, readTimeout)
 	if a.err != nil {

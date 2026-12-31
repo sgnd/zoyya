@@ -307,6 +307,7 @@ func TestHelpUsesPlainWords(t *testing.T) {
 	}
 	for _, l := range Leaves() {
 		check(l.Command(), l.Short)
+		check(l.Command(), l.Long)
 		for _, ex := range l.Examples {
 			check(l.Command(), ex)
 		}
