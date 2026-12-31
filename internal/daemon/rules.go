@@ -282,7 +282,7 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	}
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
-		Undo: []string{"sudo zoyya rule remove " + r.ID}}
+		Undo: []string{removeCommand([]string{r.ID}, r.Protected)}}
 	text := createText(ref.Number, flags)
 	if oe := textFits(t, text, "make the rule shorter: its program, via, identity and host take the most room"); oe != nil {
 		return Need{}, oe
@@ -352,9 +352,12 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	name := ruleName(ref)
 	changed := editFlags(a.Fields, r)
-	undo := editFlags(a.Fields, ref.Rule)
+	undo := "sudo zoyya rule edit " + name + " " + flagText(editFlags(a.Fields, ref.Rule))
+	if r.Protected {
+		undo += " --yes" // the rule the undo edits is protected
+	}
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
-		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + name + " " + flagText(undo)}}
+		Changed: !ch.Same, Undo: []string{undo}}
 	text := editText(ref.Number, changed)
 	if oe := textFits(t, text, "change fewer fields in one command, or give shorter values"); oe != nil {
 		return Need{}, oe
@@ -507,6 +510,10 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 		if err != nil {
 			applyErr = err
 			return "", err
+		}
+		if d, ok := p.answer.(api.ImportData); ok && len(d.Held) > 0 {
+			d.Waits = modeWait(snap)
+			p.answer = d
 		}
 		fs, _ := snap.File(p.ch.File)
 		return fs.Hash, nil

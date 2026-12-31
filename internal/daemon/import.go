@@ -26,6 +26,9 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	if oe := decodeArgs(c.Request.Args, &a); oe != nil {
 		return Need{}, oe
 	}
+	if a.Held != "" {
+		return s.importHeldNeed(ctx, c, a)
+	}
 	if len(a.Rules) == 0 {
 		return Need{}, out.Usage("import needs one rule or more")
 	}
@@ -44,6 +47,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	data := api.ImportData{RuleWriteData: api.RuleWriteData{Rules: []api.RuleData{}, Undo: []string{}}}
 	var ids, shown []string
+	protected := false
 	var programs []programField
 	allows := 0
 	for i, ir := range a.Rules {
@@ -80,11 +84,12 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		ref := rules.RuleRef{Origin: rules.OriginLocal, Number: len(next.Rules), Rule: r}
 		data.Rules = append(data.Rules, ruleData(ref, s.now))
 		ids = append(ids, r.ID)
+		protected = protected || r.Protected
 		if r.Action == rules.ActionAllow {
 			allows++
 		}
 		if len(shown) < importShown {
-			shown = append(shown, confirmRule(ref))
+			shown = append(shown, shownRule(ref))
 		}
 	}
 	ch, oe := planRules(snap, next)
@@ -92,10 +97,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, oe
 	}
 	if len(ids) > 0 {
-		data.Undo = []string{"sudo zoyya rule remove " + strings.Join(ids, " ")}
-		if len(ids) > 3 {
-			data.Undo[0] += " --yes"
-		}
+		data.Undo = []string{removeCommand(ids, protected)}
 	}
 	text := "import " + strconv.Itoa(len(ids)) + " rule(s), " + strconv.Itoa(allows) + " of them allow"
 	if len(shown) > 0 {
@@ -118,6 +120,16 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	need.Preview = preview
 	need.Command = "sudo zoyya import FILE  # the same file, again"
 	return need, nil
+}
+
+// removeCommand is the command that removes the rules ids, with the --yes it
+// needs: for a protected rule among them, or for more than three.
+func removeCommand(ids []string, protected bool) string {
+	cmd := "sudo zoyya rule remove " + strings.Join(ids, " ")
+	if protected || len(ids) > 3 {
+		cmd += " --yes"
+	}
+	return cmd
 }
 
 // ruleKey is what makes two rules alike for an import: their fields and

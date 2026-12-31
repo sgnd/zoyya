@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/sgnd/zoyya/internal/caller"
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
+	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/rules"
 )
 
@@ -126,6 +128,80 @@ func TestImportRefusesBeforeAsking(t *testing.T) {
 		e := jsonOf(t, runWith(t, d, false, caller.Person, c.args...))
 		if e.Error == nil || e.Error.Code != c.code || len(d.reqs) != 0 {
 			t.Errorf("%v: %+v, %d request(s)", c.args, e.Error, len(d.reqs))
+		}
+	}
+}
+
+// The import command `config show` prints for a held hand edit sends the
+// name of the file and none of its content. A file of the same name
+// elsewhere is an import of its rules.
+func TestImportOfTheHeldFileSendsOnlyItsName(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, other := filepath.Join(dir, "rules.toml"), filepath.Join(t.TempDir(), "rules.toml")
+	if err := os.WriteFile(other, []byte("[[rule]]\nhost = \"a.example\"\naction = \"deny\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &daemonStub{answer: func(req api.Request) (api.Response, error) {
+		var data any = config.ShowData{Files: []config.FileState{{Name: "rules.toml", From: "file",
+			Held: []string{"mode silent-allow"}, Import: "sudo zoyya import " + own}}}
+		if req.Command == "import" {
+			data = api.ImportData{Held: []string{"mode silent-allow"}, RuleWriteData: api.RuleWriteData{Changed: true,
+				Rules: []api.RuleData{}, Undo: []string{"sudo zoyya config set mode silent-deny"}}}
+		}
+		return api.Response{ID: req.ID, Envelope: out.Envelope{OK: true, Command: req.Command, Data: data}}, nil
+	}}
+	r := runWith(t, d, true, caller.Person, "import", own)
+	want := "held part of rules.toml applied: mode silent-allow\nto undo it: sudo zoyya config set mode silent-deny\n"
+	if r.code != 0 || r.stdout != want {
+		t.Fatalf("exit %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	sent := func() (a api.ImportArgs) {
+		last := d.reqs[len(d.reqs)-1]
+		if last.Command != "import" {
+			t.Fatalf("asked %s last", last.Command)
+		}
+		if err := json.Unmarshal(last.Args, &a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if a := sent(); a.Held != "rules.toml" || a.Format != "" || len(a.Rules) != 0 {
+		t.Fatalf("sent %+v", a)
+	}
+	if r := runWith(t, d, true, caller.Person, "import", other); r.code != 0 {
+		t.Fatalf("exit %d %q", r.code, r.stderr)
+	}
+	if a := sent(); a.Held != "" || len(a.Rules) != 1 {
+		t.Fatalf("a file elsewhere sent %+v", a)
+	}
+}
+
+// An import that set a strict mode says what `config set mode` says: when
+// block-all goes back, what the mode cuts and its warnings. It also names
+// what no command undoes.
+func TestImportOfAHeldModeSaysWhatItCuts(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(dir, "rules.toml")
+	d := &daemonStub{answer: func(req api.Request) (api.Response, error) {
+		var data any = config.ShowData{Files: []config.FileState{{Name: "rules.toml", Held: []string{"the whole edit"}, Import: "sudo zoyya import " + own}}}
+		if req.Command == "import" {
+			data = api.ImportData{Held: []string{"the whole edit"}, NoUndo: []string{"mode ask: Coming soon"},
+				RuleWriteData: api.RuleWriteData{Changed: true, Rules: []api.RuleData{}, Undo: []string{}},
+				Waits:         &api.ModeWait{To: "silent-allow"},
+				Strict:        &api.StrictData{Cuts: []string{"every new outgoing connection"}, Session: api.SessionData{Way: "local"}, Warnings: []string{"keep a console at hand"}}}
+		}
+		return api.Response{ID: req.ID, Envelope: out.Envelope{OK: true, Command: req.Command, Data: data}}, nil
+	}}
+	r := runWith(t, d, true, caller.Person, "import", own)
+	for _, p := range []string{"no command undoes: mode ask: Coming soon\n", "block-all goes back to silent-allow", "cuts: every new outgoing connection\n", "warning: keep a console at hand\n"} {
+		if !strings.Contains(r.stdout, p) {
+			t.Errorf("no %q in\n%s", p, r.stdout)
 		}
 	}
 }

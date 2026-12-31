@@ -41,14 +41,14 @@ func TestTheConfirmTextOfARuleCommand(t *testing.T) {
 		want        string
 	}{
 		{"create", "", createReq(false, map[string]string{"program": "/usr/bin/nc", "host": "a.example", "action": "allow", "note": longNote}),
-			"create rule 1: --action allow --program /usr/bin/nc --host a.example, note not shown"},
+			"create rule 1: --action allow --program /usr/bin/nc --host a.example, its note not shown"},
 		{"edit", twoRules, editReq(false, "1", map[string]string{"host": "a.example", "action": "allow", "off": "false", "protected": "true", "note": longNote}),
 			"edit rule 1: --action allow --off false --host a.example --protected true, note changed"},
 		{"remove", noted, remove,
-			"remove 2 rule(s), 1 of them deny or ask, 1 protected: rule 1 (--program /usr/bin/curl --action deny --protected true, note not shown), " +
+			"remove 2 rule(s), 1 of them deny or ask, 1 protected: rule 1 (--program /usr/bin/curl --action deny --protected true, its note not shown), " +
 				"rule 2 (--host example.com --action allow)"},
 		{"import", "", importReq(false, imp(map[string]string{"host": "a.example", "action": "allow", "note": longNote})),
-			"import 1 rule(s), 1 of them allow: rule 1 (--host a.example --action allow, note not shown)"},
+			"import 1 rule(s), 1 of them allow: rule 1 (--host a.example --action allow, its note not shown)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := asked(t, tt.rules, tt.req); got != tt.want {

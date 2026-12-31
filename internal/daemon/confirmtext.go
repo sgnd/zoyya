@@ -49,7 +49,7 @@ func createText(number int, fields []rules.Field) string {
 	shown, noted := confirmFields(fields)
 	text := "create rule " + strconv.Itoa(number) + ": " + flagText(shown)
 	if noted {
-		text += ", note not shown"
+		text += ", its note not shown"
 	}
 	return text
 }
@@ -79,19 +79,19 @@ func removeText(refs []rules.RuleRef) string {
 		if ref.Rule.Protected {
 			protected++
 		}
-		named = append(named, confirmRule(ref))
+		named = append(named, shownRule(ref))
 	}
 	return "remove " + strconv.Itoa(len(refs)) + " rule(s), " + strconv.Itoa(held) + " of them deny or ask, " +
 		strconv.Itoa(protected) + " protected: " + strings.Join(named, ", ")
 }
 
-// confirmRule is a whole rule in the text a person confirms: every field but
-// its note.
-func confirmRule(ref rules.RuleRef) string {
+// shownRule is a whole rule as the person check shows it: every field but
+// the note, which decides nothing.
+func shownRule(ref rules.RuleRef) string {
 	r := ref.Rule
 	note := ""
 	if r.Note != "" {
-		r.Note, note = "", ", note not shown"
+		r.Note, note = "", ", its note not shown"
 	}
 	return "rule " + strconv.Itoa(ref.Number) + " (" + flagText(rules.FieldValues(r)) + offText(r) + note + ")"
 }
