@@ -14,6 +14,9 @@ const (
 	// whose program zoyyad cannot prove, because an unknown program matches
 	// every rule that denies by program.
 	NoteUnknownProgram NoteKind = "unknown-program"
+	// NoteUnknownAccount: a deny or ask rule by account also stops the flows
+	// whose account zoyyad does not know, for the same reason.
+	NoteUnknownAccount NoteKind = "unknown-account"
 	// NoteSignerNoMatch: a rule pinned to a signer matches no program on
 	// Linux, which has no common code signing.
 	NoteSignerNoMatch NoteKind = "signer-no-match"
@@ -34,6 +37,8 @@ type Note struct {
 var noteText = map[NoteKind]string{
 	NoteUnknownProgram: "it denies by program, so it also stops every flow whose program zoyyad cannot prove " +
 		"(`zoyya doctor` counts them by cause)",
+	NoteUnknownAccount: "it denies by account, so it also stops every flow whose account zoyyad does not know, " +
+		"such as one it could not join to a process",
 	NoteSignerNoMatch: "it is pinned to a signer, and Linux has no common code signing, so it matches no program here",
 	NoteKernelAllow:   "it allows the program kernel, which lets every UDP tunnel and every mounted network file server pass",
 	NoteEnded:         "its end time has passed, so it no longer applies",
@@ -57,6 +62,9 @@ func Check(s Set, now time.Time, goos string) []Note {
 		}
 		if byProgram && (r.Action == ActionDeny || r.Action == ActionAsk) {
 			add(n, NoteUnknownProgram)
+		}
+		if r.Account != "" && (r.Action == ActionDeny || r.Action == ActionAsk) {
+			add(n, NoteUnknownAccount)
 		}
 		if r.Program == "kernel" && r.Action == ActionAllow {
 			add(n, NoteKernelAllow)

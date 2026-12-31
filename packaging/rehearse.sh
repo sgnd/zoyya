@@ -613,9 +613,13 @@ archive)
 	;;
 esac
 
-say "Edge: what comes later, and bad input"
-expect 1 zoyya connection list --denied
-has "Coming soon"
+say "Denied connections are counted per program and server"
+expect 0 zoyya connection list --denied -o json
+check "the denied view groups by program and server" [ "$(json "e['data']['group']")" = program-server ]
+expect 0 zoyya connection list --denied --find zoyya-walk.invalid -o text
+has "No denied connection matches."
+
+say "Edge: bad input"
 expect 2 zoyya connection list --since soon
 expect 2 zoyya connection list --direction sideways
 expect 2 zoyya connection list --follow --group program

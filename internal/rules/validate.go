@@ -2,9 +2,11 @@ package rules
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"regexp"
 	"regexp/syntax"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -67,6 +69,19 @@ func validateSet(s Set, f *faultList, skip func(i int) bool) {
 	}
 }
 
+const accountUsage = "must be a user id, a number such as 1000 (`id -u NAME` prints it)"
+
+// parseAccount reads the account of a rule: a user id in decimal, in its one
+// shortest form, so two rules for one account always read alike. The highest
+// number is not an account: the system uses it for "none".
+func parseAccount(s string) (uint32, bool) {
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == math.MaxUint32 || strconv.FormatUint(n, 10) != s {
+		return 0, false
+	}
+	return uint32(n), true
+}
+
 // validateRule adds a fault for everything wrong with one rule.
 func validateRule(num int, r *Rule, f *faultList) {
 	bad := func(field, format string, args ...any) { f.add(num, field, format, args...) }
@@ -82,6 +97,14 @@ func validateRule(num int, r *Rule, f *faultList) {
 	}
 	if r.Owner > OwnerSystem {
 		bad("owner", "unknown owner")
+	}
+	if r.Account != "" {
+		if _, ok := parseAccount(r.Account); !ok {
+			bad("account", accountUsage)
+		}
+		if r.Owner != OwnerAnyone {
+			bad("account", "use owner or account, not both")
+		}
 	}
 	if r.Net > NetLocal {
 		bad("net", "unknown kind of network")

@@ -748,3 +748,38 @@ func TestConnectionCountries(t *testing.T) {
 		t.Fatal("a negative offset was taken")
 	}
 }
+
+// Denied keeps the rows held back, whatever decided them, and the grouping
+// by program and server counts each pair, with the id of its last row.
+func TestConnectionGroupsOfTheDenied(t *testing.T) {
+	s := open(t, options(t))
+	with := func(c Connection, verdict, by string) Connection {
+		c.Verdict, c.DecidedBy = verdict, by
+		return c
+	}
+	observe(t, s,
+		with(row(0, "1000", "/usr/bin/curl", "a.example", "192.0.2.1", 443), "deny", "mode"), // 1
+		row(1, "1000", "/usr/bin/curl", "a.example", "192.0.2.1", 443),                       // 2: allowed
+		with(row(2, "1000", "/usr/bin/curl", "A.example", "192.0.2.1", 443), "deny", "fail"), // 3
+		with(row(3, "1000", "/usr/bin/curl", "", "192.0.2.7", 443), "ask", "mode"),           // 4
+		with(row(4, "1001", "/opt/my app/x", "a.example", "192.0.2.1", 443), "deny", "mode"), // 5
+	)
+	if got := ids(list(t, s, ConnectionQuery{Denied: true}).Rows); fmt.Sprint(got) != "[5 4 3 1]" {
+		t.Fatalf("denied rows %v", got)
+	}
+	g := groupsOf(t, s, ConnectionQuery{Denied: true}, GroupProgramServer, 0)
+	want := []string{"/usr/bin/curl|a.example|2|3|fail", "/opt/my app/x|a.example|1|5|mode", "/usr/bin/curl|192.0.2.7|1|4|mode"}
+	var got []string
+	for _, x := range g.Groups {
+		if x.Key != x.Program+" "+x.Server {
+			t.Errorf("key %q of %q and %q", x.Key, x.Program, x.Server)
+		}
+		got = append(got, fmt.Sprintf("%s|%s|%d|%d|%s", x.Program, x.Server, x.Count, x.LastID, x.LastDecidedBy))
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("groups %q\nwant %q", got, want)
+	}
+	if g := groupsOf(t, s, ConnectionQuery{Denied: true, Account: "1001"}, GroupProgramServer, 0); len(g.Groups) != 1 {
+		t.Fatalf("account 1001 sees %+v", g.Groups)
+	}
+}

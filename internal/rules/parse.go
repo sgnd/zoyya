@@ -204,6 +204,11 @@ func readRule(num int, t map[string]any, f *faultList) (Rule, bool) {
 	r.Identity = rr.text("identity", false)
 	r.Signed, _ = rr.flag("signed")
 	r.Owner = Owner(rr.enum("owner", ownerNames[:], "me, system or anyone"))
+	if v, ok := t["account"].(int64); ok { // account = 1000, as well as "1000"
+		r.Account = strconv.FormatInt(v, 10)
+	} else {
+		r.Account = rr.text("account", false)
+	}
 	r.Direction = Direction(rr.enum("direction", directionNames[:], "out, in or any"))
 	r.Host = rr.text("host", false)
 	r.Match = HostMatch(rr.enum("match", matchNames[:], "domain, exact, glob or regex"))
@@ -245,7 +250,7 @@ func readRule(num int, t map[string]any, f *faultList) (Rule, bool) {
 
 	known := map[string]bool{
 		"id": true, "program": true, "group": true, "via": true, "children": true, "identity": true, "signed": true,
-		"owner": true, "direction": true, "host": true, "match": true, "ip": true, "net": true,
+		"owner": true, "account": true, "direction": true, "host": true, "match": true, "ip": true, "net": true,
 		"filter": true, "port": true, "protocol": true, "action": true, "expires": true, "enabled": true,
 		"priority": true, "protected": true, "profile": true, "note": true,
 	}

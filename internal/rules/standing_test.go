@@ -123,6 +123,7 @@ func TestStandingLeavesOutWhatTheHookCannotJudge(t *testing.T) {
 		{Action: ActionDeny, IP: "192.0.2.1", Program: "/usr/bin/curl"},
 		{Action: ActionDeny, IP: "192.0.2.1", Group: GroupSystem},
 		{Action: ActionDeny, IP: "192.0.2.1", Owner: OwnerMe},
+		{Action: ActionDeny, IP: "192.0.2.1", Account: "1000"},
 		{Action: ActionDeny, IP: "192.0.2.1", Signed: true},
 		{Action: ActionDeny, Host: "example.com"},
 		{Action: ActionDeny, Net: NetLocal},

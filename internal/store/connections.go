@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -402,6 +403,9 @@ type ConnectionQuery struct {
 	// "."+Focus in any case of the ASCII letters, or its address is Focus.
 	// "": no focus.
 	Focus string
+	// Denied keeps the rows of the connections that were held back: verdict
+	// deny, or ask, which holds a flow back while nobody can be asked.
+	Denied bool
 	// Hide is a program whose rows are left out; "": none.
 	Hide string
 	// Follow takes the oldest rows above After, as a follower reads them.
@@ -504,6 +508,9 @@ func (q ConnectionQuery) where() (string, []any) {
 		add(`(p.path = ? OR substr(p.path, -length(?) - 1) = '/' || ?
 			OR lower(c.host) = lower(?) OR substr(lower(c.host), -length(?) - 1) = '.' || lower(?) OR c.ip = ?)`,
 			q.Focus, q.Focus, q.Focus, q.Focus, q.Focus, q.Focus, q.Focus)
+	}
+	if q.Denied {
+		add("c.verdict IN ('deny', 'ask')")
 	}
 	if q.Hide != "" {
 		add("p.path != ?", q.Hide)
@@ -621,6 +628,8 @@ const (
 	GroupProgram = "program"
 	GroupDomain  = "domain" // the host's registered domain; the address of a row with no host
 	GroupServer  = "server" // the host in lower case; the address of a row with no host
+	// GroupProgramServer is one program and one server together.
+	GroupProgramServer = "program-server"
 )
 
 // groupKeys are the SQL of each grouping's key.
@@ -628,6 +637,9 @@ var groupKeys = map[string]string{
 	GroupProgram: "p.path",
 	GroupDomain:  "CASE WHEN c.host = '' THEN c.ip ELSE zoyya_domain(c.host) END",
 	GroupServer:  "CASE WHEN c.host = '' THEN c.ip ELSE lower(c.host) END",
+	// The log escapes a line break in every text it keeps (clean), so one
+	// between the two parts is never part of either.
+	GroupProgramServer: "p.path || char(10) || CASE WHEN c.host = '' THEN c.ip ELSE lower(c.host) END",
 }
 
 // DomainOf is the registered domain of host: its public suffix and one
@@ -678,6 +690,20 @@ type ConnectionGroup struct {
 	// LastVerdict and LastDecidedBy are the verdict and decided_by of the
 	// row seen last (by last_seen_at, then the higher id).
 	LastVerdict, LastDecidedBy string
+	// Program and Server are the two parts of Key, and LastID the id of the
+	// row seen last, for GroupProgramServer only.
+	Program, Server string
+	LastID          int64
+}
+
+// splitPair sets the parts of a GroupProgramServer key, with a space
+// between them in Key, and the id of the group's last row.
+func (g *ConnectionGroup) splitPair(last string) {
+	g.Program, g.Server, _ = strings.Cut(g.Key, "\n")
+	g.Key = g.Program + " " + g.Server
+	if f := strings.Fields(last); len(f) == 4 {
+		g.LastID, _ = strconv.ParseInt(f[1], 10, 64) // the padded id lastOfGroup wrote
+	}
 }
 
 // GroupPage is one page of ConnectionGroups.
@@ -726,8 +752,11 @@ func (s *Store) ConnectionGroups(ctx context.Context, q ConnectionQuery, by stri
 				return err
 			}
 			g.splitLast(last)
+			if by == GroupProgramServer {
+				g.splitPair(last)
+			}
 			page.Groups = append(page.Groups, g)
-			size += 96 + len(g.Key)
+			size += 96 + len(g.Key) + len(g.Program) + len(g.Server)
 		}
 		return rows.Err()
 	})

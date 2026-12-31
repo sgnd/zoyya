@@ -55,7 +55,8 @@ var longs = map[string]string{
 
 	"connection list": "Lists the connections zoyyad recorded, the newest 100 unless `--limit` says otherwise. " +
 		"`--group` counts them per `program`, `domain`, `server` or `country` instead, and `--follow` prints new ones until Ctrl-C. " +
-		"Root sees every account's connections, any other account its own, unless the setting `show-other-users` is on; an AI agent then still sees only its own. `--denied` is Coming soon.",
+		"`--denied` keeps those that were held back and counts them per program and server, with the number of the last one for `zoyya connection show`. " +
+		"Root sees every account's connections, any other account its own, unless the setting `show-other-users` is on; an AI agent then still sees only its own.",
 	"connection show": "Shows one connection or one program. NAME is the number of a connection in `zoyya connection list`, or a program: " +
 		"its path or the last part of it, such as `curl`. It says where the host name came from, the program's parents and file, and its counts.",
 	"connection traffic list": "Lists the bytes that programs sent and received per minute, hour or day, the oldest first; the unit follows the range. " +
@@ -74,7 +75,7 @@ var longs = map[string]string{
 	"request shell": "Opens a screen that shows each waiting question as it comes and takes your answer.",
 
 	"rule create": "Adds a rule after your other rules and prints the command that removes it again. " +
-		"The flags say which program it is about, where the connection goes and what `--action` to take. `--expires` makes it temporary. " +
+		"The flags say which program it is about, where the connection goes and what `--action` to take. `--account` limits it to one user account, and `--expires` makes it temporary. " +
 		ruleSoon + " So is `--connection`.",
 	"rule edit": "Changes only the fields you name and prints the command that puts the rule back. NAME is the number or the id of the rule. " +
 		"`--off` switches it off, `--off=false` on again. " + ruleSoon,

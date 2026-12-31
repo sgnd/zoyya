@@ -123,7 +123,7 @@ var tierTable = map[Key]Tier{
 }
 
 var ruleFields = []string{
-	"program", "via", "children", "identity", "signed", "owner", "direction", "host", "ip", "net",
+	"program", "via", "children", "identity", "signed", "owner", "account", "direction", "host", "ip", "net",
 	"match", "port", "protocol", "action", "expires", "priority", "protected", "profile", "group", "note",
 }
 

@@ -46,7 +46,7 @@ var destClass = [...]int{
 // Positions in a rank. A rank is compared from the first to the last place;
 // the first place that differs decides, the lower number winning. This is the
 // order of the rule precedence: priority, destination, port, protocol, program,
-// via, owner, direction, action.
+// via, owner or account, direction, action.
 const (
 	rkPriority = iota
 	rkDest
@@ -77,6 +77,8 @@ type compiled struct {
 	re     *regexp.Regexp
 	// namesDomain: the regular expression names a domain (regexNamesDomain)
 	namesDomain bool
+
+	uid uint32 // the account of the rule, when it names one
 
 	anyProgram bool
 	idKind     byte // 0 none, 's' signer, 'h' sha256
@@ -124,6 +126,13 @@ func NewMatcher(sets ...Set) (*Matcher, error) {
 func compile(num int, r Rule) (compiled, error) {
 	c := compiled{ref: RuleRef{Origin: r.Origin, Number: num, Rule: r}}
 	c.anyProgram = r.Program == "" || r.Program == "*"
+	if r.Account != "" {
+		uid, ok := parseAccount(r.Account)
+		if !ok {
+			return c, fmt.Errorf("rules: rule %d: account: %s", num, accountUsage)
+		}
+		c.uid = uid
+	}
 	if r.Identity != "" {
 		if rest, ok := strings.CutPrefix(r.Identity, "signer:"); ok {
 			c.idKind, c.idValue = 's', rest
@@ -200,7 +209,7 @@ func compile(num int, r Rule) (compiled, error) {
 		rk[rkProgram] = 3
 	}
 	rk[rkVia] = b2i(r.Via == "")
-	rk[rkOwner] = b2i(r.Owner == OwnerAnyone)
+	rk[rkOwner] = b2i(r.Owner == OwnerAnyone && r.Account == "")
 	rk[rkDirection] = b2i(r.Direction == DirectionAny)
 	switch r.Action {
 	case ActionDeny:
@@ -488,6 +497,9 @@ func (r *compiled) matches(c *Connection, f *facts) fit {
 			how = both(how, notKnown(a))
 		}
 	}
+	if rule.Account != "" {
+		how = both(how, r.accountMatches(c))
+	}
 	if how == fitNo || !rule.Protocol.matches(c.Protocol) {
 		return fitNo
 	}
@@ -506,6 +518,25 @@ func (r *compiled) matches(c *Connection, f *facts) fit {
 		return fitNo
 	}
 	return both(how, r.destMatches(c, f))
+}
+
+// accountMatches reads the account of the rule against the one of c. A user
+// id that is not known is read like any fact that is not known. A
+// subordinate id counts as its login only for a rule that notKnown would
+// match, never for one that lets a connection pass or hides it.
+func (r *compiled) accountMatches(c *Connection) fit {
+	blind := notKnown(r.ref.Rule.Action)
+	switch {
+	case !c.UIDKnown:
+		return blind
+	case c.UID == r.uid:
+		return fitYes
+	case c.LoginUnknown:
+		return blind
+	case c.Login == r.uid && blind != fitNo:
+		return fitYes
+	}
+	return fitNo
 }
 
 // hasPorts reports whether a connection of protocol p has ports, or may

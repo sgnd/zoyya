@@ -197,13 +197,12 @@ func TestEveryLeafHasALongHelpTrueToTheTable(t *testing.T) {
 func TestLongHelpNamesWhatIsComingSoon(t *testing.T) {
 	rule := []string{"`--profile`", "`--group`", "`--direction incoming`", "`quit`", "`logout`", "`restart`", "`--action ask`"}
 	for command, want := range map[string][]string{
-		"rule create":     append([]string{"`--connection`"}, rule...),
-		"rule edit":       rule,
-		"rule list":       {"other kinds", "`--usage`"},
-		"export":          {"`--only settings`", "`--kind`"},
-		"import":          {"`--only settings`"},
-		"connection list": {"`--denied`"},
-		"service read":    {"`--debug`"},
+		"rule create":  append([]string{"`--connection`"}, rule...),
+		"rule edit":    rule,
+		"rule list":    {"other kinds", "`--usage`"},
+		"export":       {"`--only settings`", "`--kind`"},
+		"import":       {"`--only settings`"},
+		"service read": {"`--debug`"},
 	} {
 		l, _ := leafByCommand(command)
 		for _, w := range append([]string{"Coming soon"}, want...) {

@@ -210,6 +210,25 @@ func comingSoon(fields map[string]string) *out.Error {
 	return nil
 }
 
+// withAccount returns fields with a login name of the field account replaced
+// by its user id, which is what a rule holds: the person who confirms the
+// rule, its undo and the file all show the id the kernel is asked for. A
+// number is taken as it is.
+func (s *Server) withAccount(fields map[string]string) (map[string]string, *out.Error) {
+	name := fields["account"]
+	if name == "" || strings.Trim(name, "0123456789") == "" {
+		return fields, nil
+	}
+	uid, ok := s.accounts.UID(name)
+	if !ok {
+		return nil, out.Errf(out.RuleInvalid, "give the user id: `id -u NAME` prints it, also for an account of a directory service",
+			"--account: there is no account %.64q in /etc/passwd", name)
+	}
+	fields = maps.Clone(fields)
+	fields["account"] = strconv.FormatUint(uint64(uid), 10)
+	return fields, nil
+}
+
 // ruleInvalid is the answer to fields that do not make a rule. The faults
 // name a field and say what it takes; they hold no value from the request.
 func ruleInvalid(err error) *out.Error {
@@ -246,6 +265,13 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	}
 	if oe := comingSoon(a.Fields); oe != nil {
 		return Need{}, oe
+	}
+	var oe *out.Error
+	if a.Fields, oe = s.withAccount(a.Fields); oe != nil {
+		return Need{}, oe
+	}
+	if v, ok := a.Fields["account"]; ok && v == "" {
+		return Need{}, out.Usage("--account is empty").WithHint("give a login name or a user id, or leave --account out for every account")
 	}
 	if _, ok := a.Fields["off"]; ok {
 		return Need{}, out.Usage("--off is a flag of rule edit").WithHint("see the fields with `zoyya schema`")
@@ -299,6 +325,10 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		return Need{}, out.Usage("rule edit needs a field to change, or --off").WithHint("see the fields with `zoyya schema`")
 	}
 	if oe := comingSoon(a.Fields); oe != nil {
+		return Need{}, oe
+	}
+	var oe *out.Error
+	if a.Fields, oe = s.withAccount(a.Fields); oe != nil {
 		return Need{}, oe
 	}
 	snap := s.configSnapshot(ctx)

@@ -49,7 +49,13 @@ func build(ev sensor.Event, f Facts) rules.Connection {
 	if ev.KernelThread && ev.KernelSocket && !ev.MPTCP && !ev.Send && ev.Protocol == rules.ProtocolTCP &&
 		ev.Port != rdsTCPPort && f != nil && f.FileServer(ev.Netns, ip) {
 		c.Program, c.Account, c.ParentsKnown = kernelProgram(), rules.AccountSystem, true
+		c.UIDKnown = true // the system itself: user id 0
 		return c
+	}
+	// A flow joined to no process carries user id 0, and a kernel thread's
+	// stands for no program's account: neither is a fact.
+	if ev.Process != (sensor.ProcessKey{}) && !ev.KernelThread {
+		c.UID, c.Login, c.UIDKnown = ev.UID, ev.UID, true
 	}
 	c.Program = linuxProgram(ev.Program)
 	c.ParentsKnown = ev.ParentsKnown

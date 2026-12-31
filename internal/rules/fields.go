@@ -40,6 +40,8 @@ func ApplyFields(r Rule, fields map[string]string, now time.Time) (Rule, error) 
 			r.Via = v
 		case "identity":
 			r.Identity = v
+		case "account":
+			r.Account = v
 		case "host":
 			r.Host = v
 		case "ip":
@@ -148,6 +150,7 @@ func FieldValues(r Rule) []Field {
 	if r.Owner != OwnerAnyone {
 		add("owner", r.Owner.String())
 	}
+	add("account", r.Account)
 	if r.Direction != DirectionAny {
 		add("direction", enumName(flagDirections[:], uint8(r.Direction)))
 	}

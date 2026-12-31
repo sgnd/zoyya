@@ -75,7 +75,7 @@ func accountsWord(account string) string {
 // listQuery checks the arguments of `connection list` and makes the query
 // of the log from them.
 func listQuery(a api.ConnectionListArgs) (store.ConnectionQuery, *out.Error) {
-	q := store.ConnectionQuery{Find: a.Find, Focus: a.Focus, Follow: a.Follow, Before: a.Before, After: a.After, Limit: a.Limit}
+	q := store.ConnectionQuery{Find: a.Find, Focus: a.Focus, Denied: a.Denied, Follow: a.Follow, Before: a.Before, After: a.After, Limit: a.Limit}
 	for _, w := range []struct {
 		name, value string
 		to          *time.Time
@@ -122,9 +122,9 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		return nil, oe
 	}
 	switch a.Group {
-	case "", store.GroupProgram, store.GroupDomain, store.GroupServer, groupCountry:
+	case "", store.GroupProgram, store.GroupDomain, store.GroupServer, store.GroupProgramServer, groupCountry:
 	default:
-		return nil, out.Usage("the grouping must be program, domain, server or country")
+		return nil, out.Usage("the grouping must be program, domain, server, program-server or country")
 	}
 	q, oe := listQuery(a)
 	if oe != nil {
@@ -153,7 +153,7 @@ func (s *Server) connectionList(ctx context.Context, c Call) (any, *out.Error) {
 		groups := make([]api.ConnectionGroup, len(page.Groups))
 		for i, g := range page.Groups {
 			groups[i] = api.ConnectionGroup{Key: g.Key, Count: g.Count, FirstSeenAt: g.First, LastSeenAt: g.Last,
-				LastVerdict: g.LastVerdict, LastDecidedBy: g.LastDecidedBy}
+				LastVerdict: g.LastVerdict, LastDecidedBy: g.LastDecidedBy, Program: g.Program, Server: g.Server, LastID: g.LastID}
 		}
 		var cut bool
 		d.Group = a.Group

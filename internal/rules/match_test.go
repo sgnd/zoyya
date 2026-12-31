@@ -116,6 +116,13 @@ func TestMatchAttributes(t *testing.T) {
 		{"owner anyone matches other", ``, func(c *Connection) { c.Account = AccountOther }, true},
 		{"owner me against other", `owner = "me"`, func(c *Connection) { c.Account = AccountOther }, false},
 
+		// account
+		{"account", `account = "1000"`, func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1000, 1000, true }, true},
+		{"account as a number", `account = 1000`, func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1000, 1000, true }, true},
+		{"account other", `account = "1000"`, func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1001, 1001, true }, false},
+		{"account root", `account = "0"`, func(c *Connection) { c.UIDKnown = true }, true},
+		{"account root against another", `account = "0"`, func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1000, 1000, true }, false},
+
 		// hosts: domain
 		{"domain apex matches itself", `host = "example.com"`, func(c *Connection) { c.Host = "example.com" }, true},
 		{"domain matches a subdomain", `host = "example.com"`, nil, true},
@@ -769,6 +776,9 @@ func worldRule(r *rand.Rand, origin Origin) Rule {
 	if r.Intn(4) == 0 {
 		rule.Owner = pickOf(r, []Owner{OwnerMe, OwnerSystem})
 	}
+	if rule.Owner == OwnerAnyone && r.Intn(3) == 0 {
+		rule.Account = pickOf(r, []string{"1000", "1001"})
+	}
 	if r.Intn(4) == 0 {
 		rule.Direction = pickOf(r, []Direction{DirectionOut, DirectionIn})
 	}
@@ -792,6 +802,10 @@ var worldNow = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 // known.
 func worldFacts(r *rand.Rand, c *Connection) {
 	c.Account = pickOf(r, []Account{AccountOther, AccountMe, AccountSystem})
+	c.UID, c.UIDKnown = pickOf(r, []uint32{1000, 1001, 100999}), true
+	if c.Login = c.UID; c.UID == 100999 {
+		c.Login = 1000 // a subordinate id of 1000
+	}
 	c.Direction = pickOf(r, []Direction{DirectionOut, DirectionIn})
 	c.Port = pickOf(r, []uint16{443, 80})
 	c.Locality = pickOf(r, []Locality{LocalityLocal, LocalityRemote})
@@ -802,6 +816,12 @@ func worldFacts(r *rand.Rand, c *Connection) {
 func blankFacts(r *rand.Rand, c *Connection) {
 	if r.Intn(4) == 0 {
 		c.Account = pickOf(r, []Account{AccountUnknown, AccountSystem + 1})
+	}
+	if r.Intn(4) == 0 {
+		c.UIDKnown = false
+	}
+	if c.UID == 100999 && r.Intn(2) == 0 {
+		c.Login, c.LoginUnknown = c.UID, true
 	}
 	if r.Intn(4) == 0 {
 		c.Direction = pickOf(r, []Direction{DirectionAny, DirectionIn + 1})
@@ -1143,5 +1163,33 @@ func TestMatchIsSafeOnOddInput(t *testing.T) {
 			}()
 			m.Match(Query{Profile: strings.Repeat("p", 1000)}, c)
 		}()
+	}
+}
+
+// A subordinate user id (a rootless container) counts as its login for a
+// rule that holds back or notifies, and never for one that lets pass or
+// hides.
+func TestMatchAccountOfASubordinateUserID(t *testing.T) {
+	c := baseConn()
+	c.UID, c.Login, c.UIDKnown = 100005, 1000, true
+	for action, want := range map[string]bool{"allow": false, "deny": true, "ask": true, "hide": false, "notify": true} {
+		d := matcherFor(t, ruleDoc("account = \"1000\"\naction = \""+action+"\"")).Match(Query{}, c)
+		if got := d.Matched || d.Hide || d.Notify; got != want || d.Unknown {
+			t.Errorf("%s: %+v, want a match %v", action, d, want)
+		}
+	}
+	// With the login not known, the rules that hold back or notify match, as
+	// for every fact that is not known.
+	u := c
+	u.Login, u.LoginUnknown = u.UID, true
+	for action, want := range map[string]bool{"allow": false, "deny": true, "ask": true, "hide": false, "notify": true} {
+		d := matcherFor(t, ruleDoc("account = \"1000\"\naction = \""+action+"\"")).Match(Query{}, u)
+		if got := d.Matched || d.Hide || d.Notify; got != want || (d.Matched && (!d.Unknown || d.Verdict != ActionDeny)) {
+			t.Errorf("%s, login not known: %+v, want a match %v", action, d, want)
+		}
+	}
+	// A rule by the subordinate id itself matches it alone.
+	if d := matcherFor(t, ruleDoc("account = \"100005\"\naction = \"allow\"")).Match(Query{}, c); !d.Matched {
+		t.Error("an allow by the subordinate id itself does not match")
 	}
 }

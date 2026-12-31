@@ -23,6 +23,8 @@ const (
 	pageRows = 10000
 	// maxListLimit bounds --limit; 0 means no limit.
 	maxListLimit = 100_000_000
+	// deniedGroup is the grouping of --denied alone.
+	deniedGroup = "program-server"
 	// followEvery is how often a follower asks zoyyad for new rows once it
 	// has read every row there was.
 	followEvery = time.Second
@@ -59,11 +61,6 @@ const (
 // limit and whether to follow.
 func (c call) listArgs(now time.Time) (args api.ConnectionListArgs, limit int, follow bool, oe *out.Error) {
 	f := c.in.flags
-	if f["denied"] == "true" {
-		return args, 0, false, out.Errf(out.NotBuilt,
-			"run `zoyya connection list` without --denied",
-			"--denied: Coming soon")
-	}
 	switch g := f["group"]; g {
 	case "", "program", "domain", "server", "country":
 		args.Group = g
@@ -113,6 +110,12 @@ func (c call) listArgs(now time.Time) (args api.ConnectionListArgs, limit int, f
 	}
 	args.Find, args.Focus = f["find"], f["focus"]
 	args.HideSelf = f["hide-self"] != "false" // on unless turned off
+	// What was denied is asked for to see what is blocked, so it is counted
+	// per program and server unless the caller names another form.
+	args.Denied = f["denied"] == "true"
+	if args.Denied && args.Group == "" && !follow {
+		args.Group = deniedGroup
+	}
 	return args, limit, follow, nil
 }
 
@@ -216,7 +219,7 @@ func (c call) listGroups(args api.ConnectionListArgs, limit int) (Result, *out.E
 			break
 		}
 	}
-	return Result{Data: d, Text: groupsText(d, limit)}, nil
+	return Result{Data: d, Text: groupsText(d, args.Denied, limit)}, nil
 }
 
 // followRows prints the rows read so far, then each new one as zoyyad
@@ -444,11 +447,26 @@ func accountsNote(accounts string) string {
 	return ""
 }
 
-func groupsText(d groupData, limit int) string {
+func groupsText(d groupData, denied bool, limit int) string {
 	var b strings.Builder
-	if len(d.Groups) == 0 {
+	switch {
+	case len(d.Groups) == 0 && denied:
+		b.WriteString("No denied connection matches.\n")
+	case len(d.Groups) == 0:
 		b.WriteString("No connection matches.\n")
-	} else {
+	case d.Group == deniedGroup:
+		width := len("SERVER")
+		for _, g := range d.Groups {
+			width = max(width, utf8.RuneCountInString(plain(g.Server)))
+		}
+		width = min(width, maxServerWidth)
+		fmt.Fprintf(&b, "%11s  %-19s  %-13s  %-7s  %-*s  %s\n", "CONNECTIONS", "LAST SEEN", "LAST VERDICT", "LAST ID", width, "SERVER", "PROGRAM")
+		for _, g := range d.Groups {
+			fmt.Fprintf(&b, "%11d  %-19s  %-13s  %-7d  %-*s  %s\n", g.Count, localTime(g.LastSeenAt), lastVerdictText(g), g.LastID,
+				width, fit(plain(g.Server), width), plain(g.Program))
+		}
+		b.WriteString("`zoyya connection show ID` with a last ID says what denied it.\n")
+	default:
 		fmt.Fprintf(&b, "%11s  %-19s  %-13s  %s\n", "CONNECTIONS", "LAST SEEN", "LAST VERDICT", strings.ToUpper(d.Group))
 		for _, g := range d.Groups {
 			fmt.Fprintf(&b, "%11d  %-19s  %-13s  %s\n", g.Count, localTime(g.LastSeenAt), lastVerdictText(g), plain(g.Key))

@@ -20,7 +20,7 @@
 //	action = "allow"
 //
 // The keys of a rule are id, program, group, via, children, identity, signed,
-// owner, direction, host, match, ip, net, port, protocol, action,
+// owner, account, direction, host, match, ip, net, port, protocol, action,
 // expires, enabled, priority, protected, profile and note. Every key but
 // action has a default, so a rule names its action and what it limits. When
 // the rules of a file have faults, Parse refuses the file and lists the faults
@@ -55,7 +55,7 @@
 //  5. a named program, then a program group, then any signed program, then
 //     any program,
 //  6. a via pair over a single program,
-//  7. a named owner over anyone,
+//  7. a named owner or account over anyone,
 //  8. a named direction over any,
 //  9. deny over allow over ask.
 //
@@ -100,10 +100,10 @@
 // # Facts that are not known
 //
 // The platform may leave a fact of a connection unknown: the account
-// (AccountUnknown), the direction (DirectionAny), the port (0, when the
+// (AccountUnknown for owner, UIDKnown not set for account), the direction (DirectionAny), the port (0, when the
 // protocol has ports or is not known), the address (the zero netip.Addr),
 // the host ("" unless Connection.NoHost says the remote end has no name) and
-// the locality. A rule limited by such a fact (owner, direction, port, ip,
+// the locality. A rule limited by such a fact (owner, account, direction, port, ip,
 // host, net = "local") reads it like an unknown fact of a program, below.
 //
 // # Programs

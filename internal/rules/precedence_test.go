@@ -76,6 +76,7 @@ func TestPrecedencePairs(t *testing.T) {
 		{"group over signed any program", "signed = true\naction = \"allow\"", "group = \"system\"\naction = \"allow\"", func(c *Connection) { c.Program.Groups = []string{GroupSystem} }, true},
 		{"signed any program over any program", "action = \"allow\"", "signed = true\naction = \"allow\"", nil, true},
 		{"via pair over a single program", "program = \"zsh\"\nchildren = true\naction = \"allow\"", "program = \"zsh\"\nvia = \"curl\"\naction = \"allow\"", func(c *Connection) { c.Parents = []Program{{ID: "zsh"}} }, true},
+		{"named account over anyone", "action = \"allow\"", "account = \"1000\"\naction = \"allow\"", func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1000, 1000, true }, true},
 		{"named owner over anyone", "action = \"allow\"", "owner = \"me\"\naction = \"allow\"", nil, true},
 		{"named direction over any", "action = \"allow\"", "direction = \"out\"\naction = \"allow\"", nil, true},
 		{"deny over allow", "action = \"allow\"", "action = \"deny\"", nil, true},

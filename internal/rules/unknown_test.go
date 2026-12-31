@@ -21,6 +21,7 @@ func TestMatchUnknownFactFailsClosed(t *testing.T) {
 	}{
 		{"account not known", `owner = "me"`, func(c *Connection) { c.Account = AccountUnknown }, live},
 		{"account past the known values", `owner = "system"`, func(c *Connection) { c.Account = AccountSystem + 1 }, live},
+		{"user id not known", `account = "1000"`, func(c *Connection) { c.UID, c.Login, c.UIDKnown = 1000, 1000, false }, live},
 		{"direction not known", `direction = "out"`, func(c *Connection) { c.Direction = DirectionAny }, live},
 		{"direction past the known values", `direction = "in"`, func(c *Connection) { c.Direction = DirectionIn + 1 }, live},
 		{"port not known on tcp", `port = 443`, func(c *Connection) { c.Port = 0 }, live},

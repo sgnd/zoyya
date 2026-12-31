@@ -61,7 +61,18 @@ func (o *Observer) outcome(ev sensor.Event) names.Outcome {
 	if o.Rules != nil {
 		m, q = o.Rules()
 	}
-	return names.Decide(m, q, build(ev, o.Facts), cands)
+	return names.Decide(m, q, o.connection(ev), cands)
+}
+
+// connection is ev as the rule engine decides on it (build), with the login
+// its user id counts as.
+func (o *Observer) connection(ev sensor.Event) rules.Connection {
+	c := build(ev, o.Facts)
+	if c.UIDKnown && o.Accounts != nil {
+		login, known := o.Accounts.Login(c.UID, time.Now())
+		c.Login, c.LoginUnknown = login, !known
+	}
+	return c
 }
 
 // Dropped logs a flow the queue dropped (sensor.DropLogger), so the log

@@ -201,7 +201,6 @@ func TestConnectionListRefusesBadFlags(t *testing.T) {
 		code int
 		has  string
 	}{
-		{[]string{"--denied"}, out.ExitError, "Coming soon"},
 		{[]string{"--group", "port"}, out.ExitUsage, "program, domain, server or country"},
 		{[]string{"--group", "program,domain"}, out.ExitUsage, "program, domain, server or country"},
 		{[]string{"--direction", "out"}, out.ExitUsage, "outgoing, incoming or any"},
@@ -223,7 +222,7 @@ func TestConnectionListRefusesBadFlags(t *testing.T) {
 }
 
 func TestConnectionListPassesTheDaemonsRefusal(t *testing.T) {
-	r := runWith(t, refuses(out.NotBuilt, "--denied: Coming soon", "list without it"),
+	r := runWith(t, refuses(out.NotBuilt, "--group: Coming soon", "list without it"),
 		true, caller.Person, "connection", "list", "--group", "program")
 	if r.code != out.ExitError || !strings.Contains(r.stderr, "Coming soon") {
 		t.Fatalf("exit %d %q", r.code, r.stderr)
@@ -664,5 +663,49 @@ func TestAddressCheckIsMarked(t *testing.T) {
 	r = runWith(t, okData(d), true, caller.Person, "connection", "show", "12")
 	if !strings.Contains(r.stdout, "\nsent       nothing: the socket closed unused, as glibc does to sort the addresses of a name\n") {
 		t.Fatalf("show %q", r.stdout)
+	}
+}
+
+// --denied alone counts the denied connections per program and server; with
+// --group it counts by that, and with --follow it lists the rows.
+func TestConnectionListDenied(t *testing.T) {
+	page := api.ConnectionListData{Accounts: "all", Group: "program-server", Groups: []api.ConnectionGroup{
+		{Key: "/usr/bin/curl tracker.example", Program: "/usr/bin/curl", Server: "tracker.example", Count: 12,
+			LastSeenAt: "2026-12-01T09:00:00Z", LastVerdict: "deny", LastDecidedBy: "rule", LastID: 41},
+		{Key: "/usr/bin/nc 192.0.2.9", Program: "/usr/bin/nc", Server: "192.0.2.9", Count: 1,
+			LastSeenAt: "2026-12-01T09:00:00Z", LastVerdict: "ask", LastDecidedBy: "rule", LastID: 7}}}
+	d := pages(page)
+	r := runWith(t, d, true, caller.Person, "connection", "list", "--denied")
+	at := localTime("2026-12-01T09:00:00Z")
+	want := "" +
+		"CONNECTIONS  LAST SEEN            LAST VERDICT   LAST ID  SERVER           PROGRAM\n" +
+		"         12  " + at + "  deny by rule   41       tracker.example  /usr/bin/curl\n" +
+		"          1  " + at + "  ask by rule    7        192.0.2.9        /usr/bin/nc\n" +
+		"`zoyya connection show ID` with a last ID says what denied it.\n"
+	if r.code != 0 || r.stdout != want {
+		t.Fatalf("exit %d\n%s\nwant\n%s", r.code, r.stdout, want)
+	}
+	if a := listArgsOf(t, d.reqs[0]); !a.Denied || a.Group != "program-server" {
+		t.Fatalf("asked %+v", a)
+	}
+	d = pages(api.ConnectionListData{Accounts: "all", Group: "program"})
+	r = runWith(t, d, true, caller.Person, "connection", "list", "--denied", "--group", "program")
+	if a := listArgsOf(t, d.reqs[0]); !a.Denied || a.Group != "program" || r.stdout != "No denied connection matches.\n" {
+		t.Fatalf("asked %+v\n%s", a, r.stdout)
+	}
+	f := &follower{}
+	if code, stderr := runFollow(t, f, io.Discard, true, "--denied"); code != 0 {
+		t.Fatalf("exit %d %s", code, stderr)
+	}
+	for _, a := range f.reqs {
+		if !a.Denied || a.Group != "" {
+			t.Fatalf("a follower asked %+v", a)
+		}
+	}
+	// Without the flag nothing is left out.
+	d = pages(api.ConnectionListData{Accounts: "all"})
+	runWith(t, d, true, caller.Person, "connection", "list")
+	if a := listArgsOf(t, d.reqs[0]); a.Denied || a.Group != "" {
+		t.Fatalf("asked %+v", a)
 	}
 }

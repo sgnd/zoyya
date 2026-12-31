@@ -344,10 +344,10 @@ func TestConfirmsOfHandsOutACopy(t *testing.T) {
 // The field lists are handed out as copies: a caller that changes its copy
 // does not change the person row of rule edit.
 func TestRuleFieldListsAreCopies(t *testing.T) {
-	if fs := RuleFields(); len(fs) != 20 || fs[0] != "program" {
+	if fs := RuleFields(); len(fs) != 21 || fs[0] != "program" {
 		t.Fatalf("RuleFields() = %v", fs)
 	}
-	if fs := RuleEditFlags(); len(fs) != 21 || fs[0] != "off" || fs[1] != "program" {
+	if fs := RuleEditFlags(); len(fs) != 22 || fs[0] != "off" || fs[1] != "program" {
 		t.Fatalf("RuleEditFlags() = %v", fs)
 	}
 	RuleFields()[0] = "changed"
