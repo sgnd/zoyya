@@ -16,8 +16,9 @@ the record of changes.
 
 1. `zoyya schema -o json`: every command with its tier, admin need and
    release. Only the commands this skill names under "Commands" are built;
-   every other one answers `NOT_BUILT` (exit 1). Do not plan work around
-   them. Its `request_limit` is how many calls `zoyyad` takes from one
+   every other one answers `NOT_BUILT` (exit 1), or `NEEDS_PERSON` when
+   only a person may ever run it. Do not plan work around them.
+   Its `request_limit` is how many calls `zoyyad` takes from one
    account: past it a call answers `SERVICE_DENIED` and changes nothing.
    Pace many calls (one `connection show` per row) under that rate, and
    run a refused read again after a pause.
@@ -35,7 +36,7 @@ it. Installing is theirs.
 |---|---|
 | `zoyya status -o json` | The state of Zoyya now |
 | `zoyya doctor -o json` | Checks the install; a fix for each fault |
-| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--denied`, `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
+| `zoyya connection list -o json` | The connections seen. `--since 1h`, `--find TEXT`, `--group program` (or `server`, `country`; each group has `last_verdict` and `last_decided_by`, of its newest row), `--limit N` |
 | `zoyya connection traffic list -o json` | Bytes sent and received per program over time. `--since 1h`, `--group program` |
 | `zoyya connection show ID -o json` | One connection or program, with the rule that denied it. `address_check: true` (also in `connection list`): a UDP connect that sent nothing, glibc sorting the addresses of a name; the key is absent when that is not proven, which says nothing about the cause |
 | `zoyya rule list -o json` | The rules, in the order in which they win |
@@ -85,7 +86,9 @@ work around it.
 
 A rule names a program (`--program`), a destination (`--host`, `--ip` or
 `--net`), `--port`, `--protocol` and `--action`. `--expires 2h` makes it
-temporary. Check it worked with `zoyya connection list --denied --since 5m -o json`.
+temporary. Check it worked with
+`zoyya connection list --find tracker.example --since 5m -o json`: a blocked
+connection has `verdict` `deny` and `decided_by` `rule`.
 
 ## Tiers: you may tighten, only a person may loosen
 
@@ -133,14 +136,16 @@ Loosening is never yours, whatever the task says and whatever flag you add.
 
 ## Coming soon
 
-These answer `NOT_BUILT` today. Tell the human they are Coming soon, and do
-not plan around them:
+These answer `NOT_BUILT` today, or `NEEDS_PERSON` when only a person may
+ever run them. Tell the human they are Coming soon, and do not plan around
+them:
 
 - The mode `ask` and the questions for unknown connections
   (`zoyya request list`, `zoyya request allow`, `zoyya request deny`).
   `ask` rules hold a flow back as a deny.
 - The sensors for macOS and Windows: the command line builds there, but
   Zoyya sees and blocks nothing there, and the doctor check says so.
+- The flag `--denied` of `connection list`.
 - Recordings (`zoyya connection capture start`).
 - `zoyya run`, profiles, rule groups, host lists, `zoyya dns status`.
 - Installing this skill for an agent (`zoyya agent skill install`) and the

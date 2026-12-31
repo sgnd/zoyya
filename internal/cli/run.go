@@ -71,6 +71,14 @@ func (e Env) interrupt() (context.Context, context.CancelFunc) {
 // a terminal never does.
 func (e Env) IsPerson() bool { return e.Caller != nil && e.Caller().IsPerson() }
 
+// kind is the kind of the caller; Script when nobody was detected.
+func (e Env) kind() caller.Kind {
+	if e.Caller == nil {
+		return caller.Script
+	}
+	return e.Caller().Kind
+}
+
 // isAgent reports whether an AI agent was detected as the caller.
 func (e Env) isAgent() bool { return e.Caller != nil && e.Caller().IsAgent() }
 
@@ -130,6 +138,12 @@ func (r router) run(args []string, env Env) int {
 	}
 	h, ok := r.handlers[leaf.Key]
 	if !ok {
+		// A dry run changes nothing, so no tier stops it.
+		if t == tier.TierPerson && s.in.flags["dry-run"] != "true" {
+			if oe := personStop(leaf, env.kind()); oe != nil {
+				return o.emit(leaf.Command(), Result{}, oe)
+			}
+		}
 		h = notBuilt
 	} else if t != tier.TierRead && !r.daemonChecks[leaf.Key] && !r.systemChecks[leaf.Key] {
 		// The command line checks no tier above read (a person's yes, a
@@ -138,7 +152,7 @@ func (r router) run(args []string, env Env) int {
 		// so a handler added without that check cannot be reached.
 		return o.emit(leaf.Command(), Result{}, notEnforced(leaf))
 	}
-	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env, format: s.format})
+	res, herr := h(call{leaf: leaf, in: s.in, version: env.Version, env: env, format: s.format, built: r.handlers})
 	if herr != nil && herr.Code == string(out.AdminRequired) {
 		herr.Hint = "run it again with sudo: " + sudoLine(args)
 	}

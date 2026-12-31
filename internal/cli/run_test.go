@@ -58,8 +58,8 @@ func decode(t *testing.T, s string) envelope {
 	return e
 }
 
-// Every leaf the table has but no code behind answers NOT_BUILT, exit 1,
-// with the envelope of the command the caller typed.
+// Every leaf the table has but no code behind answers a person NOT_BUILT,
+// exit 1, with the envelope of the command the caller typed.
 func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	built := map[string]bool{"version": true, "schema": true, "status": true, "doctor": true,
 		"config show": true, "config get": true, "config set": true,
@@ -75,7 +75,7 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 			continue
 		}
 		n++
-		r := run(t, false, append(append([]string{}, l.Path...), "somename")...)
+		r := runWith(t, nil, false, caller.Person, append(append([]string{}, l.Path...), "somename")...)
 		if r.code != 1 {
 			t.Errorf("%q exit = %d, want 1", l.Command(), r.code)
 		}
@@ -100,6 +100,66 @@ func TestEveryUnbuiltLeafAnswersNotBuilt(t *testing.T) {
 	}
 	if n != 41 {
 		t.Fatalf("%d unbuilt leaves ran, want 41", n)
+	}
+}
+
+// A person-only command that is not built answers NEEDS_PERSON to the callers
+// zoyyad stops once it is built: an agent, and one that may be an agent. A
+// person and a script, which zoyyad offers the person check, get NOT_BUILT.
+// A dry run changes nothing, so it is not stopped, and neither is a command
+// an agent may run. Only a caller that is an agent for certain is told to
+// tell the person: on Windows a person is an unknown caller.
+func TestAPersonOnlyLeafStopsBeforeNotBuilt(t *testing.T) {
+	personOnly := []string{"request allow", "request deny", "request shell", "rule group add", "rule group remove",
+		"profile remove", "profile network remove"}
+	for _, tt := range []struct {
+		who  caller.Kind
+		want []string
+		hint string
+	}{
+		{caller.Agent, personOnly, "tell the person"},
+		{caller.Unknown, personOnly, "nobody can run it yet"},
+		{caller.Script, nil, ""},
+		{caller.Person, nil, ""},
+	} {
+		who := tt.who
+		var stopped []string
+		for _, l := range Leaves() {
+			if _, built := handlers[l.Key]; built {
+				continue
+			}
+			args := append(append([]string{}, l.Path...), "somename")
+			r := runWith(t, nil, false, who, args...)
+			e := decode(t, r.stdout)
+			if e.Error == nil {
+				t.Errorf("caller %v, %q: %+v, want an error", who, l.Command(), r)
+				continue
+			}
+			if e.Error.Code != "NEEDS_PERSON" {
+				if e.Error.Code != "NOT_BUILT" || r.code != out.ExitError {
+					t.Errorf("caller %v, %q: exit %d, %+v, want NOT_BUILT", who, l.Command(), r.code, e.Error)
+				}
+				continue
+			}
+			stopped = append(stopped, l.Command())
+			if r.code != out.ExitApproval || e.Command != l.Command() ||
+				!strings.Contains(e.Error.Message, l.Command()+" is for a person only") ||
+				!strings.Contains(e.Error.Message, "Coming soon") || !strings.Contains(e.Error.Hint, tt.hint) ||
+				who == caller.Unknown && strings.Contains(e.Error.Hint, "tell the person") {
+				t.Errorf("caller %v, %q: exit %d, %+v", who, l.Command(), r.code, e.Error)
+			}
+			if !l.HasFlag("dry-run") {
+				continue
+			}
+			if e := decode(t, runWith(t, nil, false, who, append(args, "--dry-run")...).stdout); e.Error == nil || e.Error.Code != "NOT_BUILT" {
+				t.Errorf("caller %v, %q --dry-run: %+v, want NOT_BUILT", who, l.Command(), e.Error)
+			}
+		}
+		slices.Sort(stopped)
+		sorted := slices.Sorted(slices.Values(tt.want))
+		if !slices.Equal(stopped, sorted) {
+			t.Errorf("caller %v: stopped %v, want %v", who, stopped, sorted)
+		}
 	}
 }
 
@@ -242,6 +302,7 @@ type schemaCommandRow struct {
 	Path     string          `json:"path"`
 	Usage    string          `json:"usage"`
 	Short    string          `json:"short"`
+	Long     string          `json:"long"`
 	Example  string          `json:"example"`
 	Runnable bool            `json:"runnable"`
 	Noun     string          `json:"noun"`
@@ -302,9 +363,13 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 		}
 		c := d.Commands[i]
 		want, _ := tier.TierOf(l.Key)
+		wantLong := l.Long
+		if _, built := handlers[l.Key]; !built {
+			wantLong += " Coming soon: this command does not run yet."
+		}
 		if c.Tier != want.String() || c.Admin != tier.AdminOf(l.Key) || c.Release != l.Release ||
 			c.Noun != l.Key.Scope || c.Area != l.Key.Area || c.Verb != l.Key.Verb ||
-			c.Short != l.Short || c.Usage != usageLine(l) || !c.Runnable ||
+			c.Short != l.Short || c.Long != wantLong || c.Usage != usageLine(l) || !c.Runnable ||
 			c.Example != strings.Join(l.Examples, "\n") {
 			t.Errorf("schema row of %q = %+v", l.Command(), c)
 		}
@@ -330,7 +395,7 @@ func TestSchemaListsEveryCommand(t *testing.T) {
 		t.Errorf("rule create confirm = %+v", c.Confirm)
 	}
 	c = d.Commands[byPath["zoyya export"]]
-	if len(c.Flags) == 0 || c.Flags[0] != (schemaFlagRow{"only", "", "list", "only these parts"}) {
+	if len(c.Flags) == 0 || c.Flags[0] != (schemaFlagRow{"only", "", "list", "only these parts; separate several with commas: a,b"}) {
 		t.Errorf("export flags = %+v", c.Flags)
 	}
 	if d.GlobalFlags[0] != (schemaFlagRow{"output", "o", "word", "text or json; JSON by default when piped"}) {

@@ -24,6 +24,7 @@ type helpGroup struct {
 type helpData struct {
 	Usage     string        `json:"usage"`
 	Short     string        `json:"short"`
+	Long      string        `json:"long,omitempty"`
 	StartHere []string      `json:"start_here,omitempty"`
 	Groups    []helpGroup   `json:"groups,omitempty"`
 	Commands  []helpCommand `json:"commands,omitempty"`
@@ -105,14 +106,27 @@ func rootHelp(at *node) Result {
 	return Result{Data: d, Text: b.String()}
 }
 
+// comingSoon ends the long help of a command that has no code behind it yet.
+const comingSoon = "Coming soon: this command does not run yet."
+
+// longOf is the long help of a command as help and the schema show it: it
+// says so when the command is not in built, the commands with code behind
+// them.
+func longOf(l Leaf, built map[tier.Key]handler) string {
+	if _, ok := built[l.Key]; !ok {
+		return l.Long + " " + comingSoon
+	}
+	return l.Long
+}
+
 func leafHelp(l Leaf) Result {
 	t, _ := tier.TierOf(l.Key)
 	d := helpData{
-		Usage: usageLine(l), Short: l.Short, Tier: t.String(), Safety: safetyLine(l.Key),
+		Usage: usageLine(l), Short: l.Short, Long: longOf(l, handlers), Tier: t.String(), Safety: safetyLine(l.Key),
 		Flags: l.Flags, Examples: l.Examples,
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "usage: %s\n\n%s\n\n%s\n\nFlags:\n", d.Usage, d.Short, d.Safety)
+	fmt.Fprintf(&b, "usage: %s\n\n%s\n\n%s\n\n%s\n\nFlags:\n", d.Usage, d.Short, d.Long, d.Safety)
 	for _, name := range l.Flags {
 		writeFlag(&b, name)
 	}
@@ -135,7 +149,7 @@ func writeFlag(b *strings.Builder, name string) {
 	if f.Type != "bool" {
 		head += " " + f.Type
 	}
-	fmt.Fprintf(b, "%-26s %s\n", head, f.Meaning)
+	fmt.Fprintf(b, "%-26s %s\n", head, f.usage())
 }
 
 var tierSentence = map[tier.Tier]string{

@@ -9,11 +9,13 @@ import (
 	"testing"
 )
 
-// writtenSet is the error code set, written down by hand, code by code, with
-// the exit code each one has. The catalog must equal it plus extraCodes.
+// writtenSet is the error code set of the command specification, written
+// down by hand, code by code, with the exit code each one has. The catalog
+// must equal it, so a code cannot be added, removed or renamed in the code
+// alone: change the specification and this list in the same change.
 var writtenSet = map[string]int{
-	"CANCELLED": 1,
-	"USAGE":     2, "RULE_INVALID": 2, "LIST_INVALID": 2, "PROGRAM_INVALID": 2,
+	"CANCELLED": 1, "NOT_BUILT": 1, "TIER_MISSING": 1,
+	"USAGE": 2, "RULE_INVALID": 2, "LIST_INVALID": 2, "PROGRAM_INVALID": 2,
 	"PLATFORM_UNSUPPORTED": 2, "NOTIFICATION_UNSUPPORTED": 2, "CONFIG_INVALID": 2, "AUDIT_INVALID": 2,
 	"MANAGED_INVALID": 2,
 	"RULE_NOT_FOUND":  3, "PROFILE_NOT_FOUND": 3, "REQUEST_NOT_FOUND": 3,
@@ -27,20 +29,7 @@ var writtenSet = map[string]int{
 	"MANAGED_OUTDATED": 8,
 }
 
-// extraCodes are the codes the skeleton adds to the written set.
-var extraCodes = map[string]int{
-	"NOT_BUILT":    1, // the command is in the table and has no code behind it yet
-	"TIER_MISSING": 1, // no tier check can run: no tier row, or above read tier with nothing that enforces the tier yet
-}
-
 func TestCatalogIsTheWrittenCodeSet(t *testing.T) {
-	want := map[string]int{}
-	for c, n := range writtenSet {
-		want[c] = n
-	}
-	for c, n := range extraCodes {
-		want[c] = n
-	}
 	got := map[string]int{}
 	for _, ci := range Catalog() {
 		if _, dup := got[string(ci.Code)]; dup {
@@ -48,7 +37,7 @@ func TestCatalogIsTheWrittenCodeSet(t *testing.T) {
 		}
 		got[string(ci.Code)] = ci.Exit
 	}
-	for c, n := range want {
+	for c, n := range writtenSet {
 		if g, ok := got[c]; !ok {
 			t.Errorf("code %s is missing from the catalog", c)
 		} else if g != n {
@@ -56,8 +45,8 @@ func TestCatalogIsTheWrittenCodeSet(t *testing.T) {
 		}
 	}
 	for c := range got {
-		if _, ok := want[c]; !ok {
-			t.Errorf("code %s is in the catalog but not in the written set", c)
+		if _, ok := writtenSet[c]; !ok {
+			t.Errorf("code %s is in the catalog but not in the written set: add it to the command specification and to writtenSet", c)
 		}
 	}
 }

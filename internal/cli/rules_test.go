@@ -84,6 +84,25 @@ func TestRuleCommandsRefuseWhatIsNotBuilt(t *testing.T) {
 	}
 }
 
+// --kind is a list, so the comma form its help names works.
+func TestRuleListKindTakesCommas(t *testing.T) {
+	d := okData(api.RuleListData{Mode: "silent-allow", Rules: []api.RuleData{denyCurl(1)}})
+	if r := runWith(t, d, false, caller.Person, "rule", "list", "--kind", "user,user"); r.code != 0 || len(d.reqs) != 1 {
+		t.Fatalf("--kind user,user: %+v, %d requests", r, len(d.reqs))
+	}
+	var a api.RuleListArgs
+	if err := json.Unmarshal(d.reqs[0].Args, &a); err != nil || a.Kind != "user" {
+		t.Errorf("args %+v, %v; want kind user", a, err)
+	}
+	for _, command := range [][]string{{"rule", "list"}, {"export", "rules-backup.toml"}} {
+		d := okData(nil)
+		e := jsonOf(t, runWith(t, d, false, caller.Person, append(command, "--kind", "user,platform")...))
+		if e.Error == nil || e.Error.Code != "NOT_BUILT" || len(d.reqs) != 0 {
+			t.Errorf("%v --kind user,platform: %+v, want NOT_BUILT", command, e.Error)
+		}
+	}
+}
+
 func TestRuleListText(t *testing.T) {
 	off := api.RuleData{Number: 2, Origin: "local", ID: "web", State: "off",
 		Fields: []rules.Field{{Name: "host", Value: "github.com"}, {Name: "action", Value: "allow"}, {Name: "note", Value: "a b"}}}
