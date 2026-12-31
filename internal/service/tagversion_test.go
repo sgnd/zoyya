@@ -37,3 +37,27 @@ func TestTagVersionMapsReleaseAndCandidateTags(t *testing.T) {
 		}
 	}
 }
+
+// packaging/image-tags.sh names the tags of a release's container image: a
+// release candidate, and a patch of an older minor, never move latest.
+func TestImageTagsMoveLatestOnlyForTheNewestRelease(t *testing.T) {
+	for _, c := range []struct{ tag, newest, want string }{
+		{"v0.5.0", "v0.4.3", "0.5.0\nlatest\n"},
+		{"v0.5.0", "v0.5.0", "0.5.0\nlatest\n"}, // the workflow run again
+		{"v0.10.0", "v0.9.9", "0.10.0\nlatest\n"},
+		{"v0.4.4", "v0.5.0", "0.4.4\n"},
+		{"v0.5.0-rc.1", "v0.4.3", "0.5.0-rc.1\n"},
+		{"v0.5.1-rc.2", "v0.5.0", "0.5.1-rc.2\n"},
+	} {
+		out, err := exec.Command("bash", "../../packaging/image-tags.sh", c.tag, c.newest).Output()
+		if err != nil || string(out) != c.want {
+			t.Errorf("%s after %s: %q, %v; want %q", c.tag, c.newest, out, err, c.want)
+		}
+	}
+	for _, c := range [][2]string{{"v0.5", "v0.4.3"}, {"v0.5.0", ""}, {"v0.5.0", "null"}, {"v0.5.0", "v0.5.0-rc.1"}} {
+		out, err := exec.Command("bash", "../../packaging/image-tags.sh", c[0], c[1]).Output()
+		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 || len(out) != 0 {
+			t.Errorf("%q: %q, %v, want exit 2 and no tag", c, out, err)
+		}
+	}
+}

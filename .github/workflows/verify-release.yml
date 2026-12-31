@@ -5,7 +5,9 @@ name: verify-release
 # provenance against release.yml. A changed copy of one package must fail
 # both checks. Then the checked files are installed by the README's lines on
 # clean machines (an Ubuntu runner for the deb and the archive, a Fedora VM
-# for the rpm), run, and removed (packaging/verify-walk.sh).
+# for the rpm), run, and removed (packaging/verify-walk.sh). When the
+# repository variable PUBLISH_IMAGE is "true", the container image of the
+# release is pulled with no login, checked and run too.
 #
 # Run it by hand after a release is published: Actions, verify-release,
 # with the tag, such as v0.1.0 or v0.2.0-rc.1.
@@ -111,6 +113,28 @@ jobs:
         with:
           name: walk-${{ matrix.kind }}
           path: walk-${{ matrix.kind }}.log
+
+  # The image as anyone gets it: no login, so a package that is not public
+  # fails here.
+  image:
+    needs: verify
+    if: vars.PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Pull, check the build provenance, and run
+        run: |
+          image=ghcr.io/sgnd/zoyya:${VERSION/\~rc/-rc.}
+          skopeo inspect --raw "docker://$image" | jq -r '.manifests[].platform | .os + "/" + .architecture' | sort | xargs | grep -x 'linux/amd64 linux/arm64'
+          gh attestation verify "oci://$image" --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+          docker run --rm "$image" version -o text | tee version.txt
+          grep -qF "zoyya $VERSION" version.txt
 
   # The Fedora VM of ci.yml's rehearse-rpm job, with the release's rpm.
   walk-rpm:

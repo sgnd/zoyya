@@ -220,6 +220,18 @@ mise checks the archive's SHA-256 sum and, by default, its build provenance. The
 
 asdf installs a tool only through a plugin, and Zoyya has none.
 
+### In a container
+
+An image of the command line, `ghcr.io/sgnd/zoyya`, for amd64 and arm64: built and tested, its publication is Coming soon. It holds `zoyya` only. `zoyyad` is not in it, because it is a service of the host: it runs under systemd and attaches to the host's kernel. So the image records and blocks nothing by itself; alone it answers only `version`, `schema` and `--help`, and every command that asks `zoyyad` answers `SERVICE_UNREACHABLE`.
+
+On a Linux host where `zoyyad` runs, give it the socket's folder and your account, and it reads what your account may read:
+
+```
+docker run --rm --network none --user "$(id -u):$(id -g)" --mount type=bind,src=/run/zoyya,dst=/run/zoyya,readonly ghcr.io/sgnd/zoyya status -o text
+```
+
+Use it to read: `status`, `doctor`, `connection list`, `rule list`. Make changes with the `zoyya` installed on the host; the `service` commands need the host's systemd and do not work in the image. Times are in UTC. Without `--user` it runs as account 65532, which has no connections of its own to show. With Docker in rootless mode, or with user namespaces, root of the host is another account inside the container, so `zoyya` does not trust the socket and does not connect.
+
 ### The person check
 
 A person-tier command (`service stop`, `service uninstall`, a `config set` that loosens), and a change that needs `--yes` (a protected rule, more than three rules removed at once), runs only after a person's yes, which `zoyyad` asks the system for: nothing in a request can carry it, an approval flag included. On Linux, run the command with `sudo` at a terminal.
@@ -413,7 +425,7 @@ The programs drop DNS packets that do not come from a configured resolver, and h
 make gate
 ```
 
-Needs Go, the release named on the `toolchain` line of `go.mod`. `make gate` builds the command line; `make security` checks the code for known vulnerabilities it reaches (govulncheck, over the network); `go build ./cmd/zoyyad` builds the daemon. `packaging/build.sh VERSION OUT` builds the archives, the deb and rpm packages and `SHA256SUMS` on Linux (with GNU tar, `dpkg-deb`, `rpmbuild` and `curl`); it downloads the DB-IP country database of the month `packaging/country.lock` pins and checks its SHA-256 (`packaging/country.sh pin` moves the pin to the newest month at least 14 days old); `packaging/rehearse.sh` installs, runs, upgrades and removes them on a machine that is thrown away after, as CI does. A tag `vX.Y.Z` builds the packages into a draft release.
+Needs Go, the release named on the `toolchain` line of `go.mod`. `make gate` builds the command line; `make security` checks the code for known vulnerabilities it reaches (govulncheck, over the network); `go build ./cmd/zoyyad` builds the daemon. `packaging/build.sh VERSION OUT` builds the archives, the deb and rpm packages and `SHA256SUMS` on Linux (with GNU tar, `dpkg-deb`, `rpmbuild` and `curl`); it downloads the DB-IP country database of the month `packaging/country.lock` pins and checks its SHA-256 (`packaging/country.sh pin` moves the pin to the newest month at least 14 days old); `packaging/rehearse.sh` installs, runs, upgrades and removes them on a machine that is thrown away after, as CI does. `packaging/image.sh VERSION OUT IMAGE.tar` makes the container image from those archives (with `buildah` and `skopeo`). A tag `vX.Y.Z` builds the packages into a draft release.
 
 **Minimum release age: 14 days.** Go modules have no minimum release age setting, so every dependency bump is checked by hand to be at least 14 days old; a security fix that needs a younger version is decided case by case.
 
