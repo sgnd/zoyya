@@ -283,7 +283,11 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
 		Undo: []string{"sudo zoyya rule remove " + r.ID}}
-	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
+	text := createText(ref.Number, flags)
+	if oe := textFits(t, text, "make the rule shorter: its program, via, identity and host take the most room"); oe != nil {
+		return Need{}, oe
+	}
+	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), text,
 		ch, fieldArgs(flags), data), programs), nil
 }
 
@@ -346,12 +350,16 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			t = tier.TierPerson
 		}
 	}
-	num, name := strconv.Itoa(ref.Number), ruleName(ref)
+	name := ruleName(ref)
 	changed := editFlags(a.Fields, r)
 	undo := editFlags(a.Fields, ref.Rule)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
 		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + name + " " + flagText(undo)}}
-	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
+	text := editText(ref.Number, changed)
+	if oe := textFits(t, text, "change fewer fields in one command, or give shorter values"); oe != nil {
+		return Need{}, oe
+	}
+	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), text,
 		ch, append([]store.Arg{{Name: "name", Value: name}}, fieldArgs(changed)...), data), programs), nil
 }
 
@@ -428,11 +436,11 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 			t = max(t, tier.TierProtected)
 		}
 	}
-	var text []string
+	refs := make([]rules.RuleRef, 0, len(nums))
 	for _, n := range nums {
 		ref := byNumber[n]
 		names = append(names, ruleName(ref))
-		text = append(text, "rule "+strconv.Itoa(n)+" ("+flagText(rules.FieldValues(ref.Rule))+")")
+		refs = append(refs, ref)
 		data.Rules = append(data.Rules, ruleData(ref, s.now))
 		data.Undo = append(data.Undo, "sudo zoyya rule create "+flagText(rules.FieldValues(ref.Rule)))
 	}
@@ -440,9 +448,13 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	if oe != nil {
 		return Need{}, oe
 	}
+	text := removeText(refs)
+	if oe := textFits(t, text, "remove the rules in smaller batches"); oe != nil {
+		return Need{}, oe
+	}
 	list := strings.Join(names, " ")
 	args := []store.Arg{{Name: "names", Value: list}}
-	return s.ruleNeed(yes, snap, "rule remove", t, list, "remove "+strings.Join(text, ", "), ch, args, data), nil
+	return s.ruleNeed(yes, snap, "rule remove", t, list, text, ch, args, data), nil
 }
 
 // ruleNeed is the Need of a rule command.

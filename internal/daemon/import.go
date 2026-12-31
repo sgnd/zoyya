@@ -84,7 +84,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			allows++
 		}
 		if len(shown) < importShown {
-			shown = append(shown, "rule "+strconv.Itoa(ref.Number)+" ("+flagText(rules.FieldValues(r))+offText(r)+")")
+			shown = append(shown, confirmRule(ref))
 		}
 	}
 	ch, oe := planRules(snap, next)
