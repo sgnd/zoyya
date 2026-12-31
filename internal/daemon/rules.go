@@ -282,7 +282,7 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	}
 	flags := rules.FieldValues(r)
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
-		Undo: []string{"sudo zoyya rule remove " + r.ID}}
+		Undo: []string{removeCommand([]string{r.ID}, r.Protected)}}
 	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), "create rule "+strconv.Itoa(ref.Number)+": "+flagText(flags),
 		ch, fieldArgs(flags), data), programs), nil
 }
@@ -348,9 +348,12 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	num, name := strconv.Itoa(ref.Number), ruleName(ref)
 	changed := editFlags(a.Fields, r)
-	undo := editFlags(a.Fields, ref.Rule)
+	undo := "sudo zoyya rule edit " + name + " " + flagText(editFlags(a.Fields, ref.Rule))
+	if r.Protected {
+		undo += " --yes" // the rule the undo edits is protected
+	}
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
-		Changed: !ch.Same, Undo: []string{"sudo zoyya rule edit " + name + " " + flagText(undo)}}
+		Changed: !ch.Same, Undo: []string{undo}}
 	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), "edit rule "+num+": "+flagText(changed),
 		ch, append([]store.Arg{{Name: "name", Value: name}}, fieldArgs(changed)...), data), programs), nil
 }
@@ -495,6 +498,10 @@ func (s *Server) ruleWrite(ctx context.Context, c Call) (any, *out.Error) {
 		if err != nil {
 			applyErr = err
 			return "", err
+		}
+		if d, ok := p.answer.(api.ImportData); ok && len(d.Held) > 0 {
+			d.Waits = modeWait(snap)
+			p.answer = d
 		}
 		fs, _ := snap.File(p.ch.File)
 		return fs.Hash, nil

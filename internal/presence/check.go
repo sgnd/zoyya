@@ -24,8 +24,9 @@ type TTY interface {
 // MaxAnswer bounds the typed answer.
 const MaxAnswer = 64
 
-// maxText bounds the text of the change shown to the person.
-const maxText = 512
+// MaxText bounds the text of the change shown to the person, in bytes: a
+// longer one is cut.
+const MaxText = 512
 
 // Linux is the person check of Linux: polkit when it is usable, else the
 // typed code on the caller's terminal. Its parts are fields, so a test
@@ -200,7 +201,7 @@ func newCode() (string, error) {
 
 // plainText makes a text safe to show on a terminal and in polkit's
 // prompt: a control character becomes a question mark, and the text is cut
-// to maxText bytes on a whole character.
+// to MaxText bytes on a whole character.
 func plainText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
@@ -208,10 +209,10 @@ func plainText(s string) string {
 		}
 		return r
 	}, s)
-	if len(s) <= maxText {
+	if len(s) <= MaxText {
 		return s
 	}
-	cut := maxText
+	cut := MaxText
 	for cut > 0 && !utf8RuneStart(s[cut]) {
 		cut--
 	}
