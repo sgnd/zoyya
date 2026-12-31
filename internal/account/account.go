@@ -193,6 +193,8 @@ func ParseSubuid(r io.Reader, names map[string]uint32) []Range {
 			owner = ID(uid)
 		} else if uid, err := strconv.ParseUint(f[0], 10, 32); err == nil {
 			owner = ID(uid)
+		} else if f[0] == "root" {
+			owner = 0 // the system's name for user id 0, also when passwd does not say it
 		}
 		root := owner == 0
 		if root {

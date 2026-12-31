@@ -86,4 +86,8 @@ func TestUIDAndLogin(t *testing.T) {
 	if _, known := NewTable(filepath.Join(dir, "missing"), subuid).Login(100005, time.Now()); known {
 		t.Error("a missing passwd file knows the owner of a range")
 	}
+	// Root is root without one: its ranges stay the system's.
+	if login, known := NewTable(filepath.Join(dir, "missing"), subuid).Login(300005, time.Now()); login != 300005 || !known {
+		t.Errorf("root's range without passwd: login %d, known %v", login, known)
+	}
 }
