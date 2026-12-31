@@ -1,0 +1,42 @@
+name: country-pin
+
+# Says 7 days ahead that the month of the country database the packages pin
+# (packaging/country.lock) leaves DB-IP's server, by failing each day until
+# the pin moves; and checks that the pinned file is still there with the
+# pinned sums. Without it the package builds would stop on that day with no
+# notice. CONTRIBUTING.md, "Move the country database pin", says how to move
+# it. It runs on a pull request only when that changes the pin or this check.
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/country.lock
+      - packaging/country.sh
+      - .github/workflows/country-pin.yml
+
+permissions:
+  contents: read
+
+jobs:
+  country-pin:
+    # A fork's schedule does nothing.
+    if: github.event_name != 'schedule' || github.repository == 'sgnd/zoyya'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The pinned file is on the server, with the pinned sums
+        run: packaging/country.sh fetch "$RUNNER_TEMP/country.mmdb"
+      - name: The pinned month stays for more than 7 days
+        if: always()
+        run: |
+          if ! said=$(packaging/country.sh check 2>&1); then
+            echo "::error file=packaging/country.lock::$said"
+            exit 1
+          fi
+          echo "$said"

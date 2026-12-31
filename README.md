@@ -190,6 +190,22 @@ Every command takes `--dry-run` where it changes something, and says what it wou
 
 An install from an archive has no package: `sudo systemctl disable --now zoyyad`, then remove `/etc/systemd/system/zoyyad.service`, `/usr/local/bin/zoyya`, `/usr/local/libexec/zoyya` and `/usr/local/share/polkit-1/actions/io.github.sgnd.zoyya.confirm.policy`, and, to delete the data, `/etc/zoyya`, `/var/lib/zoyya` and `/sys/fs/bpf/zoyya`. Where `sudo` does not search `/usr/local/bin` (Fedora), run the installed archive's command as `sudo /usr/local/bin/zoyya`.
 
+### With go install
+
+With Go 1.21 or newer (it fetches the Go release Zoyya needs), build the newest release from source, then install it as from an archive:
+
+```
+go install github.com/sgnd/zoyya/cmd/zoyya@latest github.com/sgnd/zoyya/cmd/zoyyad@latest
+sudo install -D -t /root/zoyya "$(go env GOPATH)/bin/zoyya" "$(go env GOPATH)/bin/zoyyad"
+sudo /root/zoyya/zoyya service install
+```
+
+The second line copies the two programs to a folder only root can change, since `service install` refuses a folder your group can write, as `~/go/bin` may be. The eBPF programs of the sensor are part of the source, so no clang is needed. With `GOBIN` set, `go install` puts the two programs there: name that folder in the second line. To upgrade, run the three lines again.
+
+`@latest` is the newest release that is not a candidate. Such a build differs from a release package: `zoyya version` says `dev`, not the release; the country database is not there; and it has no build provenance to verify, only Go's own checksum database.
+
+Two things depend on the release you get. In v0.4.3 `zoyya connection list --group country` answers Coming soon; from the next release on it runs, and without the database every country is `unknown`. v0.4.3 was tested on Linux only; from the next release on the first line also builds the command line on macOS and Windows (see [Platforms](#platforms)).
+
 ### The person check
 
 A person-tier command (`service stop`, `service uninstall`, a `config set` that loosens), and a change that needs `--yes` (a protected rule, more than three rules removed at once), runs only after a person's yes, which `zoyyad` asks the system for: nothing in a request can carry it, an approval flag included. On Linux, run the command with `sudo` at a terminal.
@@ -213,7 +229,7 @@ The sensor's programs, and its tables of running processes and open sockets, are
 | `zoyya connection show NAME` | Shows one connection by its number, or one program by its path or the last part of it: the address and port, the host and where the name came from (`dns`: confirmed by `zoyyad`'s own lookup; `unconfirmed`: from a DNS answer only), the proof of the program's path or why there is none, its parents, the SHA-256 of its file, whether it was an address check that sent nothing (as in `connection list`), and its counts: connections, first and last seen, and the servers it reached most. A name of digits only is a connection's number: a program whose file name is all digits is named by its path. A name that several programs have answers `PROGRAM_INVALID` with their paths. It reads the log only and sends nothing anywhere | the same |
 | `zoyya connection traffic list` | Lists the bytes the programs sent and received, counted on Linux from the IP header on, per time unit the oldest first: per minute for a range in the last 3 hours, per hour in the last week, per day before. Without `--since` it reads the last day. `--since` and `--until` take what `connection list` takes. `--group program` sums the range per program instead, the most bytes first. The newest 100 rows, or `--limit N` (`0`: all). Bytes of a socket count for the program of its last connect or send that `zoyyad` saw; a socket another host connected to, or one that connected before `zoyyad` ran, counts under an unknown program. `zoyyad` reads the counts every 15 seconds and keeps minutes a day, hours a week and days for `retention`; the counts of the last 15 seconds before a stop are read at the stop, and a crash loses them | the same |
 
-Root reads every account's connections; any other account reads only its own, and another account's connection answers `CONNECTION_NOT_FOUND`, as one that is not there does. `show-other-users` on lets a person or a script read every account's. An AI agent reads only while `agent-read` is on (the default), and only its own account's unless it runs as root. On Linux `zoyyad` looks at the processes above each caller, up to the first process of the system, for an AI agent; a caller whose processes it could not all read counts as one that may be an agent. On macOS it does not look yet, so there it takes every caller for one that may be an agent: `show-other-users` changes nothing, and `agent-read` off stops every caller, root too. The same holds for the bytes of `connection traffic list`. `connection list`, `connection show` and `connection traffic list` answer `SERVICE_UNREACHABLE` when `zoyyad` does not answer, and `LOG_FAILED` when its log did not open.
+Root reads every account's connections; any other account reads only its own, and another account's connection answers `CONNECTION_NOT_FOUND`, as one that is not there does. `show-other-users` on lets a person or a script read every account's. An AI agent reads only while `agent-read` is on (the default), and only its own account's unless it runs as root. On Linux `zoyyad` looks at the processes above each caller, up to the first process of the system, for an AI agent; a caller whose processes it could not all read counts as one that may be an agent. On macOS, where the sensor is Coming soon and no connection is recorded yet, `zoyyad` does not look at those processes, so there it takes every caller for one that may be an agent: `show-other-users` changes nothing, and `agent-read` off stops every caller, root too. The same holds for the bytes of `connection traffic list`. `connection list`, `connection show` and `connection traffic list` answer `SERVICE_UNREACHABLE` when `zoyyad` does not answer, and `LOG_FAILED` when its log did not open.
 
 ## The record of changes
 

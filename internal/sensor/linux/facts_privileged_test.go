@@ -46,15 +46,14 @@ func localityHelper() error {
 	if ip == "" {
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"missing": "no ip program"})
 	}
-	// A dummy link, or where the kernel has none, one end of a veth pair.
+	// A dummy link, or where the kernel has none, as the cilium/ci-kernels
+	// images, a VXLAN link: the routes only need a link that is up, and
+	// nothing is sent on it.
 	if out, err := exec.Command(ip, "link", "add", "z0", "type", "dummy").CombinedOutput(); err != nil {
-		vout, verr := exec.Command(ip, "link", "add", "z0", "type", "veth", "peer", "name", "z1").CombinedOutput()
+		vout, verr := exec.Command(ip, "link", "add", "z0", "type", "vxlan", "id", "42", "dstport", "4789").CombinedOutput()
 		if verr != nil {
 			return json.NewEncoder(os.Stdout).Encode(map[string]string{"missing": "dummy link: " +
-				string(bytes.TrimSpace(out)) + "; veth pair: " + string(bytes.TrimSpace(vout))})
-		}
-		if out, err := exec.Command(ip, "link", "set", "z1", "up").CombinedOutput(); err != nil {
-			return fmt.Errorf("ip link set z1 up: %w: %s", err, bytes.TrimSpace(out))
+				string(bytes.TrimSpace(out)) + "; VXLAN link: " + string(bytes.TrimSpace(vout))})
 		}
 	}
 	for _, args := range [][]string{
@@ -95,7 +94,7 @@ func TestFactsLocality(t *testing.T) {
 	}
 	var missing struct{ Missing string }
 	if json.Unmarshal(out, &missing) == nil && missing.Missing != "" {
-		skipWithout(t, "dummy", missing.Missing)
+		skipWithout(t, "link", missing.Missing)
 	}
 	var got map[string]rules.Locality
 	if err := json.Unmarshal(out, &got); err != nil {
