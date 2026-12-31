@@ -40,7 +40,7 @@ Coming soon: the mode that asks, questions for unknown connections, `zoyya run`,
 
 | System | What runs | How to get it |
 |---|---|---|
-| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)) |
+| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)), also [with mise](#with-mise) |
 | macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service install` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
 | Windows, amd64 and arm64 | The command line only: `zoyya` builds for amd64 and arm64 in CI. The sensor is Coming soon: `zoyya doctor` says so | Build from source ([Build](#build)); no release archive yet |
 
@@ -203,6 +203,22 @@ The second line copies the two programs to a folder only root can change, since 
 `@latest` is the newest release that is not a candidate. Such a build differs from a release package: `zoyya version` says `dev`, not the release; the country database is not there; and it has no build provenance to verify, only Go's own checksum database.
 
 Two things depend on the release you get. In v0.4.3 `zoyya connection list --group country` answers Coming soon; from the next release on it runs, and without the database every country is `unknown`. v0.4.3 was tested on Linux only; from the next release on the first line also builds the command line on macOS and Windows (see [Platforms](#platforms)).
+
+### With mise
+
+[mise](https://mise.jdx.dev) installs the newest release from its archive on Linux, amd64 and arm64, with no plugin. Then install the service from it, as from an archive:
+
+```
+mise use -g github:sgnd/zoyya
+sudo install -D -t /root/zoyya "$(mise which zoyya)" "$(mise which zoyyad)"
+sudo /root/zoyya/zoyya service install
+```
+
+mise checks the archive's SHA-256 sum and, by default, its build provenance. The first line alone gives you the command line; nothing is recorded or blocked until the service runs. The second line copies the two programs to a folder only root can change, for the reason given under [With go install](#with-go-install).
+
+`mise upgrade` replaces only mise's own copy: run the last two lines again after it, and `zoyyad` restarts on the new files. Release candidates are left out. There is no archive for macOS or Windows, so mise installs nothing there.
+
+asdf installs a tool only through a plugin, and Zoyya has none.
 
 ### The person check
 
