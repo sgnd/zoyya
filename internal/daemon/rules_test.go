@@ -226,7 +226,7 @@ func TestRuleEditTiers(t *testing.T) {
 	// A person at a terminal says yes at the person check.
 	h := start(t, f.config(func(c *Config) { c.Person = &fakePerson{yes: true} }), nil)
 	d := decodeData[api.RuleWriteData](t, h.mustCall(editReq(true, "1", map[string]string{"note": "a shell tool", "protected": "true"})))
-	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note '' --protected false" {
+	if d.Undo[0] != "sudo zoyya rule edit deny-curl --note '' --protected false --yes" {
 		t.Fatalf("undo %q", d.Undo)
 	}
 	for _, fields := range []map[string]string{{"host": "example.org"}, {"off": "true"}, {"action": "allow"}} {

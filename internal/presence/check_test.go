@@ -446,8 +446,8 @@ func TestPlainText(t *testing.T) {
 	if got := plainText("a\nb\x1b[31mc\u2028"); got != "a?b?[31mc?" {
 		t.Fatalf("%q", got)
 	}
-	long := strings.Repeat("é", maxText) // 2 bytes each
-	if got := plainText(long); len(got) > maxText || !strings.HasPrefix(long, got) {
+	long := strings.Repeat("é", MaxText) // 2 bytes each
+	if got := plainText(long); len(got) > MaxText || !strings.HasPrefix(long, got) {
 		t.Fatalf("cut to %d bytes, a whole character: %v", len(got), strings.HasPrefix(long, got))
 	}
 }

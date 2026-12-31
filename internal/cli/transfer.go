@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/ruleformat"
@@ -98,7 +100,8 @@ func runExport(c call) (Result, *out.Error) {
 }
 
 // runImport reads a file of rules and asks zoyyad to add them. zoyyad
-// checks each rule again, and the import is for a person.
+// checks each rule again, and the import is for a person. zoyyad's own
+// config file with parts of a hand edit held is applied whole instead.
 func runImport(c call) (Result, *out.Error) {
 	names, oe := c.names(1, 1, "the file to read")
 	if oe != nil {
@@ -115,6 +118,11 @@ func runImport(c call) (Result, *out.Error) {
 		return Result{}, out.Usage("--format takes zoyya, lsrules or lulu")
 	}
 	path := names[0]
+	if format == ruleformat.Zoyya {
+		if held := c.heldFile(path); held != "" {
+			return c.importHeld(held)
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return Result{}, out.Errf(out.CodeUsage, "name a file you can read", "cannot read %.256q", path)
@@ -160,6 +168,67 @@ func runImport(c call) (Result, *out.Error) {
 	}
 	return Result{Data: a.resp.Data, WouldNeed: a.resp.Meta.WouldNeed,
 		Warnings: append(warnings, a.resp.Meta.Warnings...), Text: text}, nil
+}
+
+// heldFile is the name of zoyyad's own config file at path when parts of a
+// hand edit of it are held: the file of the import command that `config
+// show` prints. "" for every other file, also a backup of the same name.
+// A zoyyad that does not answer is reported by the import that follows.
+func (c call) heldFile(path string) string {
+	name := filepath.Base(path)
+	if name != config.RulesFile && name != config.SettingsFile {
+		return ""
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	// zoyyad names its folder with the links resolved. The file itself may
+	// be gone: removing it is a hand edit too.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		abs = filepath.Join(dir, name)
+	}
+	a := c.ask("config show", nil, false, readTimeout)
+	var d config.ShowData
+	if a.err != nil || decodeData(a.resp, &d) != nil {
+		return ""
+	}
+	for _, f := range d.Files {
+		if f.Name == name && len(f.Held) > 0 && f.Import == "sudo zoyya import "+abs {
+			return name
+		}
+	}
+	return ""
+}
+
+// importHeld asks zoyyad to apply the held parts of its own file name. It
+// sends no content: zoyyad reads the file itself.
+func (c call) importHeld(name string) (Result, *out.Error) {
+	a := c.ask("import", api.ImportArgs{Held: name}, c.in.flags["dry-run"] == "true", changeTimeout)
+	if a.err != nil {
+		return Result{}, a.err
+	}
+	var d api.ImportData
+	if oe := decodeData(a.resp, &d); oe != nil {
+		return Result{}, oe
+	}
+	verb := "applied"
+	if d.DryRun {
+		verb = "would be applied"
+	}
+	var b strings.Builder
+	for _, p := range d.Held {
+		fmt.Fprintf(&b, "held part of %s %s: %s\n", name, verb, plain(p))
+	}
+	b.WriteString(writeText("import", d.RuleWriteData, a.resp.Meta.WouldNeed))
+	for _, p := range d.NoUndo {
+		fmt.Fprintf(&b, "no command undoes: %s\n", plain(p))
+	}
+	if d.Waits != nil {
+		b.WriteString(waitText(*d.Waits) + "\n")
+	}
+	b.WriteString(strictText(d.Strict))
+	return Result{Data: a.resp.Data, WouldNeed: a.resp.Meta.WouldNeed, Warnings: a.resp.Meta.Warnings, Text: b.String()}, nil
 }
 
 func skipWarnings(skipped []ruleformat.Skip) []string {
