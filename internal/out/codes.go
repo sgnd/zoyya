@@ -48,6 +48,7 @@ const (
 	// LockoutDenied: a strict mode would cut the tunnel the caller's own
 	// session comes in over; the hint names the allow rule or the way.
 	LockoutDenied Code = "LOCKOUT_DENIED"
+	SkillFailed   Code = "SKILL_FAILED" // the agent skill cannot be read, written or removed in the home folder
 
 	// Exit 6: an approval is needed.
 	AdminRequired   Code = "ADMIN_REQUIRED"
@@ -72,6 +73,9 @@ const (
 	// ManagedOutdated: a managed policy's version is not higher than the held
 	// one, or it was issued before the time floor; the held policy stays.
 	ManagedOutdated Code = "MANAGED_OUTDATED"
+	// SkillExists: a file zoyya did not write, or one changed since, is where
+	// the agent skill goes; it stays as it is.
+	SkillExists Code = "SKILL_EXISTS"
 )
 
 // CodeInfo is one row of the catalog.
@@ -94,6 +98,7 @@ var catalog = []CodeInfo{
 	{ServiceUnreachable, ExitUnreachable}, {ListUnreachable, ExitUnreachable}, {ManagedUnreachable, ExitUnreachable},
 
 	{ServiceDenied, ExitDenied}, {ListFailed, ExitDenied}, {LogFailed, ExitDenied}, {LockoutDenied, ExitDenied},
+	{SkillFailed, ExitDenied},
 
 	{AdminRequired, ExitApproval}, {NeedsPerson, ExitApproval}, {ProtectedTarget, ExitApproval},
 	{PolicyBlocked, ExitApproval}, {SafetySetting, ExitApproval}, {ConfirmRequired, ExitApproval},
@@ -102,7 +107,7 @@ var catalog = []CodeInfo{
 	{ServiceTimeout, ExitTimeout}, {RollbackTimeout, ExitTimeout},
 
 	{RuleExists, ExitConflict}, {ProfileExists, ExitConflict}, {RuleInUse, ExitConflict}, {RuleChanged, ExitConflict},
-	{ManagedOutdated, ExitConflict},
+	{ManagedOutdated, ExitConflict}, {SkillExists, ExitConflict},
 }
 
 var exitOf = func() map[Code]int {

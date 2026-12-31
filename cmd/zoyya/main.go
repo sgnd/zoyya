@@ -38,6 +38,7 @@ func runWith(args []string, stdout, stderr io.Writer, sock socket) int {
 		Daemon:           sock.do,
 		Service:          serviceManager(),
 		Admin:            func() bool { return os.Geteuid() == 0 },
+		Home:             personHome,
 		PersonAgent:      personAgent,
 		Interrupt: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)

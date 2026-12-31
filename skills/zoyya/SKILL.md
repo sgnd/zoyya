@@ -50,6 +50,7 @@ it. Installing is theirs.
 | `zoyya audit check` | Whether the record of changes was altered |
 | `zoyya export FILE` | The rules to a new file |
 | `zoyya service read` | The log of `zoyyad` itself |
+| `zoyya agent skill install` | Writes this skill again, for example after an update of Zoyya; `--dry-run` names the files, `uninstall` removes them |
 | `zoyya service management show -o json` | Who manages this device, what is locked, its device key and the limits |
 | `zoyya service management status -o json` | The held policy, its age and the last fetch; `check` fails when it is stale |
 
@@ -148,6 +149,4 @@ them:
 - The flag `--denied` of `connection list`.
 - Recordings (`zoyya connection capture start`).
 - `zoyya run`, profiles, rule groups, host lists, `zoyya dns status`.
-- Installing this skill for an agent (`zoyya agent skill install`) and the
-  MCP server (`zoyya agent mcp start`). Until then copy this file into the
-  agent's skill folder by hand.
+- The MCP server (`zoyya agent mcp start`).
