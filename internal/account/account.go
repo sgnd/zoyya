@@ -27,6 +27,9 @@ type Range struct {
 	Owner ID
 	Start uint64
 	Count uint64
+	// Root: root owns the range. Owner is then the range's own account, as
+	// for an owner that is not known.
+	Root bool
 }
 
 // Table maps uids to accounts from /etc/passwd and /etc/subuid. It reads
@@ -59,10 +62,7 @@ func (a *Table) Of(uid uint32, now time.Time) ID {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.read.IsZero() || now.Sub(a.read) >= reloadAfter || now.Before(a.read) {
-		a.ranges = Load(a.passwd, a.subuid)
-		a.read = now
-	}
+	a.reload(now)
 	return In(a.ranges, uid)
 }
 
@@ -80,24 +80,53 @@ func (a *Table) UID(name string) (uid uint32, ok bool) {
 }
 
 // Login is the user id of the login uid counts as: the owner of the range of
-// /etc/subuid that holds it, or uid itself, also when the range's owner has
-// no user id known here.
-func (a *Table) Login(uid uint32, now time.Time) uint32 {
-	id := a.Of(uid, now)
-	if id&RangeBit != 0 {
-		return uid
+// /etc/subuid that holds it, or uid itself outside every range. known is
+// false when the owner cannot be told: the range names a login that is not
+// in /etc/passwd, or ranges of two owners hold uid. A range of root is known
+// and gives uid itself: containers of the system count as nobody's login.
+func (a *Table) Login(uid uint32, now time.Time) (login uint32, known bool) {
+	if uid == 0 {
+		return 0, true
 	}
-	return uint32(id)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reload(now)
+	login, known = uid, true
+	found := false
+	for _, r := range a.ranges {
+		if u := uint64(uid); u < r.Start || u-r.Start >= r.Count {
+			continue
+		}
+		owner := uid
+		switch {
+		case r.Root:
+		case r.Owner&RangeBit != 0:
+			return uid, false
+		default:
+			owner = uint32(r.Owner)
+		}
+		if found && owner != login {
+			return uid, false
+		}
+		login, found = owner, true
+	}
+	return login, true
+}
+
+// reload reads the ranges again when they are older than reloadAfter. The
+// caller holds a.mu.
+func (a *Table) reload(now time.Time) {
+	if a.read.IsZero() || now.Sub(a.read) >= reloadAfter || now.Before(a.read) {
+		a.ranges = Load(a.passwd, a.subuid)
+		a.read = now
+	}
 }
 
 // Ranges are the ranges of the table as read at now, a copy.
 func (a *Table) Ranges(now time.Time) []Range {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.read.IsZero() || now.Sub(a.read) >= reloadAfter || now.Before(a.read) {
-		a.ranges = Load(a.passwd, a.subuid)
-		a.read = now
-	}
+	a.reload(now)
 	return slices.Clone(a.ranges)
 }
 
@@ -165,11 +194,12 @@ func ParseSubuid(r io.Reader, names map[string]uint32) []Range {
 		} else if uid, err := strconv.ParseUint(f[0], 10, 32); err == nil {
 			owner = ID(uid)
 		}
-		if owner == 0 {
+		root := owner == 0
+		if root {
 			// A range never counts as root, so it cannot take root's place.
 			owner = RangeBit | ID(start)
 		}
-		out = append(out, Range{Owner: owner, Start: start, Count: count})
+		out = append(out, Range{Owner: owner, Start: start, Count: count, Root: root})
 	}
 	return out
 }

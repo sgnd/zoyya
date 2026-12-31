@@ -23,7 +23,7 @@ func agentTable(t *testing.T) *account.Table {
 	t.Helper()
 	dir := t.TempDir()
 	passwd, subuid := filepath.Join(dir, "passwd"), filepath.Join(dir, "subuid")
-	for path, text := range map[string]string{passwd: "agent:x:1001:1001::/h:/bin/sh\n", subuid: "agent:200000:65536\n"} {
+	for path, text := range map[string]string{passwd: "agent:x:1001:1001::/h:/bin/sh\n", subuid: "agent:200000:65536\ngone:300000:65536\nroot:400000:65536\n"} {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -77,10 +77,14 @@ func TestDecideByAccount(t *testing.T) {
 		{"deny, another account", "deny", rules.ModeSilentAllow, ev(1000), sensor.Accept},
 		{"deny, root", "deny", rules.ModeSilentAllow, ev(0), sensor.Accept},
 		{"deny, a container of the account", "deny", rules.ModeSilentAllow, ev(200005), sensor.Drop},
+		{"deny, a container of an owner not known", "deny", rules.ModeSilentAllow, ev(300005), sensor.Drop},
+		{"deny, a container of the system", "deny", rules.ModeSilentAllow, ev(400005), sensor.Accept},
 		{"deny, not known", "deny", rules.ModeSilentAllow, unknown, sensor.Drop},
 		{"allow, the account", "allow", rules.ModeSilentDeny, ev(1001), sensor.Accept},
 		{"allow, another account", "allow", rules.ModeSilentDeny, ev(1000), sensor.Drop},
 		{"allow, a container of the account", "allow", rules.ModeSilentDeny, ev(200005), sensor.Drop},
+		{"allow, a container of an owner not known", "allow", rules.ModeSilentDeny, ev(300005), sensor.Drop},
+		{"allow, a container of the system", "allow", rules.ModeSilentDeny, ev(400005), sensor.Drop},
 		{"allow, not known", "allow", rules.ModeSilentDeny, unknown, sensor.Drop},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -122,6 +126,9 @@ func TestRuleCreateAndEditByAccount(t *testing.T) {
 	for _, v := range []string{"bob", "-1", "01001", "4294967295", "99999999999"} {
 		wantCode(t, h.mustCall(createReq(true, map[string]string{"account": v, "host": "a.example", "action": "deny"})), out.RuleInvalid)
 	}
+	// An empty account on create is a value that went missing, not a rule for
+	// every account; on edit it clears the field (above).
+	wantCode(t, h.mustCall(createReq(true, map[string]string{"account": "", "host": "a.example", "action": "deny"})), out.CodeUsage)
 	if f.read(config.RulesFile) != before {
 		t.Fatal("a refused change wrote rules.toml")
 	}

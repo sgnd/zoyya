@@ -363,6 +363,10 @@ type Connection struct {
 	// container; one that allows or hides reads UID alone.
 	UID, Login uint32
 	UIDKnown   bool
+	// LoginUnknown tells that UID is a subordinate id whose login the
+	// platform cannot tell. A rule by account that holds back or notifies
+	// then matches as for any fact that is not known.
+	LoginUnknown bool
 	// Host is the name seen for the remote end, "" when it is not known.
 	Host string
 	// NoHost tells that the remote end is known to have no name. When it is

@@ -85,8 +85,8 @@ work around it.
 
 A rule names a program (`--program`), a destination (`--host`, `--ip` or
 `--net`), `--port`, `--protocol` and `--action`. `--account NAME` limits
-it to one user account. `--expires 2h` makes it
-temporary. Check it worked with `zoyya connection list --denied --since 5m -o json`.
+it to one user account; a deny by account also stops connections whose
+account is not known. `--expires 2h` makes it temporary. Check it worked with `zoyya connection list --denied --since 5m -o json`.
 
 ## Tiers: you may tighten, only a person may loosen
 

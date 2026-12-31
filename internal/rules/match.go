@@ -531,6 +531,8 @@ func (r *compiled) accountMatches(c *Connection) fit {
 		return blind
 	case c.UID == r.uid:
 		return fitYes
+	case c.LoginUnknown:
+		return blind
 	case c.Login == r.uid && blind != fitNo:
 		return fitYes
 	}

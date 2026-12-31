@@ -69,7 +69,8 @@ func (o *Observer) outcome(ev sensor.Event) names.Outcome {
 func (o *Observer) connection(ev sensor.Event) rules.Connection {
 	c := build(ev, o.Facts)
 	if c.UIDKnown && o.Accounts != nil {
-		c.Login = o.Accounts.Login(c.UID, time.Now())
+		login, known := o.Accounts.Login(c.UID, time.Now())
+		c.Login, c.LoginUnknown = login, !known
 	}
 	return c
 }

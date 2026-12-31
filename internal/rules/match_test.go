@@ -820,6 +820,9 @@ func blankFacts(r *rand.Rand, c *Connection) {
 	if r.Intn(4) == 0 {
 		c.UIDKnown = false
 	}
+	if c.UID == 100999 && r.Intn(2) == 0 {
+		c.Login, c.LoginUnknown = c.UID, true
+	}
 	if r.Intn(4) == 0 {
 		c.Direction = pickOf(r, []Direction{DirectionAny, DirectionIn + 1})
 	}
@@ -1173,6 +1176,16 @@ func TestMatchAccountOfASubordinateUserID(t *testing.T) {
 		d := matcherFor(t, ruleDoc("account = \"1000\"\naction = \""+action+"\"")).Match(Query{}, c)
 		if got := d.Matched || d.Hide || d.Notify; got != want || d.Unknown {
 			t.Errorf("%s: %+v, want a match %v", action, d, want)
+		}
+	}
+	// With the login not known, the rules that hold back or notify match, as
+	// for every fact that is not known.
+	u := c
+	u.Login, u.LoginUnknown = u.UID, true
+	for action, want := range map[string]bool{"allow": false, "deny": true, "ask": true, "hide": false, "notify": true} {
+		d := matcherFor(t, ruleDoc("account = \"1000\"\naction = \""+action+"\"")).Match(Query{}, u)
+		if got := d.Matched || d.Hide || d.Notify; got != want || (d.Matched && (!d.Unknown || d.Verdict != ActionDeny)) {
+			t.Errorf("%s, login not known: %+v, want a match %v", action, d, want)
 		}
 	}
 	// A rule by the subordinate id itself matches it alone.

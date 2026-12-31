@@ -270,6 +270,9 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	if a.Fields, oe = s.withAccount(a.Fields); oe != nil {
 		return Need{}, oe
 	}
+	if v, ok := a.Fields["account"]; ok && v == "" {
+		return Need{}, out.Usage("--account is empty").WithHint("give a login name or a user id, or leave --account out for every account")
+	}
 	if _, ok := a.Fields["off"]; ok {
 		return Need{}, out.Usage("--off is a flag of rule edit").WithHint("see the fields with `zoyya schema`")
 	}
