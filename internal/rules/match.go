@@ -610,7 +610,9 @@ func (r *compiled) namedOrGrouped(p *Program) fit {
 // namedAndPinned reads the program of a rule and its identity pin against a
 // program. A pin to a signer or a hash that the program's facts cannot show
 // is read like an unknown program: a rule that holds back matches by the
-// program alone.
+// program alone. So it does when the file has another hash: whoever can
+// replace the file must not get out of a deny that way. The pin to a hash
+// only ever narrows a rule that lets pass or hides.
 func (r *compiled) namedAndPinned(p *Program) fit {
 	a := r.ref.Rule.Action
 	named := sameProgram(r.ref.Rule.Program, p, a)
@@ -623,7 +625,11 @@ func (r *compiled) namedAndPinned(p *Program) fit {
 		}
 		return fitNo
 	}
-	return both(named, r.pin(p))
+	pin := r.pin(p)
+	if pin == fitNo && r.idKind == 'h' && notKnown(a) != fitNo {
+		pin = fitYes
+	}
+	return both(named, pin)
 }
 
 // pin reads the identity pin of a rule against a program. A pin to a signer

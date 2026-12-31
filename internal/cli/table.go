@@ -65,7 +65,7 @@ var rows = []row{
 	{"export", v030, "FILE", "Write your rules to a new file", []string{"only", "kind"},
 		[]string{"zoyya export rules-backup.toml", "zoyya export rules-backup.toml --only rules --kind user"}},
 	{"import", v030, "FILE", "Add a file's rules, or apply a held hand edit (person only)", []string{"format", "only"},
-		[]string{"zoyya import rules-backup.toml", "zoyya import list.lsrules --format lsrules --dry-run", "zoyya import lulu-rules.json --format lulu"}},
+		[]string{"zoyya import rules-backup.toml", "zoyya import list.lsrules --format lsrules --dry-run", "zoyya import lulu-rules.json --format lulu", "zoyya import opensnitch-rules.json --format opensnitch"}},
 	{"update", v060, "", "Update Zoyya to the newest version", nil,
 		[]string{"zoyya update", "zoyya update --dry-run"}},
 	{"version", v010, "", "Show the zoyya version", nil,

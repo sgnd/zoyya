@@ -263,6 +263,8 @@ type Rule struct {
 	// Children makes Program cover the programs it started.
 	Children bool
 	// Identity pins the program: "signer:<name>" or "sha256:<64 hex digits>".
+	// A hash limits an allow or hide alone: a deny, ask or notify holds for
+	// the program at its path also after its file changed.
 	Identity string
 	// Signed limits a rule for any program to programs with a valid signature.
 	Signed bool

@@ -75,7 +75,7 @@ var longs = map[string]string{
 	"request shell": "Opens a screen that shows each waiting question as it comes and takes your answer.",
 
 	"rule create": "Adds a rule after your other rules and prints the command that removes it again. " +
-		"The flags say which program it is about, where the connection goes and what `--action` to take. `--account` limits it to one user account, and `--expires` makes it temporary. " +
+		"The flags say which program it is about, where the connection goes and what `--action` to take. `--account` limits it to one user account, `--identity sha256:` with the hash of the program's file ends an allow when that file changes, and `--expires` makes it temporary. " +
 		ruleSoon + " So is `--connection`.",
 	"rule edit": "Changes only the fields you name and prints the command that puts the rule back. NAME is the number or the id of the rule. " +
 		"`--off` switches it off, `--off=false` on again. " + ruleSoon,

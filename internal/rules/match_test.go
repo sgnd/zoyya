@@ -89,7 +89,7 @@ func TestMatchAttributes(t *testing.T) {
 		{"identity signer on an unsigned program", "program = \"/usr/bin/curl\"\nidentity = \"signer:Example Corp (ABCDE12345)\"", func(c *Connection) { c.Program.Signature = SignatureNone }, false},
 		{"identity hash", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\"", nil, true},
 		{"identity hash ignores case", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("AB", 32) + "\"", nil, true},
-		{"identity hash other", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("cd", 32) + "\"", nil, false},
+		{"a deny pinned to a hash matches a changed file", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("cd", 32) + "\"", nil, true},
 		{"a deny pinned to a hash matches when the hash is not known", "program = \"/usr/bin/curl\"\nidentity = \"sha256:" + strings.Repeat("ab", 32) + "\"", func(c *Connection) { c.Program.Hash = "" }, true},
 		{"identity with children checks the parent", "program = \"/bin/zsh\"\nchildren = true\nidentity = \"signer:Shell Corp\"", func(c *Connection) {
 			c.Parents = []Program{{Path: "/bin/zsh", Signature: SignatureValid, Signer: "Shell Corp"}}
@@ -508,7 +508,7 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			name:    "hash pin",
 			rule:    "program = \"/usr/bin/curl\"\nidentity = \"" + curlHash + "\"",
 			match:   func(c *Connection) {},
-			other:   func(c *Connection) { c.Program.Hash = strings.Repeat("cd", 32) },
+			other:   func(c *Connection) { c.Program.Path = "/usr/bin/wget" },
 			unknown: func(c *Connection) { c.Program.Hash = "" },
 		},
 		{
@@ -543,7 +543,7 @@ func TestMatchUnknownProgramFactOnlyTightens(t *testing.T) {
 			name:    "children, hash of a parent not known",
 			rule:    "program = \"/opt/x\"\nchildren = true\nidentity = \"" + curlHash + "\"",
 			match:   parents(true, Program{Path: "/opt/x", Hash: strings.Repeat("ab", 32)}),
-			other:   parents(true, Program{Path: "/opt/x", Hash: strings.Repeat("cd", 32)}),
+			other:   parents(true, Program{Path: "/opt/y", Hash: strings.Repeat("ab", 32)}),
 			unknown: parents(true, Program{Path: "/opt/x"}),
 		},
 		{
