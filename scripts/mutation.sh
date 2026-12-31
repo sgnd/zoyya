@@ -26,8 +26,11 @@
 # selections, the Go version and MUTANT_FORMAT. A kept result counts only
 # while the whole key matches; a stopped run resumes from it. Only a clear
 # result is kept: killed (a test failed), lived (all passed) or not viable
-# (the mutant does not build). A test run that ends any other way (a signal,
-# a test timeout) is reported as unclear and not kept.
+# (the log has a compiler error at a file and line). A run that ends any
+# other way (a signal, a test timeout, a build that failed for another
+# reason) is reported as unclear and not kept. A kept file that holds
+# anything but one of those results is ignored, and its mutant runs again.
+# Mutants run without vet, so a vet finding does not stand in for a test.
 #
 # Environment:
 #   MUTATION_KEEP       where kept results live (default
@@ -36,13 +39,15 @@
 #   MUTATION_DIR        scratch folder; the report folder is made in it
 #   MUTATION_OUT        file for the mutants that lived or were unclear, one a
 #                       line (default survivors.txt in the report folder)
-#   MUTATION_QUIET      1: print counts only, never the name of a mutant
+#   MUTATION_QUIET      any value but empty or 0: print counts only, never the
+#                       name of a mutant
 #
 # The run uses its own GOCACHE in a temporary folder and removes it at the end.
-# Exit codes: 0 every mutant killed or not viable, 1 a mutant lived or was
-# unclear, 2 usage or a named file without mutants, 3 time limit, 6 a baseline fails, 8 a mutant text is not
+# Exit codes: 0 killed plus not viable equals the number of mutants, 1 it does
+# not (one lived, was unclear or has no result), 2 usage or a named file
+# without mutants, 3 time limit, 6 a baseline fails, 8 a mutant text is not
 # found once, 9 the source copy is not clean after, 10 all that ran is killed
-# but a changed target needs Linux, 130 stopped by a signal.
+# or not viable but a target needs Linux, 130 stopped by a signal.
 set -eu
 
 usage() { echo "usage: mutation.sh <commit> <base> [--measure] | mutation.sh [--files] <target.go>..." >&2; exit 2; }
@@ -58,13 +63,13 @@ else
   COMMIT=${1:-}; BASE=${2:-}
   [ -n "$COMMIT" ] && [ -n "$BASE" ] || usage
 fi
-MUTANT_FORMAT=2
+MUTANT_FORMAT=3
 MEASURE_N=10
 REPO=$(git rev-parse --show-toplevel)
 KEEP=${MUTATION_KEEP:-${XDG_CACHE_HOME:-$HOME/.cache}/zoyya-mutation}
 LIMIT_MIN=${MUTATION_LIMIT:-120}
 case $LIMIT_MIN in ''|*[!0-9]*) echo "MUTATION_LIMIT must be a whole number of minutes" >&2; exit 2 ;; esac
-QUIET=${MUTATION_QUIET:-0}
+case ${MUTATION_QUIET:-0} in 0) QUIET=0 ;; *) QUIET=1 ;; esac
 if [ -n "${MUTATION_DIR:-}" ]; then
   mkdir -p "$MUTATION_DIR"; OUT=$(mktemp -d "$(cd "$MUTATION_DIR" && pwd)/run.XXXXXX")
 else
@@ -81,7 +86,7 @@ trap 'cleanup; echo "STOPPED: signal"; exit 130' INT TERM
 START=$(date +%s)
 command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
 mkdir -p "$KEEP"
-# say: a line of the report, also printed unless MUTATION_QUIET is 1.
+# say: a line of the report, also printed unless the run is quiet.
 say() { echo "$1" >> "$OUT/summary.txt"; [ "$QUIET" = 1 ] || echo "$1"; }
 say "report folder: $OUT"
 say "$(go version)"
@@ -137,6 +142,25 @@ filekey() {
 }
 keydir() { echo "$KEEP/$(echo "$1" | tr / -)-$(filekey "$1")"; }
 
+# kept file pkgs: the result a kept file holds, or nothing when there is none
+# or it is not exactly one of the known results.
+kept() {
+  [ -f "$1" ] || return 0
+  k=$(cat "$1")
+  case $k in lived|not-viable) echo "$k"; return 0 ;; esac
+  for p in $(echo "$2" | tr ',' ' '); do
+    if [ "$k" = "killed($p)" ]; then echo "$k"; fi
+  done
+}
+
+# compile_error log: the build failed on a compiler error at a file and line,
+# not because the compiler was stopped or could not write.
+compile_error() {
+  grep -q -e '\[build failed\]' -e '\[setup failed\]' "$1" &&
+    grep -q '^[^ :]*\.go:[0-9][0-9]*:[0-9][0-9]*: ' "$1" &&
+    ! grep -q -e 'signal: ' -e 'no space left' -e 'internal compiler error' "$1"
+}
+
 # stopped id: a mutant's text is not in its file once.
 stopped() {
   if [ "$QUIET" = 1 ]; then echo "STOPPED: a mutant text not found once" >&2; else echo "STOPPED: $1 text not found once" >&2; fi
@@ -158,9 +182,9 @@ PY
   status=lived
   for p in $(echo "$pkgs" | tr ',' ' '); do
     log="$OUT/mutant-$id-$p.txt"; rc=0
-    go test -count=1 -timeout 300s -run "$(pkgrun "$p")" "./internal/$p/" > "$log" 2>&1 || rc=$?
+    go test -vet=off -count=1 -timeout 300s -run "$(pkgrun "$p")" "./internal/$p/" > "$log" 2>&1 || rc=$?
     [ "$rc" -eq 0 ] && continue
-    if grep -q -e '\[build failed\]' -e 'setup failed' "$log"; then status=not-viable
+    if [ "$rc" -eq 1 ] && compile_error "$log"; then status=not-viable
     elif [ "$rc" -eq 1 ] && grep -q '^--- FAIL' "$log" && ! grep -q 'test timed out' "$log"; then status="killed($p)"
     else status=unclear; fi
     break
@@ -185,15 +209,16 @@ record() {
 if [ "$MODE" = "--measure" ]; then
   for f in $TARGETS; do
     d=$(keydir "$f"); mkdir -p "$d"
-    n=$(grep -c "^[^|]*|$f|" "$OUT/mutants.txt"); ran=0; t0=$(date +%s)
+    n=$(grep -c "^[^|]*|$f|" "$OUT/mutants.txt"); ran=0; have=0; t0=$(date +%s)
     grep "^[^|]*|$f|" "$OUT/mutants.txt" > "$OUT/file-mutants.txt"
     while IFS='|' read -r id mf pkgs from to; do
-      [ -f "$d/$id" ] && continue
-      [ "$ran" -ge "$MEASURE_N" ] && break
+      if [ -n "$(kept "$d/$id" "$pkgs")" ]; then have=$((have + 1)); continue; fi
+      [ "$ran" -ge "$MEASURE_N" ] && continue
       record "$id" "$mf" "$(run_mutant "$id" "$mf" "$pkgs" "$from" "$to")"
       ran=$((ran + 1))
+      if [ -n "$(kept "$d/$id" "$pkgs")" ]; then have=$((have + 1)); fi
     done < "$OUT/file-mutants.txt"
-    left=$(( n - $(find "$d" -type f | wc -l) ))
+    left=$((n - have))
     if [ "$ran" -eq 0 ]; then say "estimate $f: $n mutants, $left to run (nothing measured)"; continue; fi
     sec=$(( ($(date +%s) - t0) / ran ))
     say "estimate $f: $n mutants, $left to run, $sec s per mutant (measured on $ran), about $(( left * sec )) s"
@@ -211,8 +236,9 @@ counts() {
 # The run: one mutant at a time; kept results are reused while the key holds.
 while IFS='|' read -r id f pkgs from to; do
   d=$(keydir "$f"); mkdir -p "$d"
-  if [ -f "$d/$id" ]; then
-    st=$(cat "$d/$id"); echo "$id $st $f (kept)" >> "$OUT/results.txt"; survivor "$id" "$f" "$st"; continue
+  st=$(kept "$d/$id" "$pkgs")
+  if [ -n "$st" ]; then
+    echo "$id $st $f (kept)" >> "$OUT/results.txt"; survivor "$id" "$f" "$st"; continue
   fi
   if [ $(( ($(date +%s) - START) / 60 )) -ge "$LIMIT_MIN" ]; then
     counts; echo "STOPPED: at the limit of $LIMIT_MIN minutes, $(wc -l < "$OUT/mutants.txt" | tr -d ' ') mutants in all"; exit 3
@@ -224,5 +250,7 @@ git diff --quiet || { echo "STOPPED: the source copy is not clean after the run"
 counts
 say "time: $(( $(date +%s) - START )) s"
 say "DONE: report in $OUT"
-[ ! -s "$SURVIVORS" ] || exit 1
+total=$(wc -l < "$OUT/mutants.txt")
+passed=$(( $(count ' killed(') + $(count ' not-viable ') ))
+[ "$passed" -eq "$total" ] && [ "$(wc -l < "$OUT/results.txt")" -eq "$total" ] || exit 1
 [ "$NEEDS_LINUX" -eq 0 ] || exit 10
