@@ -9,6 +9,18 @@ type Flag struct {
 	Meaning string
 }
 
+// listForm ends the help of every list flag: a flag is given once, so the
+// values of a list go into one word.
+const listForm = "; separate several with commas: a,b"
+
+// usage is the help of the flag: its meaning and, for a list, the comma form.
+func (f Flag) usage() string {
+	if f.Type == "list" {
+		return f.Meaning + listForm
+	}
+	return f.Meaning
+}
+
 // globalFlags are accepted by every command. The three approval flags carry
 // a person's yes; no other flag may do what they do.
 var globalFlags = []string{"output", "help", "yes", "allow-dangerous", "reveal"}
@@ -35,7 +47,7 @@ var flagDefs = []Flag{
 	{"dry-run", "", "bool", "print the change and the approvals it needs, change nothing"},
 	{"kind", "", "list", "which kind of rule or list"},
 	{"only", "", "list", "only these parts"},
-	{"group", "", "list", "the grouping of a read, or the rule group of a rule"},
+	{"group", "", "word", "the grouping of a read, or the rule group of a rule"},
 	{"add-group", "", "list", "put these groups in"},
 	{"rm-group", "", "list", "take these groups out"},
 	{"add-profile", "", "list", "put these profiles in"},

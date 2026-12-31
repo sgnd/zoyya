@@ -46,12 +46,8 @@ func runExport(c call) (Result, *out.Error) {
 	if oe := c.onlyRules(); oe != nil {
 		return Result{}, oe
 	}
-	switch kind := c.in.flags["kind"]; kind {
-	case "", "user":
-	case "default", "platform", "third-party", "recent":
-		return Result{}, out.Errf(out.NotBuilt, "leave --kind out, or give --kind user", "--kind %s: Coming soon", kind)
-	default:
-		return Result{}, out.Usage("--kind of export takes user").WithHint("leave --kind out, or give --kind user")
+	if _, oe := c.ruleKind("leave --kind out, or give --kind user"); oe != nil {
+		return Result{}, oe
 	}
 	a := c.ask("rule list", api.RuleListArgs{Kind: "user"}, false, readTimeout)
 	if a.err != nil {
