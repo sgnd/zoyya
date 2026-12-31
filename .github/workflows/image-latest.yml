@@ -1,0 +1,51 @@
+name: image-latest
+
+# Moves `latest` of ghcr.io/sgnd/zoyya to a release's image once that release
+# is published, never while it is a draft. release.yml pushes the image under
+# its version only. packaging/image-latest.sh decides: a candidate, or a
+# patch of an older minor, leaves `latest` where it is. Nothing is built here:
+# the image of the version gets a second tag, after its build provenance is
+# checked. It runs only when the repository variable PUBLISH_IMAGE is "true".
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-latest
+
+jobs:
+  latest:
+    if: vars.PUBLISH_IMAGE == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read      # to read the scripts and the published releases
+      attestations: read  # to check the build provenance
+      packages: write     # to move the tag on GHCR
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/tag-version.sh
+            packaging/image-latest.sh
+          sparse-checkout-cone-mode: false
+      - name: Move latest to the newest published release
+        run: |
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          move=$(packaging/image-latest.sh "$TAG" <<<"$published")
+          if [ "$move" != yes ]; then echo "latest stays: $TAG is not the newest release"; exit 0; fi
+          image=ghcr.io/sgnd/zoyya
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          skopeo inspect --raw "docker://$image:${TAG#v}" >index.json
+          digest=sha256:$(sha256sum index.json | cut -d' ' -f1)
+          gh attestation verify "oci://$image@$digest" --repo sgnd/zoyya --signer-workflow sgnd/zoyya/.github/workflows/release.yml
+          skopeo copy --all --preserve-digests "docker://$image@$digest" "docker://$image:latest"
+          skopeo logout ghcr.io

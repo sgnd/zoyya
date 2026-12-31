@@ -38,26 +38,38 @@ func TestTagVersionMapsReleaseAndCandidateTags(t *testing.T) {
 	}
 }
 
-// packaging/image-tags.sh names the tags of a release's container image: a
-// release candidate, and a patch of an older minor, never move latest.
-func TestImageTagsMoveLatestOnlyForTheNewestRelease(t *testing.T) {
-	for _, c := range []struct{ tag, newest, want string }{
-		{"v0.5.0", "v0.4.3", "0.5.0\nlatest\n"},
-		{"v0.5.0", "v0.5.0", "0.5.0\nlatest\n"}, // the workflow run again
-		{"v0.10.0", "v0.9.9", "0.10.0\nlatest\n"},
-		{"v0.4.4", "v0.5.0", "0.4.4\n"},
-		{"v0.5.0-rc.1", "v0.4.3", "0.5.0-rc.1\n"},
-		{"v0.5.1-rc.2", "v0.5.0", "0.5.1-rc.2\n"},
-	} {
-		out, err := exec.Command("bash", "../../packaging/image-tags.sh", c.tag, c.newest).Output()
-		if err != nil || string(out) != c.want {
-			t.Errorf("%s after %s: %q, %v; want %q", c.tag, c.newest, out, err, c.want)
+// packaging/image-latest.sh decides whether a published release's container
+// image becomes latest: a release candidate, and a patch of an older minor,
+// never do, and a tag that is not published is refused.
+func TestImageLatestMovesOnlyForTheNewestPublishedRelease(t *testing.T) {
+	run := func(tag, published string) (string, int) {
+		cmd := exec.Command("bash", "../../packaging/image-latest.sh", tag)
+		cmd.Stdin = strings.NewReader(published)
+		out, err := cmd.Output()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
 		}
+		return string(out), 0
 	}
-	for _, c := range [][2]string{{"v0.5", "v0.4.3"}, {"v0.5.0", ""}, {"v0.5.0", "null"}, {"v0.5.0", "v0.5.0-rc.1"}} {
-		out, err := exec.Command("bash", "../../packaging/image-tags.sh", c[0], c[1]).Output()
-		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 || len(out) != 0 {
-			t.Errorf("%q: %q, %v, want exit 2 and no tag", c, out, err)
+	for _, c := range []struct {
+		tag, published, want string
+		code                 int
+	}{
+		{"v0.5.0", "v0.5.0\nv0.5.0-rc.1\nv0.4.3\n", "yes\n", 0},
+		{"v0.10.0", "v0.9.9\nv0.10.0\n", "yes\n", 0},
+		{"v0.4.4", "v0.4.4\nv0.5.0\nv0.4.3\n", "no\n", 0},
+		{"v0.4.4", "v0.4.4\nv0.5.0-rc.1\nv0.4.3\n", "yes\n", 0}, // v0.5.0 is not published yet
+		{"v0.5.0-rc.1", "v0.5.0-rc.1\nv0.4.3\n", "no\n", 0},
+		{"v0.5.0-rc.1", "v0.5.0-rc.1\n", "no\n", 0},
+		{"v0.5.0", "v0.4.3\n", "", 2}, // still a draft
+		{"v0.5.0", "", "", 2},
+		{"v0.5", "v0.5\n", "", 2},
+		{"", "v0.4.3\n", "", 2},
+	} {
+		if got, code := run(c.tag, c.published); got != c.want || code != c.code {
+			t.Errorf("%q of %q: %q, exit %d; want %q, exit %d", c.tag, c.published, got, code, c.want, c.code)
 		}
 	}
 }

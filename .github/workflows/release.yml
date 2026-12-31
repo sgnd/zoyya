@@ -17,13 +17,13 @@ name: release
 # id-token and attestations; `release` checks them once more and makes the
 # draft with contents write.
 #
-# The container image of the command line (packaging/image.sh) is built in
-# `build` at every tag. It is attested and pushed to ghcr.io/sgnd/zoyya only
-# when the repository variable PUBLISH_IMAGE is "true": then `attest` signs
-# its digest too, and a fourth job, `image`, which alone holds packages:
-# write, pushes those bytes once the draft exists, with the workflow's own
-# token. packaging/image-tags.sh names its tags; a candidate never moves
-# `latest`.
+# When the repository variable PUBLISH_IMAGE is "true", three more jobs make
+# the container image of the command line from the same files, apart from the
+# others, so a fault there never holds the draft back: `image-build` builds
+# it (packaging/image.sh), `image-attest` signs its digest, and `image`,
+# which alone holds packages: write, pushes it to ghcr.io/sgnd/zoyya under
+# its version once the draft exists, with the workflow's own token. `latest`
+# moves only when the release is published (image-latest.yml).
 #
 # The gate is before the tag: CI on main, the rehearsal jobs included, must
 # be green on the tagged commit. The CI job macos-arm64 must be green there
@@ -54,10 +54,10 @@ jobs:
           # A release builds from a module cache it fills itself, never
           # from one another run saved.
           cache: false
-      - name: Install rpmbuild, buildah and skopeo
+      - name: Install rpmbuild
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm buildah skopeo
+          sudo apt-get install -y --no-install-recommends rpm
       - name: Build the packages
         env:
           TAG: ${{ github.ref_name }}
@@ -78,23 +78,6 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
-      - name: Build the container image
-        id: image
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          out=$(packaging/tag-version.sh "$TAG")
-          digest=$(packaging/image.sh "${out%%$'\n'*}" dist image.tar)
-          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: image
-          path: image.tar
-          if-no-files-found: error
-          retention-days: 1
-    outputs:
-      image-digest: ${{ steps.image.outputs.digest }}
 
   attest:
     needs: build
@@ -123,12 +106,6 @@ jobs:
             dist/*.rpm
             dist/*.tar.gz
             dist/SHA256SUMS
-      # The image by its digest, which `image` checks before it pushes.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: vars.PUBLISH_IMAGE == 'true'
-        with:
-          subject-name: ghcr.io/sgnd/zoyya
-          subject-digest: ${{ needs.build.outputs.image-digest }}
 
   release:
     needs: attest
@@ -164,38 +141,80 @@ jobs:
           gh release create "$TAG" dist/* --draft --verify-tag --title "$TAG" "${flags[@]}" \
             --repo "$GITHUB_REPOSITORY" --notes "Notes come before this draft is published."
 
-  image:
-    needs: [build, attest, release]
+  image-build:
+    needs: build
     if: vars.PUBLISH_IMAGE == 'true'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read      # to read the tag scripts and the latest release
+      contents: read
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+      - name: Install buildah and skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends buildah skopeo
+      - name: Build the container image
+        id: image
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          out=$(packaging/tag-version.sh "$TAG")
+          digest=$(packaging/image.sh "${out%%$'\n'*}" dist image.tar)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  image-attest:
+    needs: image-build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write     # to sign the build provenance (Sigstore)
+      attestations: write # to store it on GitHub
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/sgnd/zoyya
+          subject-digest: ${{ needs.image-build.outputs.digest }}
+
+  image:
+    needs: [image-build, image-attest, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read      # to read the tag script
       packages: write     # to push the image to GHCR
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: |
-            packaging/tag-version.sh
-            packaging/image-tags.sh
+          sparse-checkout: packaging/tag-version.sh
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: image
       - name: Check the image against the attested digest
         env:
-          DIGEST: ${{ needs.build.outputs.image-digest }}
+          DIGEST: ${{ needs.image-build.outputs.digest }}
         run: |
           [ "sha256:$(skopeo inspect --raw oci-archive:image.tar | sha256sum | cut -d' ' -f1)" = "$DIGEST" ]
-      - name: Push it under its tags
+      - name: Push it under its version
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          newest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          tags=$(packaging/image-tags.sh "$TAG" "$newest")
+          version=$(packaging/tag-version.sh "$TAG" | sed -n 3p)
           skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          for tag in $tags; do
-            skopeo copy --all --preserve-digests oci-archive:image.tar "docker://ghcr.io/sgnd/zoyya:$tag"
-          done
+          skopeo copy --all --preserve-digests oci-archive:image.tar "docker://ghcr.io/sgnd/zoyya:$version"
           skopeo logout ghcr.io

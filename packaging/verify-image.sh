@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks the image packaging/image.sh built, without publishing it: its two
 # architectures, labels and account; then this machine's architecture in
-# Docker: alone, and with the socket folder of the zoyyad that runs here, by
-# the README's line. It needs Docker, skopeo, jq and a running zoyyad, and
+# Docker: alone, and with the socket folder of the zoyyad that runs here. It
+# needs Docker, skopeo, jq and a running zoyyad, and
 # runs as a person's account, not as root.
 # Usage: packaging/verify-image.sh IMAGE.tar VERSION
 set -euo pipefail
@@ -10,7 +10,6 @@ set -euo pipefail
 image=${1:?usage: verify-image.sh IMAGE.tar VERSION}
 version=${2:?usage: verify-image.sh IMAGE.tar VERSION}
 file=${version/\~rc/-rc.}
-top=$(cd "$(dirname "$0")/.." && pwd)
 [ "$(id -u)" != 0 ] || { echo "verify-image.sh runs as a person's account, not root" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # answers CODE CMD...: run CMD, print it with its output, and stop unless it
@@ -48,13 +47,11 @@ answers 0 docker run --rm "$name" version -o text
 has "zoyya $version"
 answers 4 docker run --rm "$name" status -o text
 
-echo "## With the socket of this machine's zoyyad, by the README's line"
-line=$(awk '/^### /{on = ($0 == "### In a container")} on && /^docker run /' "$top/README.md")
-[ "$(grep -c . <<<"$line")" -eq 1 ] || fail "the README has no single docker run line"
-args=${line%% ghcr.io/sgnd/zoyya*}
-[ "$args" != "$line" ] || fail "the README's line does not name the image"
-# The README's own text, so what a person pastes is what runs here.
-read_with() { bash -c "$args \"\$@\"" _ "$name" "$@"; }
+echo "## With the socket of this machine's zoyyad"
+read_with() {
+	docker run --rm --network none --user "$(id -u):$(id -g)" \
+		--mount type=bind,src=/run/zoyya,dst=/run/zoyya,readonly "$name" "$@"
+}
 answers 0 read_with status -o text
 has silent-allow
 answers 0 read_with connection list -o text

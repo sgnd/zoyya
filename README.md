@@ -40,7 +40,7 @@ Coming soon: the mode that asks, questions for unknown connections, `zoyya run`,
 
 | System | What runs | How to get it |
 |---|---|---|
-| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)), also [with mise](#with-mise) |
+| Linux, amd64 and arm64 | Everything on this page: the sensor, blocking, the `service` commands | Release packages and archives ([Install on Linux](#install-on-linux)), also [with mise](#with-mise). Container image: Coming soon |
 | macOS, Apple silicon and Intel | The command line only: `zoyya` and `zoyyad` build, and their tests run on macOS in CI (the config, the rules, the record of changes, the socket and its caller check). `zoyyad` has no service yet: it is started by hand, as root, since its folders are `/etc/zoyya` and `/var/db/zoyya`. The sensor is Coming soon, so `zoyyad` sees, records and blocks no connection there, `zoyya doctor` says so, and `zoyya service install` answers `PLATFORM_UNSUPPORTED` | Build from source ([Build](#build)); no release archive yet |
 | Windows, amd64 and arm64 | The command line only: `zoyya` builds for amd64 and arm64 in CI. The sensor is Coming soon: `zoyya doctor` says so | Build from source ([Build](#build)); no release archive yet |
 
@@ -238,23 +238,11 @@ sudo install -D -t /root/zoyya "$(mise which zoyya)" "$(mise which zoyyad)"
 sudo /root/zoyya/zoyya service install
 ```
 
-mise checks the archive's SHA-256 sum and, by default, its build provenance. The first line alone gives you the command line; nothing is recorded or blocked until the service runs. The second line copies the two programs to a folder only root can change, for the reason given under [With go install](#with-go-install).
+mise checks the archive's SHA-256 sum, and its build provenance when the release has one, as every release of Zoyya does. To have mise refuse a release without it, write the first line as `mise use -g 'github:sgnd/zoyya[attestations_since=0.4.3]'`. The first line alone gives you the command line; nothing is recorded or blocked until the service runs. The second line copies the two programs to a folder only root can change, for the reason given under [With go install](#with-go-install).
 
 `mise upgrade` replaces only mise's own copy: run the last two lines again after it, and `zoyyad` restarts on the new files. Release candidates are left out. There is no archive for macOS or Windows, so mise installs nothing there.
 
 asdf installs a tool only through a plugin, and Zoyya has none.
-
-### In a container
-
-An image of the command line, `ghcr.io/sgnd/zoyya`, for amd64 and arm64: built and tested, its publication is Coming soon. It holds `zoyya` only. `zoyyad` is not in it, because it is a service of the host: it runs under systemd and attaches to the host's kernel. So the image records and blocks nothing by itself; alone it answers only `version`, `schema` and `--help`, and every command that asks `zoyyad` answers `SERVICE_UNREACHABLE`.
-
-On a Linux host where `zoyyad` runs, give it the socket's folder and your account, and it reads what your account may read:
-
-```
-docker run --rm --network none --user "$(id -u):$(id -g)" --mount type=bind,src=/run/zoyya,dst=/run/zoyya,readonly ghcr.io/sgnd/zoyya status -o text
-```
-
-Use it to read: `status`, `doctor`, `connection list`, `rule list`. Make changes with the `zoyya` installed on the host; the `service` commands need the host's systemd and do not work in the image. Times are in UTC. Without `--user` it runs as account 65532, which has no connections of its own to show. With Docker in rootless mode, or with user namespaces, root of the host is another account inside the container, so `zoyya` does not trust the socket and does not connect.
 
 ### The person check
 
