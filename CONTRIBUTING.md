@@ -5,11 +5,17 @@ Thank you for helping. Keep changes small: one change, one pull request.
 ## Licence of contributions
 
 Zoyya is open source under the [AGPL-3.0](LICENSE), and is also sold under a
-[commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Before your
-first pull request is merged, please sign the
-[Contributor License Agreement](CLA.md): type its sentence in the pull request
-description (every commit author signs). You keep the copyright of what you
-wrote.
+[commercial license](COMMERCIAL_LICENSE.md) that pays for its work. Please sign
+the [Contributor License Agreement](CLA.md) in your pull request: type its
+sentence in the description. Every other author of a commit writes it in a
+comment of their own. The check `CLA signed` looks for both. You keep the
+copyright of what you wrote.
+
+## What happens to your pull request
+
+The maintainers never merge a pull request from another account. They read it
+as a proposal. When they want the change, they make it again in a pull request
+of their own, which credits you in a `Co-authored-by:` line and links yours.
 
 ## Before you open a pull request
 
@@ -39,6 +45,38 @@ Zoyya links code of others only under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Claus
 5. In the pull request, name the library, its version and licence, and say why Zoyya needs it.
 
 A module that fails the check is not added. Do not edit the notices file or the allow list to make it pass; a change to the allow list is a policy change of its own.
+
+## Move the country database pin
+
+The deb and rpm carry the month of DB-IP's country database that `packaging/country.lock` pins. DB-IP serves the current month and the one before it, so a pinned month leaves its server on the first day of the second month after it: `2026-12` leaves on 2027-02-01. After that no package builds until the pin moves. The workflow `country-pin` runs each day, fails from 7 days before that day, and also fails when the pinned file is gone or its sums differ.
+
+A maintainer moves the pin once a month, from the 15th on, when the new month is 14 days old:
+
+```
+packaging/country.sh pin
+ZOYYA_CACHE=$(mktemp -d) packaging/country.sh fetch "$(mktemp)"
+make notices
+packaging/country.sh check
+```
+
+The first line writes the new month and its sums to `packaging/country.lock`. The second downloads the file again and stops when its sums differ. The third writes the month into `THIRD_PARTY_NOTICES`. Commit both files in one pull request.
+
+## Take over an outside pull request
+
+For maintainers. A pull request from another account is never merged. To take a change from one:
+
+1. Read it, and check that its author signed there. A pull request that changes `.github/workflows/cla.yml` changes its own check: read the signatures by hand.
+2. Make the change again on a branch of your own. Credit the author in the commit with an email of their GitHub account, and record the signature with the number of the pull request they signed:
+
+   ```
+   Co-authored-by: <name> <email>
+   CLA-Signed-By: <login> (#<number>, <YYYY-MM-DD>)
+   ```
+
+3. Open your pull request with a link to theirs, and ask the author to write the sentence of `CLA.md` in a comment on it. Then re-run the check `CLA signed`: it runs on pull request events, not on comments. It reads the `Co-authored-by:` lines and fails until everyone they name has signed.
+4. Close their pull request with a link to yours.
+
+GitHub maps an email to an account without verifying who wrote the commit, so the comment, not the line, is the signature.
 
 ## Make a release
 

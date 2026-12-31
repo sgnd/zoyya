@@ -161,7 +161,7 @@ jobs:
         run: >-
           go test -v -race -count=1 -tags privileged
           -exec "sudo env ZOYYA_SENSOR_TEST_ROOT_CGROUP=1
-          ZOYYA_REQUIRE_FEATURES=checkpoint_restore,btrfs,ext4,xfs,tmpfs_birth_time,mptcp,smc,rds,vxlan,l2tp,kernel_sockets,dummy,user_namespaces,nfqueue"
+          ZOYYA_REQUIRE_FEATURES=checkpoint_restore,btrfs,ext4,xfs,tmpfs_birth_time,mptcp,smc,rds,vxlan,l2tp,kernel_sockets,link,user_namespaces,nfqueue"
           ./internal/sensor/linux/
       # The tests of a queue that ends, five more times: a window there
       # shows as a pass only now and then.
@@ -190,6 +190,8 @@ jobs:
   # sees the runner's files, so the tools the tests run (mkfs.btrfs, mkfs.xfs) are
   # installed here. The VM is thrown away, so a test may attach to its root
   # cgroup (ZOYYA_SENSOR_TEST_ROOT_CGROUP). The VM's setup is in .vimto.toml.
+  # Every image has a link type the locality test can use, so that test must
+  # run, not skip (ZOYYA_REQUIRE_FEATURES=link).
   kernel-matrix:
     name: kernel ${{ matrix.series }}
     runs-on: ubuntu-24.04
@@ -226,6 +228,7 @@ jobs:
           KERNEL_IMAGE: ${{ matrix.image }}
           ZOYYA_REQUIRE_BPF_OBJECTS: "1"
           ZOYYA_SENSOR_TEST_ROOT_CGROUP: "1"
+          ZOYYA_REQUIRE_FEATURES: link
         run: vimto -kernel "$KERNEL_IMAGE" -sudo -- go test -v -race -count=1 -tags privileged ./internal/sensor/linux/
 
   # The queue's privileged tests on the floor kernel (5.15) and a newer one
@@ -291,6 +294,48 @@ jobs:
           vimto -kernel "$PWD/bzImage" -sudo -- go test -v -race -count=1 -tags privileged
           -run 'Queue|OwnCgroup|StopRemovesTheTable|Bypass|Verdict|Deny|Flood|StrictMode|StrictTable|RewritesTheTable|RefusedSwitch' ./internal/sensor/linux/
 
+  # The README's "With go install": this commit built by go install from an
+  # empty module cache, installed as the README says and run, then the
+  # README's own line, which builds the newest release through the module
+  # proxy. The runner's image ships folders of /usr/local writable by every
+  # account, which the install rightly refuses; a person's machine has 0755.
+  go-install:
+    name: go install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build this commit from an empty module cache
+        run: |
+          export GOMODCACHE="$RUNNER_TEMP/mod-commit" GOBIN="$RUNNER_TEMP/bin-commit"
+          go install ./cmd/zoyya ./cmd/zoyyad
+          "$GOBIN/zoyya" version -o text
+      - name: Install the service from it and run it
+        run: |
+          sudo chmod 0755 /usr/local/bin /usr/local/share
+          sudo install -D -t /root/zoyya "$RUNNER_TEMP/bin-commit/zoyya" "$RUNNER_TEMP/bin-commit/zoyyad"
+          sudo /root/zoyya/zoyya service install -o text
+          for _ in $(seq 30); do zoyya status -o text >/dev/null 2>&1 && break; sleep 1; done
+          zoyya status -o text
+          sudo zoyya doctor -o text
+          sudo zoyya doctor -o json | jq -e '.data.healthy'
+          sudo zoyya connection list --group country -o text
+      - name: Build the newest release by the README's line
+        run: |
+          export GOMODCACHE="$RUNNER_TEMP/mod-release" GOBIN="$RUNNER_TEMP/bin-release"
+          line=$(grep -m1 '^go install github.com/sgnd/zoyya/' README.md)
+          [ "$line" = 'go install github.com/sgnd/zoyya/cmd/zoyya@latest github.com/sgnd/zoyya/cmd/zoyyad@latest' ]
+          cd "$RUNNER_TEMP"
+          go install github.com/sgnd/zoyya/cmd/zoyya@latest github.com/sgnd/zoyya/cmd/zoyyad@latest
+          "$GOBIN/zoyya" version -o text
+          test -x "$GOBIN/zoyyad"
+
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
   # so the rehearsal has an upgrade to make, and this commit once more as
@@ -352,6 +397,51 @@ jobs:
         with:
           name: walk-${{ matrix.kind }}
           path: walk-${{ matrix.kind }}.log
+
+  # The same rehearsal on arm64 hardware, GitHub's hosted arm64 runner. That
+  # runner has no KVM, so no Fedora VM boots there: the rpm is installed with
+  # Ubuntu's dnf on the runner itself. Ubuntu's rpm database is empty, so a
+  # stand-in package first names what Ubuntu already has and the rpm needs
+  # (systemd and /bin/sh). Fedora's own arm64 system is not covered.
+  rehearse-arm64:
+    name: rehearse arm64 ${{ matrix.kind }}
+    needs: packages
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [deb, rpm, archive]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Install dnf and the stand-in for the rpm's dependencies
+        if: matrix.kind == 'rpm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnf rpm nftables polkitd
+          printf '%s\n' 'Name: ubuntu-stand-in' 'Version: 1' 'Release: 1' 'Summary: What Ubuntu already has' \
+            'License: AGPL-3.0-only' 'BuildArch: noarch' 'Provides: systemd' 'Provides: /bin/sh' \
+            '%description' 'What Ubuntu already has.' '%files' >stand-in.spec
+          rpmbuild -bb --quiet --define "_rpmdir $PWD/stand-in" stand-in.spec
+          sudo dnf --disablerepo='*' install -y "$PWD/stand-in/noarch/ubuntu-stand-in-1-1.noarch.rpm"
+      - name: Rehearse
+        shell: bash
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo packaging/rehearse.sh "$KIND" dist 0.0.0~ci1 0.0.0~ci2 2>&1 | tee "walk-arm64-$KIND.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: walk-arm64-${{ matrix.kind }}
+          path: walk-arm64-${{ matrix.kind }}.log
 
   # Gate kind 8: code size and start time of this commit against the
   # published v0.2.0 (packaging/budgets.sh), on a fresh runner.
