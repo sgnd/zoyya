@@ -23,7 +23,8 @@ var longs = map[string]string{
 		"FILE must be new: export never writes over a file. `--only settings` and every `--kind` but `user` are Coming soon.",
 	"import": "Reads the rules in FILE and adds each one after your own, with a new id. A rule like one you have is left out and counted. " +
 		"`--format` names the format of FILE: `zoyya` (the default, what export writes) or another program's format, as the flag lists them. " +
-		"It prints the command that removes the added rules again. `--only settings` is Coming soon.",
+		"It prints the command that removes the added rules again. " +
+		"Given the rules.toml or config.toml of zoyyad itself while parts of a hand edit are held, it applies that edit instead. `--only settings` is Coming soon.",
 	"update":  "Fetches the newest version of Zoyya and installs it.",
 	"version": "Shows the version of the zoyya command itself. `zoyya status` shows the version of zoyyad.",
 	"schema": "Prints the catalogue of the command line. With `--output json` it holds every command with its usage, help, flags, " +
@@ -55,7 +56,7 @@ var longs = map[string]string{
 
 	"connection list": "Lists the connections zoyyad recorded, the newest 100 unless `--limit` says otherwise. " +
 		"`--group` counts them per `program`, `domain`, `server` or `country` instead, and `--follow` prints new ones until Ctrl-C. " +
-		"Root sees every account's connections, any other account its own, unless the setting `show-other-users` is on; an AI agent then still sees only its own. `--denied` is Coming soon.",
+		"Root sees every account's connections, any other account its own, unless the setting `show-other-users` is on. An AI agent sees only its own account's, whatever that setting says, unless it runs as root. `--denied` is Coming soon.",
 	"connection show": "Shows one connection or one program. NAME is the number of a connection in `zoyya connection list`, or a program: " +
 		"its path or the last part of it, such as `curl`. It says where the host name came from, the program's parents and file, and its counts.",
 	"connection traffic list": "Lists the bytes that programs sent and received per minute, hour or day, the oldest first; the unit follows the range. " +
