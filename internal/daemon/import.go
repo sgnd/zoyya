@@ -46,7 +46,8 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 		have[ruleKey(r)] = true
 	}
 	data := api.ImportData{RuleWriteData: api.RuleWriteData{Rules: []api.RuleData{}, Undo: []string{}}}
-	var ids, shown []string
+	var ids []string
+	var shown []rules.RuleRef
 	protected := false
 	var programs []programField
 	allows := 0
@@ -89,7 +90,7 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 			allows++
 		}
 		if len(shown) < importShown {
-			shown = append(shown, shownRule(ref))
+			shown = append(shown, ref)
 		}
 	}
 	ch, oe := planRules(snap, next)
@@ -99,12 +100,23 @@ func (s *Server) importNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	if len(ids) > 0 {
 		data.Undo = []string{removeCommand(ids, protected)}
 	}
-	text := "import " + strconv.Itoa(len(ids)) + " rule(s), " + strconv.Itoa(allows) + " of them allow"
-	if len(shown) > 0 {
-		text += ": " + strings.Join(shown, ", ")
+	build := func(keep int) string {
+		text := "import " + strconv.Itoa(len(ids)) + " rule(s), " + strconv.Itoa(allows) + " of them allow"
+		for i, ref := range shown {
+			sep := ", "
+			if i == 0 {
+				sep = ": "
+			}
+			text += sep + shownRule(ref, keep, false)
+		}
+		if more := len(ids) - len(shown); more > 0 {
+			text += ", and " + strconv.Itoa(more) + " more"
+		}
+		return text
 	}
-	if more := len(ids) - len(shown); more > 0 {
-		text += ", and " + strconv.Itoa(more) + " more"
+	text := build(whole)
+	if len(ids) == 1 {
+		text = shorten(build)
 	}
 	args := []store.Arg{{Name: "format", Value: a.Format}, {Name: "rules", Value: strconv.Itoa(len(ids))}}
 	need := s.ruleNeed(0, snap, "import", tier.TierPerson, "FILE", text, ch, args, data.RuleWriteData)

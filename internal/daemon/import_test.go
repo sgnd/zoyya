@@ -58,7 +58,7 @@ func TestImportAppendsWithThePersonsYes(t *testing.T) {
 	if !strings.HasPrefix(got, twoRules) || !strings.Contains(got, `host = "a.example"`) || !strings.Contains(got, "enabled = false") {
 		t.Fatalf("rules.toml = %q", got)
 	}
-	if len(yes.calls) != 1 || !strings.Contains(yes.calls[0].Text, "--host a.example --action allow") {
+	if len(yes.calls) != 1 || !strings.Contains(yes.calls[0].Text, "--action allow --host a.example") {
 		t.Fatalf("person check %+v", yes.calls)
 	}
 	rows := f.rows()

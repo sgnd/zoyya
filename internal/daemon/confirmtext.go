@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sgnd/zoyya/internal/out"
 	"github.com/sgnd/zoyya/internal/presence"
@@ -12,9 +13,11 @@ import (
 )
 
 // The texts a person confirms. The person check cuts a text longer than
-// presence.MaxText, so what matters most comes first, a note, which decides
-// nothing and may be long, is never printed, and a rule command whose text
-// does not fit is refused (textFits).
+// presence.MaxText, so what matters most comes first, and a note, which
+// decides nothing and may be long, is never printed. A change of one rule can
+// always be confirmed: when its text does not fit, its long values are
+// shortened with a mark that says how much is left out (shorten). A batch
+// that does not fit is refused, since it can be made smaller (batchFits).
 
 // confirmFirst are the fields that lead the text of a rule command, and
 // confirmLast the ones that change nothing a rule matches or does.
@@ -44,34 +47,99 @@ func confirmFields(fields []rules.Field) (ordered []rules.Field, noted bool) {
 	return ordered, noted
 }
 
-// createText is what a person confirms for `rule create`.
-func createText(number int, fields []rules.Field) string {
-	shown, noted := confirmFields(fields)
-	text := "create rule " + strconv.Itoa(number) + ": " + flagText(shown)
-	if noted {
-		text += ", its note not shown"
+// whole is the keep of a text in which no value is shortened.
+const whole = -1
+
+// keeps are how many bytes a shortened value keeps at each end, tried in
+// this order until the text fits. With 0 a long value shows only its length,
+// so the text of one rule always fits: no other field is long.
+var keeps = []int{whole, 120, 80, 50, 30, 20, 12, 6, 0}
+
+// shortEnough is the length up to which a value is never shortened: the mark
+// would save nothing.
+const shortEnough = 24
+
+// shorten makes the text of one rule fit: build writes it with the long
+// values cut to keep bytes at each end.
+func shorten(build func(keep int) string) string {
+	var text string
+	for _, keep := range keeps {
+		if text = build(keep); len(text) <= presence.MaxText {
+			break
+		}
 	}
 	return text
 }
 
-// editText is what a person confirms for `rule edit`: the fields it sets.
-func editText(number int, changed []rules.Field) string {
-	shown, noted := confirmFields(changed)
-	text := "edit rule " + strconv.Itoa(number) + ": " + flagText(shown)
-	switch {
-	case noted && len(shown) == 0:
-		text += "note changed"
-	case noted:
-		text += ", note changed"
+// shownFlags is flagText with each long value shortened: both ends, since a
+// path and a host say most at their end, and the number of bytes between
+// them. The mark stands outside the quotes, so no value can imitate it.
+func shownFlags(fields []rules.Field, keep int) string {
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		v, quoted := f.Value, shellQuote(f.Value)
+		// Quotes can make a short value long: it stays whole until only
+		// lengths are left.
+		if keep == whole || len(quoted) <= 2*keep+shortEnough || (keep > 0 && len(v) <= 2*keep) {
+			parts = append(parts, "--"+f.Name+" "+quoted)
+			continue
+		}
+		if keep == 0 {
+			parts = append(parts, "--"+f.Name+" … "+strconv.Itoa(len(v))+" bytes")
+			continue
+		}
+		head, tail := keep, len(v)-keep
+		for !utf8.RuneStart(v[head]) {
+			head--
+		}
+		for !utf8.RuneStart(v[tail]) {
+			tail++
+		}
+		parts = append(parts, "--"+f.Name+" "+strconv.Quote(v[:head])+"… "+strconv.Itoa(tail-head)+" more bytes …"+strconv.Quote(v[tail:]))
 	}
-	return text
+	return strings.Join(parts, " ")
+}
+
+// createText is what a person confirms for `rule create`.
+func createText(number int, fields []rules.Field) string {
+	shown, noted := confirmFields(fields)
+	return shorten(func(keep int) string {
+		text := "create rule " + strconv.Itoa(number) + ": " + shownFlags(shown, keep)
+		if noted {
+			text += ", its note not shown"
+		}
+		return text
+	})
+}
+
+// editText is what a person confirms for `rule edit`: the rule as it is, by
+// its id, its action and where it applies, then the fields the edit sets.
+func editText(ref rules.RuleRef, changed []rules.Field) string {
+	var now []rules.Field
+	for _, f := range rules.FieldValues(ref.Rule) {
+		if slices.Contains([]string{"action", "program", "group", "host", "ip", "net"}, f.Name) {
+			now = append(now, f)
+		}
+	}
+	now, _ = confirmFields(now)
+	shown, noted := confirmFields(changed)
+	return shorten(func(keep int) string {
+		text := "edit rule " + strconv.Itoa(ref.Number) + shownID(ref.Rule, keep) + " (" + shownFlags(now, keep) + offText(ref.Rule) + "): " +
+			shownFlags(shown, keep)
+		switch {
+		case noted && len(shown) == 0:
+			text += "note changed"
+		case noted:
+			text += ", note changed"
+		}
+		return text
+	})
 }
 
 // removeText is what a person confirms for `rule remove`: how many rules go
 // and how many of them hold back or are protected, then each of them.
 func removeText(refs []rules.RuleRef) string {
 	held, protected := 0, 0
-	named := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		if ref.Rule.Action == rules.ActionDeny || ref.Rule.Action == rules.ActionAsk {
 			held++
@@ -79,31 +147,58 @@ func removeText(refs []rules.RuleRef) string {
 		if ref.Rule.Protected {
 			protected++
 		}
-		named = append(named, shownRule(ref))
 	}
-	return "remove " + strconv.Itoa(len(refs)) + " rule(s), " + strconv.Itoa(held) + " of them deny or ask, " +
-		strconv.Itoa(protected) + " protected: " + strings.Join(named, ", ")
+	build := func(keep int) string {
+		named := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			named = append(named, shownRule(ref, keep, true))
+		}
+		return "remove " + strconv.Itoa(len(refs)) + " rule(s), " + strconv.Itoa(held) + " of them deny or ask, " +
+			strconv.Itoa(protected) + " protected: " + strings.Join(named, ", ")
+	}
+	if len(refs) == 1 {
+		return shorten(build)
+	}
+	return build(whole)
 }
 
-// shownRule is a whole rule as the person check shows it: every field but
-// the note, which decides nothing.
-func shownRule(ref rules.RuleRef) string {
-	r := ref.Rule
-	note := ""
-	if r.Note != "" {
-		r.Note, note = "", ", its note not shown"
+// shownRule is a rule as the person check shows it: every field but the
+// note, the action first. With its values shortened, a rule that is there
+// already (known) is named by its id too, so the person can look it up.
+func shownRule(ref rules.RuleRef, keep int, known bool) string {
+	fields, noted := confirmFields(rules.FieldValues(ref.Rule))
+	text := "rule " + strconv.Itoa(ref.Number)
+	if known && keep != whole {
+		text += shownID(ref.Rule, keep)
 	}
-	return "rule " + strconv.Itoa(ref.Number) + " (" + flagText(rules.FieldValues(r)) + offText(r) + note + ")"
+	text += " (" + shownFlags(fields, keep) + offText(ref.Rule)
+	if noted {
+		text += ", its note not shown"
+	}
+	return text + ")"
 }
 
-// textFits refuses a rule command of tier t whose text the person check
-// would cut: a person confirms only what they can read whole. A change no
-// person is asked about has no such bound.
-func textFits(t tier.Tier, text, hint string) *out.Error {
-	if t <= tier.TierChange || len(text) <= presence.MaxText {
+// shownID is the id of r after a space, "" for a rule without one. An id is
+// letters, digits, "-", "_" and "."; a long one is cut last, when only the
+// lengths of long values are left.
+func shownID(r rules.Rule, keep int) string {
+	switch {
+	case r.ID == "":
+		return ""
+	case keep == 0 && len(r.ID) > shortEnough:
+		return " " + r.ID[:shortEnough] + "…"
+	}
+	return " " + r.ID
+}
+
+// batchFits refuses a removal of several rules at tier t whose text the
+// person check would cut: a person confirms only what they can read whole. A
+// change no person is asked about has no such bound.
+func batchFits(t tier.Tier, refs []rules.RuleRef, text string) *out.Error {
+	if t <= tier.TierChange || len(refs) == 1 || len(text) <= presence.MaxText {
 		return nil
 	}
-	return out.Errf(out.CodeUsage, hint,
+	return out.Errf(out.CodeUsage, "remove the rules in smaller batches",
 		"the change does not fit in what the person check shows (%d bytes, at most %d), so a person could not read all of it; nothing was changed",
 		len(text), presence.MaxText)
 }

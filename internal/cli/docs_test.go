@@ -169,7 +169,7 @@ func TestDocsNameOnlyRealCommands(t *testing.T) {
 func TestHelpNamesOnlyRealCommands(t *testing.T) {
 	var docs []string
 	for _, l := range Leaves() {
-		docs = append(docs, l.Short)
+		docs = append(docs, l.Short, strings.ReplaceAll(l.Long, "`sudo zoyya ", "`zoyya "))
 		for _, ex := range l.Examples {
 			docs = append(docs, "`"+strings.SplitN(ex, "  # ", 2)[0]+"`")
 		}
@@ -438,17 +438,31 @@ func startArgs(line string) (args []string, sudo bool) {
 	return f[1:], sudo
 }
 
-// readmeRelease finds a zoyya release in the forms the README writes it:
-// v0.1.2, zoyya_0.1.2_amd64.deb, zoyya-0.1.2-1 and 0.1.2 alone. A bare
-// number is a release only below 1.0.0, so Go 1.27.5 or kernel 5.15 are
-// not one.
-var readmeRelease = regexp.MustCompile(`(?:\bv|zoyya[_-])([0-9]+\.[0-9]+\.[0-9]+)|(?:^|[^0-9.v])(0\.[0-9]+\.[0-9]+)(?:[^0-9]|$)`)
+// readmeNumber finds a dotted number and the mark of a zoyya release in
+// front of it: v0.1.2, zoyya_0.1.2_amd64.deb or zoyya-0.1.2-1.
+var readmeNumber = regexp.MustCompile(`(\bv|zoyya[_-])?([0-9]+(?:\.[0-9]+)+)`)
 
-// staleReleases returns each release named in text that is not newest.
+// staleReleases returns each release named in text that is not newest. A
+// number of three parts is a release when it has a mark in front. Without
+// one it is a release below 1.0.0, and from 1.0.0 on only on a line that
+// names Zoyya, so Go 1.27.5 or kernel 6.12.3 on another line is not one.
 func staleReleases(text, newest string) []string {
 	var stale []string
-	for _, m := range readmeRelease.FindAllStringSubmatch(text, -1) {
-		if v := m[1] + m[2]; v != newest {
+	for _, line := range strings.Split(text, "\n") {
+		named := strings.Contains(strings.ToLower(line), "zoyya")
+		for _, m := range readmeNumber.FindAllStringSubmatchIndex(line, -1) {
+			v, marked := line[m[4]:m[5]], m[2] >= 0
+			if strings.Count(v, ".") != 2 || v == newest {
+				continue // an address or a version of two parts, or the newest release
+			}
+			if !marked {
+				if m[4] > 0 && strings.ContainsRune(".v", rune(line[m[4]-1])) {
+					continue // the end of another word
+				}
+				if !strings.HasPrefix(v, "0.") && !named {
+					continue
+				}
+			}
 			stale = append(stale, v)
 		}
 	}
@@ -464,7 +478,17 @@ func TestStaleReleasesFindsEveryForm(t *testing.T) {
 			t.Errorf("%q with 0.1.2: %q, want none", form, got)
 		}
 	}
-	for _, text := range []string{"Go 1.27.5", "kernel 5.15 and 6.1", "Ubuntu 24.04", "Python 3.12"} {
+	// From 1.0.0 on, a bare number counts on a line that names Zoyya.
+	for _, form := range []string{"Zoyya %s runs on Linux.", "`zoyya version` prints %s", "Go 1.27.5\n\nzoyyad %s"} {
+		if got := staleReleases(fmt.Sprintf(form, "1.0.0"), "1.1.0"); !slices.Equal(got, []string{"1.0.0"}) {
+			t.Errorf("%q with 1.0.0: %q, want [1.0.0]", form, got)
+		}
+		if got := staleReleases(fmt.Sprintf(form, "1.1.0"), "1.1.0"); got != nil {
+			t.Errorf("%q with 1.1.0: %q, want none", form, got)
+		}
+	}
+	for _, text := range []string{"Go 1.27.5", "kernel 5.15 and 6.1", "Ubuntu 24.04", "Python 3.12",
+		"zoyya lets 127.0.0.0/8 and 0.0.0.0 pass", "zoyya on Ubuntu 24.04"} {
 		if got := staleReleases(text, "0.1.2"); got != nil {
 			t.Errorf("%q: %q, want none", text, got)
 		}
@@ -570,6 +594,20 @@ func TestSkillNamesOnlyBuiltCommands(t *testing.T) {
 	}
 	check(built, true)
 	check(soon, false)
+}
+
+// The skill sends an agent to no flag that answers NOT_BUILT: before its
+// section "Coming soon" it does not name --denied. Drop this test in the
+// change that builds the flag.
+func TestSkillDoesNotUseDenied(t *testing.T) {
+	b, err := os.ReadFile("../../skills/zoyya/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, soon, _ := strings.Cut(string(b), "\n## Coming soon\n")
+	if strings.Contains(before, "--denied") || !strings.Contains(soon, "`--denied`") {
+		t.Error("the skill must name --denied under Coming soon only")
+	}
 }
 
 // leafOf is the command a span runs, when it names one.

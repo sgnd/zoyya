@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -132,8 +133,10 @@ func (s *Server) checkHeldRules(added []rules.RuleRef) ([]programField, *out.Err
 // the mode, every rule and every setting that loosens come first and must
 // all fit, or the import is refused. A setting that tightens, or that nothing
 // in this release reads, is named while there is room and counted after that.
+// An edit of one rule cannot be made smaller, so its long values are
+// shortened, as for `rule edit`, before it is refused.
 func heldText(hp config.HeldPlan, strict *api.StrictData) (string, *out.Error) {
-	var must, rest []string
+	var mode, set, rest []string
 	if hp.OldMode != hp.NewMode {
 		p := fmt.Sprintf("mode %s to %s", hp.OldMode, hp.NewMode)
 		if strict != nil {
@@ -142,13 +145,7 @@ func heldText(hp config.HeldPlan, strict *api.StrictData) (string, *out.Error) {
 		if hp.NewMode == rules.ModeBlockAll {
 			p += " and goes back after 60 seconds unless confirmed"
 		}
-		must = append(must, p)
-	}
-	for _, ref := range hp.Added {
-		must = append(must, "add "+shownRule(ref))
-	}
-	for _, ref := range hp.Removed {
-		must = append(must, "remove "+shownRule(ref))
+		mode = append(mode, p)
 	}
 	for _, ch := range hp.Settings {
 		p := fmt.Sprintf("%s from %q to %q", ch.Key, valueText(ch.Old), valueText(ch.New))
@@ -156,14 +153,28 @@ func heldText(hp config.HeldPlan, strict *api.StrictData) (string, *out.Error) {
 		case !config.KeyInForce(ch.Key):
 			rest = append(rest, p+" ("+config.NotInForceText+")")
 		case ch.Loosens:
-			must = append(must, p)
+			set = append(set, p)
 		default:
 			rest = append(rest, p)
 		}
 	}
-	text := "apply the held hand edit of " + hp.File + ": " + strings.Join(must, "; ")
+	build := func(keep int) string {
+		must := slices.Clone(mode)
+		for _, ref := range hp.Added {
+			must = append(must, "add "+shownRule(ref, keep, false))
+		}
+		for _, ref := range hp.Removed {
+			must = append(must, "remove "+shownRule(ref, keep, true))
+		}
+		return "apply the held hand edit of " + hp.File + ": " + strings.Join(append(must, set...), "; ")
+	}
+	// One rule added, taken out or changed. Settings are in the other file.
+	text := build(whole)
+	if len(hp.Added) <= 1 && len(hp.Removed) <= 1 {
+		text = shorten(build)
+	}
 	sep := "; "
-	if len(must) == 0 {
+	if len(mode)+len(set)+len(hp.Added)+len(hp.Removed) == 0 {
 		sep = ""
 	}
 	left := func(n int) string {

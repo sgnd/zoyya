@@ -284,9 +284,6 @@ func (s *Server) ruleCreateNeed(ctx context.Context, c Call) (Need, *out.Error) 
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(ref, s.now)}, Changed: true,
 		Undo: []string{removeCommand([]string{r.ID}, r.Protected)}}
 	text := createText(ref.Number, flags)
-	if oe := textFits(t, text, "make the rule shorter: its program, via, identity and host take the most room"); oe != nil {
-		return Need{}, oe
-	}
 	return withPrograms(s.ruleNeed(0, snap, "rule create", t, flagText(flags), text,
 		ch, fieldArgs(flags), data), programs), nil
 }
@@ -358,10 +355,7 @@ func (s *Server) ruleEditNeed(ctx context.Context, c Call) (Need, *out.Error) {
 	}
 	data := api.RuleWriteData{Rules: []api.RuleData{ruleData(rules.RuleRef{Origin: rules.OriginLocal, Number: ref.Number, Rule: r}, s.now)},
 		Changed: !ch.Same, Undo: []string{undo}}
-	text := editText(ref.Number, changed)
-	if oe := textFits(t, text, "change fewer fields in one command, or give shorter values"); oe != nil {
-		return Need{}, oe
-	}
+	text := editText(ref, changed)
 	return withPrograms(s.ruleNeed(yes, snap, "rule edit", t, name+" "+flagText(changed), text,
 		ch, append([]store.Arg{{Name: "name", Value: name}}, fieldArgs(changed)...), data), programs), nil
 }
@@ -452,7 +446,7 @@ func (s *Server) ruleRemoveNeed(ctx context.Context, c Call) (Need, *out.Error) 
 		return Need{}, oe
 	}
 	text := removeText(refs)
-	if oe := textFits(t, text, "remove the rules in smaller batches"); oe != nil {
+	if oe := batchFits(t, refs, text); oe != nil {
 		return Need{}, oe
 	}
 	list := strings.Join(names, " ")
