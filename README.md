@@ -313,7 +313,7 @@ A send on a connected UDP socket runs no hook in the kernel, so it has no row of
 
 While `zoyyad` runs, the programs on the cgroup tree block nothing; once it is gone they apply the mode's fail action. Blocking is in the nft table `inet zoyya`: it sends each new outgoing TCP, UDP and ICMP flow of the host to `zoyyad`, which finds the socket and the program that sent it and decides it by the rules. A flow that a deny or ask rule matches is dropped (the mode that asks is Coming soon, so an ask rule holds back as deny), one an allow rule matches passes, and the mode decides the rest (see [Modes](#modes)).
 
-A program `zoyyad` cannot prove is unknown, so every deny rule that names a program matches it, and a flow whose host names may be incomplete has an unknown host: a deny by host matches it, an allow by host does not. A flow not decided within 500 ms gets the mode's fail action: it passes in `silent-allow` and is dropped in a strict mode.
+A program `zoyyad` cannot prove is unknown, so every deny rule that names a program matches it, and a flow whose host names may be incomplete has an unknown host: a deny by host matches it, an allow by host does not. A flow not decided within 500 ms gets the mode's fail action: it passes in `silent-allow` and is dropped in a strict mode, also while `block-all` waits for its confirmation.
 
 ### The queue under a flood
 

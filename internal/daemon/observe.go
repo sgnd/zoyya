@@ -93,7 +93,8 @@ func (o *Observer) FailState() sensor.FailState {
 		return sensor.FailState{}
 	}
 	p := o.Policy()
-	return sensor.FailState{Closed: p.FailClosed, AllowDNS: p.AllowDNS, AllowLocalhost: p.AllowLocalhost}
+	return sensor.FailState{Closed: p.FailClosed, AllowDNS: p.AllowDNS, AllowLocalhost: p.AllowLocalhost,
+		DropUndecided: p.Mode == rules.ModeSilentDeny || p.Mode == rules.ModeBlockAll}
 }
 
 // pendingRow is a connection whose row waits for the lookups of names.

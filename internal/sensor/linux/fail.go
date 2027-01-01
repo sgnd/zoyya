@@ -87,11 +87,12 @@ func beatFor(now uint64, f sensor.FailState, queueDown bool) (failState, error) 
 	return st, errQueueDown
 }
 
-// undecided is the verdict on a queued flow nothing decided (no decider,
-// past the deadline, an unreadable packet, a panic, a full backlog): the
-// fail action of f.
+// undecided is the verdict of a running zoyyad on a queued flow nothing
+// decided (no decider, past the deadline, an unreadable packet, a panic, a
+// full backlog): the fail action of f, and a drop also while block-all waits
+// for its confirmation (DropUndecided).
 func undecided(f sensor.FailState) sensor.Verdict {
-	if f.Closed {
+	if f.Closed || f.DropUndecided {
 		return sensor.Drop
 	}
 	return sensor.Accept
