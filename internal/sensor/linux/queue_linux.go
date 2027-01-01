@@ -362,8 +362,7 @@ const switchAnswer = 2 * time.Second
 // goes on (0) or ends (1, after fatal). A read timeout and a full socket
 // buffer (the kernel gave those packets the fail action) go on. So does
 // the answer to a verdict for a packet the kernel no longer holds
-// (packetGone): it lets go of every packet it holds when the table is
-// written again for another mode, and TCP sends its SYN again. So does
+// (packetGone): it lets go of them when the table is written again. So does
 // the kernel's refusal of a switch of the full queue's action: an error
 // message with EPERM, ENODEV, EINVAL or EOPNOTSUPP while a switch is out
 // (switchAnswer). The kernel kept the queue's earlier flags, and the

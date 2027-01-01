@@ -68,7 +68,7 @@ func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 func TestAPacketNoLongerHeldKeepsTheQueue(t *testing.T) {
 	q := &queue{stats: &queueStats{}}
 	ret := q.readError(&netlink.OpError{Op: "receive", Err: unix.ENOENT}, func(err error) { t.Errorf("ended the queue: %v", err) })
-	if ret != 0 || !strings.Contains(q.stats.check().Message, "let go by the kernel before their verdict, as when the mode changes: 1") {
+	if ret != 0 || !strings.Contains(q.stats.check().Message, "let go by the kernel before their verdict: 1") {
 		t.Fatalf("goes on %v; %s", ret == 0, q.stats.check().Message)
 	}
 }

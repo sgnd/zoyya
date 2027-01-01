@@ -175,7 +175,7 @@ func (s *queueStats) check() sensor.Check {
 		msg += fmt.Sprintf("; given the mode's fail action with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
 	}
 	if s.gone > 0 {
-		msg += fmt.Sprintf("; let go by the kernel before their verdict, as when the mode changes: %d", s.gone)
+		msg += fmt.Sprintf("; let go by the kernel before their verdict: %d", s.gone)
 	}
 	if s.switchFailed > 0 {
 		msg += fmt.Sprintf("; the full queue's action could not follow the mode %d time(s), tried again", s.switchFailed)

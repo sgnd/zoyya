@@ -49,8 +49,7 @@ func waiting(pid int) string {
 // The queue follows a mode change with a flow in hand: the table is written
 // again while the decider holds the flow, the kernel lets go of the packet,
 // and the verdict that comes after finds none. The queue runs on, and TCP's
-// next SYN is decided as the first was. The fail state after the change is
-// the open one, as in a mode that waits for its confirmation.
+// next SYN is decided as the first was.
 func TestTheQueueFollowsTheModeWithAFlowInHand(t *testing.T) {
 	path, cg := testCgroup(t)
 	c := startFlows(t, cg)
@@ -90,7 +89,7 @@ func TestTheQueueFollowsTheModeWithAFlowInHand(t *testing.T) {
 		t.Errorf("the queue did not run on: %s", checkOf(s, queueCheckName).Message)
 	}
 	if r.Err == "" {
-		t.Errorf("a connect every flow of which is dropped went through to %s", r.Dst)
+		t.Errorf("the connect to %s passed, want each of its SYNs dropped", r.Dst)
 	}
 	if n := d.asked.Load(); n <= asked {
 		t.Errorf("the decider was asked %d times, want more than %d: the next SYN did not reach it", n, asked)

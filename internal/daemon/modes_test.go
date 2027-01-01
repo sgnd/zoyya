@@ -120,6 +120,10 @@ func TestTheObserverTellsTheFailState(t *testing.T) {
 	if got := o.FailState(); got != (sensor.FailState{DropUndecided: true}) {
 		t.Fatalf("while block-all waits: %+v", got)
 	}
+	o.Policy = func() Policy { return Policy{Mode: rules.ModeSilentDeny, FailClosed: true} }
+	if got := o.FailState(); got != (sensor.FailState{Closed: true, DropUndecided: true}) {
+		t.Fatalf("silent-deny: %+v", got)
+	}
 	o.Policy = func() Policy { return Policy{Mode: rules.ModeSilentAllow} }
 	if got := o.FailState(); got != (sensor.FailState{}) {
 		t.Fatalf("silent-allow: %+v", got)
