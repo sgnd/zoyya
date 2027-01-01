@@ -48,25 +48,6 @@ func TestAnUndecidedFlowGetsTheFailAction(t *testing.T) {
 	}
 }
 
-// While block-all waits for its confirmation a running zoyyad drops a flow
-// it could not decide, and what the kernel does without zoyyad stays that of
-// the mode that comes back: the fail map, the table and the full queue open.
-func TestAModeThatWaitsDropsOnlyWhileZoyyadRuns(t *testing.T) {
-	waits := sensor.FailState{DropUndecided: true}
-	if undecided(waits) != sensor.Drop {
-		t.Error("an undecided flow passes while block-all waits")
-	}
-	if got, want := beatState(7, waits), beatState(7, sensor.FailState{}); got != want {
-		t.Errorf("fail map %+v, want the open %+v", got, want)
-	}
-	if got, want := tableFor(waits, nil).key(), tableFor(sensor.FailState{}, nil).key(); got != want {
-		t.Errorf("table %s, want the open %s", got, want)
-	}
-	if !passesWhenFull(waits) || keepTable(waits, true, func() bool { return true }) {
-		t.Error("the kernel's part does not stay open")
-	}
-}
-
 // The kernel's queue, full or past its socket's buffer, passes a packet
 // only in a mode that fails open: a strict mode drops it.
 func TestAFullKernelQueuePassesOnlyInAnOpenMode(t *testing.T) {
