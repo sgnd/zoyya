@@ -121,6 +121,7 @@ func TestLateFlowsOfAFloodingAccountDrop(t *testing.T) {
 // flood cannot push a flow past the queue.
 func TestAPacketTheLanesCannotHoldGetsTheFailAction(t *testing.T) {
 	closed, open := sensor.FailState{Closed: true}, sensor.FailState{}
+	waits := sensor.FailState{DropUndecided: true} // block-all before its confirmation
 	for _, tt := range []struct {
 		r    pushResult
 		f    sensor.FailState
@@ -129,9 +130,10 @@ func TestAPacketTheLanesCannotHoldGetsTheFailAction(t *testing.T) {
 		{overShare, open, sensor.Drop}, {overShare, closed, sensor.Drop},
 		{fullLanes, open, sensor.Accept}, {fullLanes, closed, sensor.Drop},
 		{closedLanes, open, sensor.Accept}, {closedLanes, closed, sensor.Drop},
+		{overShare, waits, sensor.Drop}, {fullLanes, waits, sensor.Drop}, {closedLanes, waits, sensor.Accept},
 	} {
 		if got := overflowVerdict(tt.r, tt.f); got != tt.want {
-			t.Errorf("%v, closed %v: %v, want %v", tt.r, tt.f.Closed, got, tt.want)
+			t.Errorf("%v, %+v: %v, want %v", tt.r, tt.f, got, tt.want)
 		}
 	}
 	// One account alone never fills the backlog: its share is far below it.

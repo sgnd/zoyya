@@ -317,6 +317,12 @@ type FailState struct {
 	AllowDNS bool
 	// AllowLocalhost: the fail allow list holds loopback (allow-localhost).
 	AllowLocalhost bool
+	// DropUndecided: the mode in force holds back what no rule allows, so a
+	// running zoyyad drops a flow it could not decide. It is set without
+	// Closed only while block-all waits for its confirmation: the kernel
+	// then still opens when zoyyad is gone, as the mode that comes back
+	// does. Nothing the kernel holds depends on it.
+	DropUndecided bool
 }
 
 // FailPolicy is a sink that tells the fail state of the mode in force,

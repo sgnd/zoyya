@@ -38,6 +38,7 @@ type queueStats struct {
 	sharedBy  string                   // the kernel option whose lack keeps root's services on one lane; "" with lanes
 	verdicts  uint64                   // verdicts sent
 	refused   uint64                   // verdicts the kernel did not take
+	gone      uint64                   // verdicts for packets the kernel no longer held (packetGone)
 	lost      uint64                   // messages the kernel could not send to zoyyad (ENOBUFS): those packets got the fail action of the mode
 	// switchFailed: switches of the full queue's action to the mode's that
 	// could not be sent; each is tried again.
@@ -172,6 +173,9 @@ func (s *queueStats) check() sensor.Check {
 	}
 	if s.busy+s.refused+s.lost > 0 {
 		msg += fmt.Sprintf("; given the mode's fail action with no join: %d (workers busy), %d (kernel could not send); verdicts refused: %d", s.busy, s.lost, s.refused)
+	}
+	if s.gone > 0 {
+		msg += fmt.Sprintf("; let go by the kernel before their verdict: %d", s.gone)
 	}
 	if s.switchFailed > 0 {
 		msg += fmt.Sprintf("; the full queue's action could not follow the mode %d time(s), tried again", s.switchFailed)

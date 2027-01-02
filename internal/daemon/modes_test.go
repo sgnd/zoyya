@@ -111,8 +111,22 @@ func TestTheObserverTellsTheFailState(t *testing.T) {
 	o.Policy = func() Policy {
 		return Policy{Mode: rules.ModeBlockAll, FailClosed: true, AllowDNS: true}
 	}
-	if got := o.FailState(); got != (sensor.FailState{Closed: true, AllowDNS: true}) {
+	if got := o.FailState(); got != (sensor.FailState{Closed: true, AllowDNS: true, DropUndecided: true}) {
 		t.Fatalf("%+v", got)
+	}
+	// block-all before its confirmation: the fail action of the mode that
+	// comes back, and no undecided flow passes while zoyyad runs.
+	o.Policy = func() Policy { return Policy{Mode: rules.ModeBlockAll} }
+	if got := o.FailState(); got != (sensor.FailState{DropUndecided: true}) {
+		t.Fatalf("while block-all waits: %+v", got)
+	}
+	o.Policy = func() Policy { return Policy{Mode: rules.ModeSilentDeny, FailClosed: true} }
+	if got := o.FailState(); got != (sensor.FailState{Closed: true, DropUndecided: true}) {
+		t.Fatalf("silent-deny: %+v", got)
+	}
+	o.Policy = func() Policy { return Policy{Mode: rules.ModeSilentAllow} }
+	if got := o.FailState(); got != (sensor.FailState{}) {
+		t.Fatalf("silent-allow: %+v", got)
 	}
 }
 

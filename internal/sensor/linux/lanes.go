@@ -59,11 +59,15 @@ func (r pushResult) String() string {
 
 // overflowVerdict is the verdict on a packet push did not take: past its
 // account's share it is dropped in every mode, so only the account that
-// floods pays; with the backlog full or the queue stopping it gets the
-// fail action of f, so a strict mode drops it.
+// floods pays; with the backlog full it is a flow nothing decided
+// (undecided). While the queue stops it gets the fail action of f alone, as
+// every flow does once zoyyad is gone.
 func overflowVerdict(r pushResult, f sensor.FailState) sensor.Verdict {
-	if r == overShare {
+	switch r {
+	case overShare:
 		return sensor.Drop
+	case closedLanes:
+		f.DropUndecided = false
 	}
 	return undecided(f)
 }

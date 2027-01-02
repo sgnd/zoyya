@@ -361,6 +361,8 @@ const switchAnswer = 2 * time.Second
 // readError handles an error of the queue's reader and tells whether it
 // goes on (0) or ends (1, after fatal). A read timeout and a full socket
 // buffer (the kernel gave those packets the fail action) go on. So does
+// the answer to a verdict for a packet the kernel no longer holds
+// (packetGone): it lets go of them when the table is written again. So does
 // the kernel's refusal of a switch of the full queue's action: an error
 // message with EPERM, ENODEV, EINVAL or EOPNOTSUPP while a switch is out
 // (switchAnswer). The kernel kept the queue's earlier flags, and the
@@ -373,6 +375,9 @@ func (q *queue) readError(err error, fatal func(error)) int {
 		return 0
 	case errors.Is(err, unix.ENOBUFS):
 		q.stats.count(&q.stats.lost)
+		return 0
+	case packetGone(err):
+		q.stats.count(&q.stats.gone)
 		return 0
 	case refusalErrno(err) && q.switchOut():
 		q.switchSent.Store(0)
@@ -428,6 +433,15 @@ func refusalErrno(err error) bool {
 		return true
 	}
 	return false
+}
+
+// packetGone tells whether err is the kernel's ENOENT: no packet of that id
+// is held. nfnetlink_queue gives it for a verdict only, and only once it
+// found the queue bound to this socket; a queue that is not bound answers
+// ENODEV, and one bound to another socket EPERM, which end the queue.
+func packetGone(err error) bool {
+	var op *netlink.OpError
+	return errors.As(err, &op) && errors.Is(op.Err, unix.ENOENT)
 }
 
 // probeQueueOffset puts the probe of probeConntrack on a queue number of
