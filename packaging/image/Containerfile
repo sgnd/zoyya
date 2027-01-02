@@ -1,0 +1,15 @@
+# The image of the zoyya command line, built by packaging/image.sh. Its base
+# is scratch, the empty image: zoyya is one static file, so there is no base
+# image to pin or to patch. zoyyad is not in it: it is a
+# service of the host.
+FROM scratch
+ARG TARGETARCH
+COPY ${TARGETARCH}/ /
+LABEL org.opencontainers.image.title="zoyya" \
+      org.opencontainers.image.description="The command line of Zoyya. It holds no sensor and no daemon." \
+      org.opencontainers.image.url="https://zoyya.efolusi.com" \
+      org.opencontainers.image.source="https://github.com/sgnd/zoyya" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
+# Not root unless a person asks for it.
+USER 65532:65532
+ENTRYPOINT ["/usr/bin/zoyya"]

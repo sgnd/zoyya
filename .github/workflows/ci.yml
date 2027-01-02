@@ -336,6 +336,70 @@ jobs:
           "$GOBIN/zoyya" version -o text
           test -x "$GOBIN/zoyyad"
 
+  # The README's "With mise": its lines, run as they stand, install the newest
+  # published release from its GitHub archive on both architectures. mise is
+  # pinned by version and SHA-256. It asks GitHub itself for the newest
+  # release (MISE_USE_VERSIONS_HOST=0), not a cache that may lag behind it.
+  # Every release is attested, so a second install, into a folder of its own,
+  # must fail when the provenance does not verify (attestations_since).
+  mise:
+    name: mise ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            file: mise-v2026.12.9-linux-x64.tar.gz
+            sha256: 3112ee794a9dcd23749df068b95acae96f4fb8380a0469f47aa7b2adcf8fac25
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            file: mise-v2026.12.9-linux-arm64.tar.gz
+            sha256: 0a67034e8e995a8b158c78dc947637d869668d6a2910ee9277536908574f96f4
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+      MISE_USE_VERSIONS_HOST: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch mise
+        env:
+          FILE: ${{ matrix.file }}
+          SUM: ${{ matrix.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$FILE" "https://github.com/jdx/mise/releases/download/v2026.12.9/$FILE"
+          echo "$SUM  $FILE" | sha256sum -c -
+          tar -xzf "$FILE"
+          echo "$RUNNER_TEMP/mise/bin" >>"$GITHUB_PATH"
+      - name: Run the README's lines
+        run: |
+          # The runner's image ships these folders writable by every account,
+          # which the install rightly refuses; a person's machine has 0755.
+          sudo chmod 0755 /usr/local/bin /usr/local/share
+          awk '/^### /{on = ($0 == "### With mise")} on && /^```/{code = !code; next} on && code' README.md >"$RUNNER_TEMP/lines.sh"
+          [ "$(wc -l <"$RUNNER_TEMP/lines.sh")" -eq 3 ]
+          cd "$RUNNER_TEMP"
+          bash -ex lines.sh
+      - name: It is the newest release, and it runs
+        run: |
+          newest=$(packaging/newest-release.sh 0.4.3)
+          cd "$RUNNER_TEMP"
+          mise exec -- zoyya version -o text | tee mise-version.txt
+          grep -qF "zoyya $newest" mise-version.txt
+          /usr/local/bin/zoyya version -o text | grep -F "zoyya $newest"
+          for _ in $(seq 30); do zoyya status -o text >/dev/null 2>&1 && break; sleep 1; done
+          zoyya status -o text
+      - name: The provenance verifies
+        run: |
+          cd "$(mktemp -d)"
+          export MISE_DATA_DIR="$PWD/data" MISE_CACHE_DIR="$PWD/cache" MISE_CONFIG_DIR="$PWD/config" MISE_STATE_DIR="$PWD/state"
+          mise install 'github:sgnd/zoyya[attestations_since=0.4.0]@latest'
+
   # The packages of packaging/build.sh: this commit as the candidate
   # (0.0.0~ci2) and as a previous build with a lower version (0.0.0~ci1),
   # so the rehearsal has an upgrade to make, and this commit once more as
@@ -442,6 +506,54 @@ jobs:
         with:
           name: walk-arm64-${{ matrix.kind }}
           path: walk-arm64-${{ matrix.kind }}.log
+
+  # The container image of the command line (packaging/image.sh), as the
+  # release workflow builds it, and never pushed: both architectures in one
+  # file, then the runner's own in Docker, alone and with the socket of the
+  # zoyyad this commit's deb installs (packaging/verify-image.sh).
+  image:
+    name: image ${{ matrix.arch }}
+    needs: packages
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+          path: dist
+      - name: Install buildah and skopeo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends buildah skopeo
+      - name: An archive that does not match SHA256SUMS builds no image
+        run: |
+          mkdir bad
+          cp dist/SHA256SUMS dist/zoyya_0.0.0~ci2_linux_*.tar.gz bad/
+          printf 'x' >>bad/zoyya_0.0.0~ci2_linux_arm64.tar.gz
+          if packaging/image.sh 0.0.0~ci2 bad bad.tar; then echo "a changed archive was built into an image" >&2; exit 1; fi
+          test ! -e bad.tar
+      - name: Build the image
+        run: packaging/image.sh 0.0.0~ci2 dist image.tar
+      - name: Install this commit's zoyyad
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sudo apt-get install -y "./dist/zoyya_0.0.0~ci2_$ARCH.deb"
+          sudo zoyya service install -o text
+          for _ in $(seq 30); do zoyya status -o text >/dev/null 2>&1 && break; sleep 1; done
+      - name: Check the image
+        run: packaging/verify-image.sh image.tar 0.0.0~ci2
 
   # Gate kind 8: code size and start time of this commit against the
   # published v0.2.0 (packaging/budgets.sh), on a fresh runner.

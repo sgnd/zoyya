@@ -37,3 +37,39 @@ func TestTagVersionMapsReleaseAndCandidateTags(t *testing.T) {
 		}
 	}
 }
+
+// packaging/image-latest.sh decides whether a published release's container
+// image becomes latest: a release candidate, and a patch of an older minor,
+// never do, and a tag that is not published is refused.
+func TestImageLatestMovesOnlyForTheNewestPublishedRelease(t *testing.T) {
+	run := func(tag, published string) (string, int) {
+		cmd := exec.Command("bash", "../../packaging/image-latest.sh", tag)
+		cmd.Stdin = strings.NewReader(published)
+		out, err := cmd.Output()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(out), 0
+	}
+	for _, c := range []struct {
+		tag, published, want string
+		code                 int
+	}{
+		{"v0.5.0", "v0.5.0\nv0.5.0-rc.1\nv0.4.3\n", "yes\n", 0},
+		{"v0.10.0", "v0.9.9\nv0.10.0\n", "yes\n", 0},
+		{"v0.4.4", "v0.4.4\nv0.5.0\nv0.4.3\n", "no\n", 0},
+		{"v0.4.4", "v0.4.4\nv0.5.0-rc.1\nv0.4.3\n", "yes\n", 0}, // v0.5.0 is not published yet
+		{"v0.5.0-rc.1", "v0.5.0-rc.1\nv0.4.3\n", "no\n", 0},
+		{"v0.5.0-rc.1", "v0.5.0-rc.1\n", "no\n", 0},
+		{"v0.5.0", "v0.4.3\n", "", 2}, // still a draft
+		{"v0.5.0", "", "", 2},
+		{"v0.5", "v0.5\n", "", 2},
+		{"", "v0.4.3\n", "", 2},
+	} {
+		if got, code := run(c.tag, c.published); got != c.want || code != c.code {
+			t.Errorf("%q of %q: %q, exit %d; want %q, exit %d", c.tag, c.published, got, code, c.want, c.code)
+		}
+	}
+}

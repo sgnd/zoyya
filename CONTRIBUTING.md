@@ -91,6 +91,13 @@ GitHub maps an email to an account without verifying who wrote the commit, so th
 - The workflow builds the packages, attests them and leaves a draft release.
   A candidate's draft is a prerelease and is never marked Latest, so the
   README's install lines keep pointing at the newest release.
+- The container image of the command line is made only when the repository
+  variable `PUBLISH_IMAGE` is `true`. `release.yml` then pushes it to
+  `ghcr.io/sgnd/zoyya` under its version, beside the draft. `latest` moves
+  when the release is published (`.github/workflows/image-latest.yml`), never
+  for a candidate or a patch of an older minor. When a draft is dropped,
+  delete the image of its version too. After the first push, check that the
+  package is public: `verify-release` pulls it with no login.
 - Before a tag, run the mutation check on the commit to tag, with the last
   tag as base: `sh scripts/mutation.sh <commit> <base>`. First run it with
   `--measure`: it runs up to ten mutants of each changed target file and gives
