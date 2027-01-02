@@ -125,3 +125,18 @@ func TestLeftoversOnlyNames(t *testing.T) {
 		}
 	}
 }
+
+// In a folder other accounts can write nothing is taken away, and nothing
+// is named.
+func TestLeftoversTouchNothingInAFolderOthersCanWrite(t *testing.T) {
+	f := newFixture(t)
+	f.put(RulesFile, denyCurl)
+	s := f.open()
+	f.put(leftName, "half")
+	if err := os.Chmod(f.paths.Dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if left := leftovers(s.dir, s.dir, s.owner, true); len(left) != 0 || !there(t, filepath.Join(f.paths.Dir, leftName)) {
+		t.Fatalf("leftovers %+v, the file is there: %v", left, there(t, filepath.Join(f.paths.Dir, leftName)))
+	}
+}

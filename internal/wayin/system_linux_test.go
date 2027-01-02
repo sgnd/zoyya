@@ -1,7 +1,9 @@
 package wayin
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -141,6 +143,12 @@ func TestFlowsPastABoundAreUnread(t *testing.T) {
 	if _, unread, _ := p.system(lim).Flows(300); unread {
 		t.Error("a table within its bound: unread")
 	}
+	p.file("300/net/udp6", header+
+		"   0: 00000000:A2BA 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 11 2 0 0\n")
+	if _, unread, _ := p.system(lim).Flows(300); !unread {
+		t.Error("a UDP socket with no fixed peer: not unread")
+	}
+	p.file("300/net/udp6", header)
 	lim.table = int64(len(header) - 1)
 	if _, unread, _ := p.system(lim).Flows(300); !unread {
 		t.Error("a table past its bound of bytes: not unread")
@@ -163,5 +171,66 @@ func TestSocketOwnerOfATableReadInPart(t *testing.T) {
 	}
 	if b, err := readBounded(filepath.Join(p.root, "net/tcp"), 64); err != nil || len(b) != 64 {
 		t.Fatalf("a file of exactly its bound: %d bytes, %v", len(b), err)
+	}
+}
+
+// The scan of the descriptors of every process stops at its bound and says
+// so: not a device nobody holds.
+func TestAScanPastItsBoundSaysSo(t *testing.T) {
+	p := newProcTree(t)
+	p.link("self/ns/net", "net:[4026531840]")
+	p.link("100/ns/net", "net:[4026531840]")
+	p.link("100/fd/1", "/dev/null")
+	p.link("100/fd/2", "/dev/net/tun")
+	p.file("100/fdinfo/2", "iff:\ttun0\n")
+	lim := limits{table: 1 << 20, procFDs: 10, scanFDs: 2}
+	if pid, err := p.system(lim).TunHolder("tun0"); err != nil || pid != 100 {
+		t.Fatalf("within the bound: %d, %v; want 100", pid, err)
+	}
+	lim.scanFDs = 1
+	if _, err := p.system(lim).TunHolder("tun0"); !errors.Is(err, errCut) {
+		t.Fatalf("past the bound: %v; want errCut", err)
+	}
+}
+
+// More endpoints than maxEndpoints answer those read and errCut. A name
+// that is not a plain interface name never reaches wg.
+func TestWireGuardPeersOfAnAnswerReadInPart(t *testing.T) {
+	var b strings.Builder
+	for i := range maxEndpoints + 1 {
+		fmt.Fprintf(&b, "k%d\t198.51.%d.%d:51820\n", i, i/256, i%256)
+	}
+	runs := 0
+	sys := linuxSystem{run: func(context.Context, string, ...string) ([]byte, error) {
+		runs++
+		return []byte(b.String()), nil
+	}}
+	if eps, err := sys.WireGuardPeers("wg0"); !errors.Is(err, errCut) || len(eps) != maxEndpoints {
+		t.Errorf("%d endpoints, %v; want %d and errCut", len(eps), err, maxEndpoints)
+	}
+	if _, err := sys.WireGuardPeers("-x"); !errors.Is(err, ErrNotFound) || runs != 1 {
+		t.Errorf("a name that is not plain: %v after %d runs of wg; want ErrNotFound and one", err, runs)
+	}
+}
+
+// The owner of a socket is the holder of the open connection at that local
+// end: not of a closing one, one no process holds, or another connection.
+func TestSocketOwnerTakesTheOpenConnectionAtTheAddress(t *testing.T) {
+	littleEndian(t)
+	p := newProcTree(t)
+	row := func(local, state, inode string) string {
+		return "   0: " + local + " 0100007F:0016 " + state + " 00000000:00000000 00:00000000 00000000  1000        0 " + inode + " 1 0\n"
+	}
+	p.file("net/tcp", "  sl  local_address rem_address   st\n"+
+		row("0100007F:9C40", "01", "11")+ // the connection asked for
+		row("0100007F:9C40", "06", "12")+ // closing
+		row("0100007F:9C40", "01", "0")+ // held by no process
+		row("0100007F:9C41", "01", "13")) // another port
+	p.link("100/fd/3", "socket:[11]")
+	p.link("101/fd/3", "socket:[12]")
+	p.link("102/fd/3", "socket:[13]")
+	pid, err := p.system(defaultLimits).SocketOwner(netip.MustParseAddrPort("127.0.0.1:40000"))
+	if err != nil || pid != 100 {
+		t.Fatalf("SocketOwner = %d, %v; want 100", pid, err)
 	}
 }

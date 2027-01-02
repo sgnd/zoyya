@@ -22,6 +22,7 @@ type fakeSystem struct {
 	unread   map[int]bool
 	wg       map[string][]netip.AddrPort
 	wgCut    bool // wg gave only part of its endpoints
+	flowsCut bool // the flows of a process read only in part
 }
 
 func (s fakeSystem) Proc(pid int) (caller.Proc, bool) {
@@ -58,7 +59,12 @@ func (s fakeSystem) Program(pid int) (string, error) {
 	return "", errors.New("no such process")
 }
 
-func (s fakeSystem) Flows(pid int) ([]Flow, bool, error) { return s.flows[pid], s.unread[pid], nil }
+func (s fakeSystem) Flows(pid int) ([]Flow, bool, error) {
+	if s.flowsCut {
+		return s.flows[pid], s.unread[pid], errors.New("cut")
+	}
+	return s.flows[pid], s.unread[pid], nil
+}
 
 func (s fakeSystem) WireGuardPeers(name string) ([]netip.AddrPort, error) {
 	if eps, ok := s.wg[name]; ok {
@@ -211,6 +217,71 @@ func TestFindMarksACutReadUnread(t *testing.T) {
 	cancel()
 	if got := Find(ctx, sys, 30); got.Kind != Unknown || got.Why != ended {
 		t.Errorf("an ended request: %+v", got)
+	}
+}
+
+// Each part of a tunnel that did not read whole, or that names no peer,
+// marks it unread: endpoints, flows, and the program that holds it.
+func TestFindMarksEachPartItCouldNotReadUnread(t *testing.T) {
+	var endpoints []netip.AddrPort
+	for i := range maxFlows + 1 {
+		endpoints = append(endpoints, netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), 51820))
+	}
+	const (
+		overWG    = "10.8.0.1 50000 10.8.0.2 22"
+		overTun   = "100.64.0.1 50000 100.64.0.2 22"
+		overRelay = "127.0.0.1 40000 127.0.0.1 22"
+	)
+	base := fakeSystem{
+		ifaces: map[netip.Addr][2]string{wgAddr: {"wg0", string(WireGuard)}, tsAddr: {"tailscale0", string(Tun)}},
+		tuns:   map[string]int{"tailscale0": 50},
+		owners: map[netip.AddrPort]int{netip.MustParseAddrPort("127.0.0.1:40000"): 60},
+		flows:  map[int][]Flow{50: {derp}},
+		unread: map[int]bool{60: true},
+	}
+	for _, tt := range []struct {
+		name, conn string
+		change     func(*fakeSystem)
+		program    string
+		peers      int
+	}{
+		{"an interface with no endpoint", overWG, func(s *fakeSystem) { s.wg = map[string][]netip.AddrPort{"wg0": nil} }, "", 0},
+		{"more endpoints than maxFlows", overWG, func(s *fakeSystem) { s.wg = map[string][]netip.AddrPort{"wg0": endpoints} }, "", maxFlows},
+		{"flows read in part", overTun, func(s *fakeSystem) {
+			s.programs, s.flowsCut = map[int]string{50: "/usr/sbin/tailscaled"}, true
+		}, "/usr/sbin/tailscaled", 1},
+		{"a holder whose program does not read", overTun, func(*fakeSystem) {}, "", 0},
+		{"a program without a full path", overTun, func(s *fakeSystem) { s.programs = map[int]string{50: "tailscaled"} }, "", 0},
+		{"a relay that sends with no fixed peer", overRelay, func(s *fakeSystem) {
+			s.programs = map[int]string{60: "/usr/bin/cloudflared"}
+		}, "/usr/bin/cloudflared", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sys := base
+			sys.procs = chain(tt.conn)
+			tt.change(&sys)
+			got := Find(context.Background(), sys, 30)
+			if got.Kind != Tunnel || !got.Unread || got.Program != tt.program || len(got.Peers) != tt.peers {
+				t.Errorf("Find = %+v; want an unread tunnel of %q with %d peers", got, tt.program, tt.peers)
+			}
+		})
+	}
+}
+
+// One loopback end is enough to make the session a relayed one.
+func TestFindTakesEitherLoopbackEndForARelay(t *testing.T) {
+	sys := fakeSystem{
+		ifaces: map[netip.Addr][2]string{lanAddr: {"eth0", ""}},
+		owners: map[netip.AddrPort]int{
+			netip.MustParseAddrPort("127.0.0.1:40000"): 60, netip.MustParseAddrPort("192.0.2.9:40000"): 60},
+		programs: map[int]string{60: "/usr/bin/cloudflared"},
+		flows:    map[int][]Flow{60: {derp}},
+	}
+	for _, conn := range []string{"127.0.0.1 40000 192.0.2.5 22", "192.0.2.9 40000 127.0.0.1 22"} {
+		sys.procs = chain(conn)
+		if got := Find(context.Background(), sys, 30); got.Kind != Tunnel || got.Via != Relay {
+			t.Errorf("%s: Find = %+v; want a relay", conn, got)
+		}
 	}
 }
 

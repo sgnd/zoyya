@@ -13,6 +13,7 @@ import (
 	"github.com/sgnd/zoyya/internal/config"
 	"github.com/sgnd/zoyya/internal/daemon/api"
 	"github.com/sgnd/zoyya/internal/out"
+	"github.com/sgnd/zoyya/internal/rules"
 	"github.com/sgnd/zoyya/internal/wayin"
 )
 
@@ -188,6 +189,10 @@ func TestAHostRuleForTheTunnelsProgramOnlyWarns(t *testing.T) {
 // what stays, with the switches that are on, and warns about logins that
 // need the network.
 func TestStrictModesSayWhatTheyCutAndWarn(t *testing.T) {
+	cutsText := map[string]string{
+		"silent-deny": "every new outgoing connection that no allow rule matches",
+		"block-all":   "every new outgoing connection, also one an allow rule matches",
+	}
 	for _, tt := range []struct {
 		name     string
 		way      wayin.Way
@@ -220,6 +225,9 @@ func TestStrictModesSayWhatTheyCutAndWarn(t *testing.T) {
 			if !d.Changed || s == nil || len(s.Cuts) != 1 || !slices.Equal(s.Stays, tt.stays) || s.Session.Way != string(tt.way.Kind) {
 				t.Fatalf("answer %+v strict %+v", d, s)
 			}
+			if want := cutsText[tt.mode]; s.Cuts[0] != want {
+				t.Errorf("cuts %q; want %q", s.Cuts[0], want)
+			}
 			if !hasText(s.Warnings, "LDAP or Kerberos") {
 				t.Errorf("no warning about logins that need the network: %q", s.Warnings)
 			}
@@ -236,8 +244,8 @@ func TestStrictModesSayWhatTheyCutAndWarn(t *testing.T) {
 	}
 }
 
-// A change out of the strict modes, or of another setting, says nothing
-// of what is cut and looks at no session; nor does a change into one by a
+// A change out of the strict modes, of another setting, or into the mode
+// in force already, says nothing of what is cut and looks at no session; nor does a change into one by a
 // caller who may be an agent, which a person makes instead.
 func TestOtherChangesSayNothingOfStrictModes(t *testing.T) {
 	var looked atomic.Int32
@@ -246,7 +254,7 @@ func TestOtherChangesSayNothingOfStrictModes(t *testing.T) {
 		c.Person = &fakePerson{yes: true}
 		c.WayIn = func(context.Context, int32) wayin.Way { looked.Add(1); return tailscale }
 	}), nil)
-	for _, req := range []api.Request{setReq("mode", "silent-allow", false), setReq("retention", "60d", false)} {
+	for _, req := range []api.Request{setReq("mode", "silent-deny", false), setReq("mode", "silent-allow", false), setReq("retention", "60d", false)} {
 		if d := decodeData[api.ConfigSetData](t, h.mustCall(req)); d.Strict != nil {
 			t.Errorf("%s: strict %+v", req.Args, d.Strict)
 		}
@@ -296,10 +304,12 @@ func TestALoopbackPeerPassesByAllowLocalhost(t *testing.T) {
 // An allow rule by host name for any program could cover the kernel's
 // WireGuard, which sends from no program: it is trusted with a warning.
 func TestAHostRuleForAnyProgramOnlyWarns(t *testing.T) {
-	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\nhost = \"vpn.example\"\naction = \"allow\"\n", kernelWG)
-	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
-	if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
-		t.Fatalf("answer %+v", d.Strict)
+	for _, program := range []string{"", "program = \"*\"\n"} {
+		_, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\n"+program+"host = \"vpn.example\"\naction = \"allow\"\n", kernelWG)
+		d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+		if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
+			t.Fatalf("%q: answer %+v", program, d.Strict)
+		}
 	}
 }
 
@@ -349,6 +359,112 @@ func TestACallerWithoutAdminRightsIsNotLookedAt(t *testing.T) {
 	}
 	if n := looked.Load(); n != 0 {
 		t.Errorf("the session of a caller without admin rights was looked at %d times", n)
+	}
+}
+
+// Only a rule that lets the tunnel's own flows out counts for it: not one
+// that denies, is off, or is meant for other programs. silent-deny stays
+// refused beside each of them.
+func TestARuleThatDoesNotLetTheTunnelOutDoesNotCount(t *testing.T) {
+	const tailscaled = "program = \"/usr/sbin/tailscaled\"\n"
+	for _, tt := range []struct {
+		name string
+		way  wayin.Way
+		rule string
+	}{
+		{"a deny rule for its program", tailscale, tailscaled + "action = \"deny\"\n"},
+		{"a host rule that denies", tailscale, tailscaled + "host = \"derp.example\"\naction = \"deny\"\n"},
+		{"a host rule that is off", tailscale, tailscaled + "host = \"derp.example\"\naction = \"allow\"\nenabled = false\n"},
+		{"a host rule for its program through another", tailscale,
+			tailscaled + "via = \"/usr/bin/curl\"\nhost = \"derp.example\"\naction = \"allow\"\n"},
+		{"a host rule for a group, beside the kernel's WireGuard", kernelWG,
+			"group = \"system\"\nhost = \"vpn.example\"\naction = \"allow\"\n"},
+		{"a host rule for a program, beside the kernel's WireGuard", kernelWG,
+			"program = \"/usr/bin/curl\"\nhost = \"vpn.example\"\naction = \"allow\"\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, h, _ := guardFx(t, "mode = \"silent-allow\"\n[[rule]]\n"+tt.rule, tt.way)
+			if n := len(f.cfg.Current().Local().Rules); n != 1 {
+				t.Fatalf("%d rules in force; want the one of the test", n)
+			}
+			wantCode(t, h.mustCall(setReq("mode", "silent-deny", false)), out.LockoutDenied)
+		})
+	}
+}
+
+// A managed allow rule by host counts as a local one does: it is trusted
+// with a warning.
+func TestAManagedHostRuleOnlyWarns(t *testing.T) {
+	set, err := rules.ParseAs([]byte("[[rule]]\nhost = \"vpn.example\"\naction = \"allow\"\n"), rules.OriginManaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &managedPolicy{}
+	policy.set(config.Managed{Rules: set})
+	f := newFx(t, fxOpts{rules: "mode = \"silent-allow\"\n", managed: policy})
+	h := start(t, f.config(func(c *Config) {
+		c.Person = &fakePerson{yes: true}
+		c.WayIn = func(context.Context, int32) wayin.Way { return kernelWG }
+	}), nil)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || !hasText(d.Strict.Warnings, "names a host") {
+		t.Fatalf("answer %+v", d.Strict)
+	}
+}
+
+// A rule counts for the tunnel only while it is in force: in the profile in
+// use, and before its end time.
+func TestARuleOfAnotherProfileOrTimeDoesNotCount(t *testing.T) {
+	for _, tt := range []struct {
+		name, rule string
+		keeps      bool
+	}{
+		{"of the profile in use", "profile = \"work\"\n", true},
+		{"of another profile", "profile = \"home\"\n", false},
+		{"before its end time", "expires = \"2099-01-01T00:00:00Z\"\n", true},
+		{"past its end time", "expires = \"2020-01-01T00:00:00Z\"\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFx(t, fxOpts{settings: "profile = \"work\"\n",
+				rules: "mode = \"silent-allow\"\n[[rule]]\nprogram = \"/usr/sbin/tailscaled\"\naction = \"allow\"\n" + tt.rule})
+			h := start(t, f.config(func(c *Config) {
+				c.Person = &fakePerson{yes: true}
+				c.WayIn = func(context.Context, int32) wayin.Way { return tailscale }
+			}), nil)
+			resp := h.mustCall(setReq("mode", "silent-deny", false))
+			if !tt.keeps {
+				wantCode(t, resp, out.LockoutDenied)
+				return
+			}
+			if d := decodeData[api.ConfigSetData](t, resp); !d.Changed || !d.Strict.Session.Kept {
+				t.Fatalf("answer %+v", d.Strict)
+			}
+		})
+	}
+}
+
+// A tunnel's program with no connection open now has no peer to check, so
+// only a rule for the program alone is known to keep it.
+func TestATunnelWithNoPeerNowNeedsARuleForItsProgram(t *testing.T) {
+	way := tailscale
+	way.Peers = nil
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n", way)
+	resp := h.mustCall(setReq("mode", "silent-deny", false))
+	wantCode(t, resp, out.LockoutDenied)
+	if want := "sudo zoyya rule create --program /usr/sbin/tailscaled --action allow"; resp.Error.Suggestion != want {
+		t.Fatalf("suggestion %q; want %q", resp.Error.Suggestion, want)
+	}
+}
+
+// A WireGuard interface whose endpoints were read only in part cannot be
+// checked: the change runs with a warning, and does not say it is kept.
+func TestWireGuardEndpointsReadInPartOnlyWarn(t *testing.T) {
+	way := kernelWG
+	way.Unread = true
+	_, h, _ := guardFx(t, "mode = \"silent-allow\"\n", way)
+	d := decodeData[api.ConfigSetData](t, h.mustCall(setReq("mode", "silent-deny", false)))
+	if !d.Changed || d.Strict.Session.Kept || !hasText(d.Strict.Warnings, "could not read where the tunnel connects") {
+		t.Fatalf("answer %+v", d.Strict)
 	}
 }
 

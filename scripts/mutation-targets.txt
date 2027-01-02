@@ -16,15 +16,36 @@
 # Add mutants for the changed lines of a target file before a tag. Keep each
 # line a plain code edit; the id says which file it belongs to.
 
-run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes)$
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestUndoOfAProtectedRuleCarriesYes|TestTheHeldText[A-Za-z]*|TestAHeld[A-Za-z]*|TestRemoveCommandCarriesTheYesItNeeds|TestTheConfirmText[A-Za-z]*|TestABatch[A-Za-z]*|TestOneLongRuleCanAlwaysBeConfirmed|TestShownFlags[A-Za-z]*|TestQuoteShownTakesTheShorterQuotes|TestAPattern[A-Za-z]*|TestTheHostIsShortenedLast|TestAnEditShowsThePatternThatHolds|TestTheLongestRuleFits|TestHostPatternIsAGlobOrARegularExpression|TestNotCreatedNamesWhatRuleCreateRefuses|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn|TestTheObserverTellsTheFailState)$
 run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
 run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
+run|config|^(TestPlanHeld[A-Za-z]*|TestIsTempName|TestAStartRemovesTheLeftoversOfAnInterruptedWrite|TestAStartLeavesWhatItDidNotMake|TestLeftovers[A-Za-z]*|TestCrashLeftoverTemporaryFileIsNotRead)$
+run|presence|^(TestPlainText[A-Za-z]*)$
+run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwner[A-Za-z]*|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
+run|sensor/linux|^(TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn|TestAPacketNoLongerHeldKeepsTheQueue|TestARefusalErrnoWithNoSwitchOutEndsTheQueue|TestAnUndecidedFlowGetsTheFailAction|TestAModeThatWaitsDropsOnlyWhileZoyyadRuns|TestAPacketTheLanesCannotHoldGetsTheFailAction)$
 
 target|internal/daemon/identity.go
 target|internal/daemon/server.go
+target|internal/daemon/strict.go
+target|internal/daemon/config.go
+target|internal/daemon/confirmtext.go
+target|internal/daemon/importheld.go
+target|internal/daemon/import.go
+target|internal/daemon/rules.go
+target|internal/daemon/observe.go
 target|internal/daemon/api/data.go
+target|internal/config/held.go
+target|internal/config/leftovers.go
+target|internal/config/store.go
+target|internal/presence/check.go
+target|internal/sensor/linux/fail.go
+target|internal/sensor/linux/lanes.go
+target|internal/sensor/linux/queue_linux.go
 target|internal/store/schema.go
 target|internal/store/store.go
+target|internal/wayin/wayin.go
+target|internal/wayin/proc.go
+target|internal/wayin/system_linux.go
 
 mutant|identity-01|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := need != nil && need.Yes == 0
 mutant|identity-02|internal/daemon/identity.go|daemon|confirm := need != nil && need.Yes != 0|confirm := false
@@ -56,3 +77,277 @@ mutant|data-02|internal/daemon/api/data.go|daemon,cli|RateBurst       = 40|RateB
 mutant|data-03|internal/daemon/api/data.go|daemon,cli|ConnsPerAccount = 8 |ConnsPerAccount = 9
 mutant|schema-01|internal/store/schema.go|store|{3, schemaV3}, {4, schemaV4}}|{3, schemaV3}}
 mutant|schema-02|internal/store/schema.go|store|silent_count INTEGER NOT NULL DEFAULT 0;|silent_count INTEGER NOT NULL DEFAULT 1;
+mutant|strict-01|internal/daemon/strict.go|daemon|(mode != rules.ModeSilentDeny && mode != rules.ModeBlockAll)|(mode != rules.ModeSilentDeny)
+mutant|strict-02|internal/daemon/strict.go|daemon|(mode != rules.ModeSilentDeny && mode != rules.ModeBlockAll)|(mode != rules.ModeBlockAll)
+mutant|strict-03|internal/daemon/strict.go|daemon|(ch.Same && !ch.Confirm) \p\p |
+mutant|strict-04|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !mayAskPerson(id.Caller):
+mutant|strict-05|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !id.Admin:
+mutant|strict-06|internal/daemon/strict.go|daemon|case !id.Admin \p\p !mayAskPerson(id.Caller):|case !id.Admin && !mayAskPerson(id.Caller):
+mutant|strict-07|internal/daemon/strict.go|daemon|s.cfg.WayIn(ctx, id.PID), true|s.cfg.WayIn(ctx, id.PID), false
+mutant|strict-08|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && ch.Confirm && way.Kind == wayin.Unknown {
+mutant|strict-09|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && looked && way.Kind == wayin.Unknown {
+mutant|strict-10|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind != wayin.Unknown {
+mutant|strict-11|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && ch.Confirm && looked && way.Kind == wayin.Unknown {|if false {
+mutant|strict-12|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll && looked {|if false {
+mutant|strict-13|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if !ch.Confirm {
+mutant|strict-14|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if false {
+mutant|strict-15|internal/daemon/strict.go|daemon|		if ch.Confirm {|		if true {
+mutant|strict-16|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll {\n		if ch.Confirm {|if mode != rules.ModeBlockAll {\n		if ch.Confirm {
+mutant|strict-17|internal/daemon/strict.go|daemon|sd.Session.Kept = checked && len(missing) == 0|sd.Session.Kept = checked
+mutant|strict-18|internal/daemon/strict.go|daemon|sd.Session.Kept = checked && len(missing) == 0|sd.Session.Kept = len(missing) == 0
+mutant|strict-19|internal/daemon/strict.go|daemon|case !checked:|case checked:
+mutant|strict-20|internal/daemon/strict.go|daemon|case !checked:|case false:
+mutant|strict-21|internal/daemon/strict.go|daemon|case len(missing) == 0:|case len(missing) >= 0:
+mutant|strict-22|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case !hostRuleFor(snap, way.Program):
+mutant|strict-23|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case false:
+mutant|strict-24|internal/daemon/strict.go|daemon|case hostRuleFor(snap, way.Program):|case true:
+mutant|strict-25|internal/daemon/strict.go|daemon|case ch.Old.Text == string(rules.ModeBlockAll):|case ch.Old.Text != string(rules.ModeBlockAll):
+mutant|strict-26|internal/daemon/strict.go|daemon|case ch.Old.Text == string(rules.ModeBlockAll):|case false:
+mutant|strict-27|internal/daemon/strict.go|daemon|const maxRulesNamed = 3|const maxRulesNamed = 2
+mutant|strict-28|internal/daemon/strict.go|daemon|const maxRulesNamed = 3|const maxRulesNamed = 4
+mutant|strict-29|internal/daemon/strict.go|daemon|if more := len(missing) - len(named); more > 0 {|if more := len(missing) - len(named); more > 2 {
+mutant|strict-30|internal/daemon/strict.go|daemon|if mode == rules.ModeBlockAll {\n		return []string{|if mode != rules.ModeBlockAll {\n		return []string{
+mutant|strict-31|internal/daemon/strict.go|daemon|if mode == rules.ModeSilentDeny {|if mode != rules.ModeSilentDeny {
+mutant|strict-32|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-localhost") {|if true {
+mutant|strict-33|internal/daemon/strict.go|daemon|if switchOn(snap, "allow-dns") {|if true {
+mutant|strict-34|internal/daemon/strict.go|daemon|return ok && v.Text == "on"|return ok && v.Text != "on"
+mutant|strict-35|internal/daemon/strict.go|daemon|PeersUnread: w.Kind == wayin.Tunnel && w.Unread|PeersUnread: false
+mutant|strict-36|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program != "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {
+mutant|strict-37|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if w.Program == "" && (w.Via != wayin.WireGuard \p\p len(w.Peers) == 0) {
+mutant|strict-38|internal/daemon/strict.go|daemon|if w.Program == "" && (w.Via != wayin.WireGuard \p\p w.Unread \p\p len(w.Peers) == 0) {|if false {
+mutant|strict-39|internal/daemon/strict.go|daemon|rules.Program{Path: w.Program,|rules.Program{Path: "",
+mutant|strict-40|internal/daemon/strict.go|daemon|if w.Unread \p\p len(w.Peers) == 0 {|if len(w.Peers) == 0 {
+mutant|strict-41|internal/daemon/strict.go|daemon|if w.Unread \p\p len(w.Peers) == 0 {|if w.Unread {
+mutant|strict-42|internal/daemon/strict.go|daemon|if allows(m, q, rules.Connection{Direction: rules.DirectionOut, Program: prog}) {|if !allows(m, q, rules.Connection{Direction: rules.DirectionOut, Program: prog}) {
+mutant|strict-43|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if (localhost \p\p true) && f.Addr.Addr().IsLoopback() {
+mutant|strict-44|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if localhost {
+mutant|strict-45|internal/daemon/strict.go|daemon|if localhost && f.Addr.Addr().IsLoopback() {|if localhost && !f.Addr.Addr().IsLoopback() {
+mutant|strict-46|internal/daemon/strict.go|daemon|IP: f.Addr.Addr(),|
+mutant|strict-47|internal/daemon/strict.go|daemon|Port: f.Addr.Port(), Protocol|Port: 0, Protocol
+mutant|strict-48|internal/daemon/strict.go|daemon|Protocol: f.Protocol}|Protocol: wayin.UDP}
+mutant|strict-49|internal/daemon/strict.go|daemon|if !allows(m, q, c) {|if allows(m, q, c) {
+mutant|strict-50|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return d.Matched
+mutant|strict-51|internal/daemon/strict.go|daemon|return d.Matched && d.Verdict == rules.ActionAllow|return d.Matched \p\p true
+mutant|strict-52|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.Local()}
+mutant|strict-53|internal/daemon/strict.go|daemon|[]rules.Set{snap.Local(), snap.ManagedRules()}|[]rules.Set{snap.ManagedRules()}
+mutant|strict-54|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-55|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-56|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Group != "" \p\p r.Via != "" {
+mutant|strict-57|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Via != "" {
+mutant|strict-58|internal/daemon/strict.go|daemon|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" \p\p r.Via != "" {|if r.Off \p\p r.Action != rules.ActionAllow \p\p r.Host == "" \p\p r.Group != "" {
+mutant|strict-59|internal/daemon/strict.go|daemon|anyProgram := r.Program == "" \p\p r.Program == "*"|anyProgram := r.Program == "*"
+mutant|strict-60|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if anyProgram \p\p (program != "" && r.Program == program) {
+mutant|strict-61|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if (program == "" && (anyProgram \p\p true)) \p\p (program != "" && r.Program == program) {
+mutant|strict-62|internal/daemon/strict.go|daemon|if (program == "" && anyProgram) \p\p (program != "" && r.Program == program) {|if program == "" && anyProgram {
+mutant|strict-63|internal/daemon/strict.go|daemon|if program != "" {|if program == "" {
+mutant|strict-64|internal/daemon/strict.go|daemon|if f.Protocol == wayin.TCP {|if f.Protocol != wayin.TCP {
+mutant|config-01|internal/daemon/config.go|daemon|strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)\n	if oe != nil {|strict, oe := s.strictCheck(ctx, snap, ch, c.Identity)\n	if false {
+mutant|config-02|internal/daemon/config.go|daemon|if strict != nil {|if false {
+mutant|config-03|internal/daemon/config.go|daemon|DryRun: true, Strict: strict,|DryRun: true, Strict: nil,
+mutant|config-04|internal/daemon/config.go|daemon|Strict: p.strict,|Strict: nil,
+mutant|wayin-01|internal/wayin/wayin.go|wayin|case why != "":|case false:
+mutant|wayin-02|internal/wayin/wayin.go|wayin|case !found:\n		return Way{Kind: Local}|case !found:\n		return Way{Kind: Unknown}
+mutant|wayin-03|internal/wayin/wayin.go|wayin|return Way{Kind: Unknown, Why: "the session's "|return Way{Kind: Local, Why: "the session's "
+mutant|wayin-04|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if false {
+mutant|wayin-05|internal/wayin/wayin.go|wayin|w.Kind, w.Why = Unknown, "no interface|w.Kind, w.Why = Network, "no interface
+mutant|wayin-06|internal/wayin/wayin.go|wayin|w.Kind, w.Via = Tunnel, WireGuard|w.Kind, w.Via = Network, WireGuard
+mutant|wayin-07|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = (err != nil && false) \p\p cut \p\p len(w.Peers) == 0
+mutant|wayin-08|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = err != nil \p\p (cut && false) \p\p len(w.Peers) == 0
+mutant|wayin-09|internal/wayin/wayin.go|wayin|w.Unread = err != nil \p\p cut \p\p len(w.Peers) == 0|w.Unread = err != nil \p\p cut
+mutant|wayin-10|internal/wayin/wayin.go|wayin|w.Kind, w.Via = Tunnel, Tun\n|w.Kind, w.Via = Network, Tun\n
+mutant|wayin-11|internal/wayin/wayin.go|wayin|w.Unread = true\n			return w\n		}\n		return withFlows(ctx, sys, w, holder)|w.Unread = false\n			return w\n		}\n		return withFlows(ctx, sys, w, holder)
+mutant|wayin-12|internal/wayin/wayin.go|wayin|w.Kind, w.Why = Unknown, "the program at the other end|w.Kind, w.Why = Local, "the program at the other end
+mutant|wayin-13|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if t.Program != "" && !t.Unread {
+mutant|wayin-14|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if t.Program != "" && len(t.Peers) == 0 {
+mutant|wayin-15|internal/wayin/wayin.go|wayin|if t.Program != "" && len(t.Peers) == 0 && !t.Unread {|if false {
+mutant|wayin-16|internal/wayin/wayin.go|wayin|if err != nil \p\p !strings.HasPrefix(prog, "/") {|if err != nil {
+mutant|wayin-17|internal/wayin/wayin.go|wayin|if err != nil \p\p !strings.HasPrefix(prog, "/") {|if !strings.HasPrefix(prog, "/") && err == nil {
+mutant|wayin-18|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = (unread && false) \p\p cut \p\p err != nil
+mutant|wayin-19|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = unread \p\p (cut && false) \p\p err != nil
+mutant|wayin-20|internal/wayin/wayin.go|wayin|w.Unread = unread \p\p cut \p\p err != nil|w.Unread = unread \p\p cut
+mutant|wayin-21|internal/wayin/wayin.go|wayin|if seen[f] {|if false {
+mutant|wayin-22|internal/wayin/wayin.go|wayin|if len(out) == maxFlows {|if len(out) == maxFlows+1 {
+mutant|wayin-23|internal/wayin/wayin.go|wayin|if len(out) == maxFlows {|if len(out) == maxFlows-1 {
+mutant|wayin-24|internal/wayin/wayin.go|wayin|return out, true|return out, false
+mutant|wayin-25|internal/wayin/wayin.go|wayin|return "", false, "the processes above the caller could not be followed to the first one"|return "", false, ""
+mutant|wayin-26|internal/wayin/wayin.go|wayin|return "", false, "a process above the caller could not be read"|return "", false, ""
+mutant|wayin-27|internal/wayin/wayin.go|wayin|return "", false, "the environment of a process above the caller could not be read"|return "", false, ""
+mutant|wayin-28|internal/wayin/wayin.go|wayin|ok && v != "" {|ok && v == "" {
+mutant|wayin-29|internal/wayin/wayin.go|wayin|strconv.ParseUint(f[1], 10, 16)|strconv.ParseUint(f[1], 10, 32)
+mutant|wayin-30|internal/wayin/wayin.go|wayin|pa.WithZone("").Unmap()|pa.WithZone("")
+mutant|wayin-31|internal/wayin/wayin.go|wayin|pa.WithZone("").Unmap()|pa.Unmap()
+mutant|wayin-32|internal/wayin/wayin.go|wayin|la.WithZone("").Unmap()|la.WithZone("")
+mutant|wayin-33|internal/wayin/wayin.go|wayin|la.WithZone("").Unmap()|la.Unmap()
+mutant|proc-01|internal/wayin/proc.go|wayin|return out, sc.Err() == nil|return out, true
+mutant|proc-02|internal/wayin/proc.go|wayin|if s.state == stateListen {|if s.state != stateListen {
+mutant|proc-03|internal/wayin/proc.go|wayin|if !mine[s.inode] {|if false {
+mutant|proc-04|internal/wayin/proc.go|wayin|unread = unread \p\p proto == UDP|unread = true
+mutant|proc-05|internal/wayin/proc.go|wayin|unread = unread \p\p proto == UDP|unread = unread \p\p proto == TCP
+mutant|proc-06|internal/wayin/proc.go|wayin|if r.IsLoopback() {|if false {
+mutant|proc-07|internal/wayin/proc.go|wayin|if proto == TCP && (s.state != stateEstablished \p\p listen[s.local.Port()]) {|if proto == TCP && s.state != stateEstablished {
+mutant|proc-08|internal/wayin/proc.go|wayin|if proto == TCP && (s.state != stateEstablished \p\p listen[s.local.Port()]) {|if proto == TCP && listen[s.local.Port()] {
+mutant|proc-09|internal/wayin/proc.go|wayin|return n, err == nil && strings.HasSuffix(v, "]")|return n, err == nil
+mutant|proc-10|internal/wayin/proc.go|wayin|if len(out) == maxEndpoints {\n			return out, false|if len(out) == maxEndpoints {\n			return out, true
+mutant|proc-11|internal/wayin/proc.go|wayin|if len(out) == maxEndpoints {\n			return out, false|if len(out) == maxEndpoints-1 {\n			return out, false
+mutant|proc-12|internal/wayin/proc.go|wayin|len(name) > 15|len(name) > 25
+mutant|proc-13|internal/wayin/proc.go|wayin| \p\p strings.HasPrefix(name, "-")|
+mutant|proc-14|internal/wayin/proc.go|wayin| \p\p name == ".."|
+mutant|proc-15|internal/wayin/proc.go|wayin|return !strings.ContainsAny(name,|return true \p\p !strings.ContainsAny(name,
+mutant|system-01|internal/wayin/system_linux.go|wayin|if err != nil \p\p iffOf(b) != name {|if err != nil \p\p iffOf(b) == "" {
+mutant|system-02|internal/wayin/system_linux.go|wayin|err != nil \p\p ns != self {|err != nil \p\p ns == self {
+mutant|system-03|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if errors.Is(err, ErrNotFound) && other && false {
+mutant|system-04|internal/wayin/system_linux.go|wayin|if errors.Is(err, ErrNotFound) && other {|if other {
+mutant|system-05|internal/wayin/system_linux.go|wayin|if err != nil {\n			return 0, err\n		}\n		for _, so|if false {\n			return 0, err\n		}\n		for _, so
+mutant|system-06|internal/wayin/system_linux.go|wayin|unread := len(fds) > s.lim.procFDs|unread := false
+mutant|system-07|internal/wayin/system_linux.go|wayin|unread := len(fds) > s.lim.procFDs|unread := len(fds) >= s.lim.procFDs
+mutant|system-08|internal/wayin/system_linux.go|wayin|if err != nil && !errors.Is(err, fs.ErrNotExist) {|if err != nil && false {
+mutant|system-09|internal/wayin/system_linux.go|wayin|if err != nil && !errors.Is(err, fs.ErrNotExist) {|if err != nil {
+mutant|system-10|internal/wayin/system_linux.go|wayin|unread = unread \p\p u|_ = u
+mutant|system-11|internal/wayin/system_linux.go|wayin|if !whole {\n		return nil, errCut|if !whole && false {\n		return nil, errCut
+mutant|system-12|internal/wayin/system_linux.go|wayin|return eps, errCut|return eps, nil
+mutant|system-13|internal/wayin/system_linux.go|wayin|if s.run == nil \p\p !plainName(name) {|if s.run == nil {
+mutant|system-14|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |
+mutant|system-15|internal/wayin/system_linux.go|wayin|n > s.lim.scanFDs \p\p |n >= s.lim.scanFDs \p\p 
+mutant|system-16|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if int64(len(b)) >= limit {
+mutant|system-17|internal/wayin/system_linux.go|wayin|if int64(len(b)) > limit {|if false {
+mutant|strict-65|internal/daemon/strict.go|daemon|anyProgram := r.Program == "" \p\p r.Program == "*"|anyProgram := r.Program == ""
+mutant|strict-66|internal/daemon/strict.go|daemon|Profile: profile.Text,|Profile: profile.Text + "x",
+mutant|strict-67|internal/daemon/strict.go|daemon|Now: time.Now()|Now: time.Time{}
+mutant|strict-68|internal/daemon/strict.go|daemon|Now: time.Now()|Now: time.Unix(1, 0)
+mutant|wayin-34|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if local.Addr().IsLoopback() {
+mutant|wayin-35|internal/wayin/wayin.go|wayin|if local.Addr().IsLoopback() \p\p peer.Addr().IsLoopback() {|if peer.Addr().IsLoopback() {
+mutant|system-18|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.state == stateEstablished && so.inode != 0 {
+mutant|system-19|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.inode != 0 {
+mutant|system-20|internal/wayin/system_linux.go|wayin|if so.local == addr && so.state == stateEstablished && so.inode != 0 {|if so.local == addr && so.state == stateEstablished {
+mutant|held-01|internal/config/held.go|daemon|if p.File != RulesFile {|if p.File == RulesFile {
+mutant|held-02|internal/config/held.go|daemon|rules.NewMatcher(p.rules, snap.managed)|rules.NewMatcher(p.rules)
+mutant|held-03|internal/config/held.go|daemon|next.local, next.matcher = cloneSet(p.rules), m|next.local, _ = cloneSet(p.rules), m
+mutant|held-04|internal/config/held.go|daemon|next.local, next.matcher = cloneSet(p.rules), m|_, next.matcher = cloneSet(p.rules), m
+mutant|held-05|internal/config/held.go|config|Loosens: true, rules: next}|Loosens: false, rules: next}
+mutant|held-06|internal/config/held.go|config|rulesNotIn(cur, next), rulesNotIn(next, cur)|rulesNotIn(next, cur), rulesNotIn(cur, next)
+mutant|held-07|internal/config/held.go|config|if ov.equal(nv) {|if false {
+mutant|held-08|internal/config/held.go|daemon|ok && !nv.equal(mv) {|ok && nv.equal(mv) {
+mutant|held-09|internal/config/held.go|daemon|ok && !nv.equal(mv) {|ok && false && !nv.equal(mv) {
+mutant|held-10|internal/config/held.go|config|if len(t.state.Held) == 0 {|if false {
+mutant|held-11|internal/config/held.go|config|if r.err != nil {|if false {
+mutant|held-12|internal/config/held.go|config|if r.hash != t.state.Hash {|if false {
+mutant|held-13|internal/config/held.go|config|if r.absent {|if false {
+mutant|held-14|internal/config/held.go|config|if have[k] > 0 {|if false {
+mutant|held-15|internal/config/held.go|config|if m == "" {|if false {
+mutant|leftovers-01|internal/config/leftovers.go|config|if ok && len(rnd) == 2*tmpRandom && strings.Trim(rnd, "0123456789abcdef") == "" {|if ok && strings.Trim(rnd, "0123456789abcdef") == "" {
+mutant|leftovers-02|internal/config/leftovers.go|config|if ok && len(rnd) == 2*tmpRandom && strings.Trim(rnd, "0123456789abcdef") == "" {|if ok && len(rnd) == 2*tmpRandom {
+mutant|leftovers-03|internal/config/leftovers.go|config|if err := walk(dir, strict, owner); err != nil {|if err := walk(dir, strict, owner); err != nil && false {
+mutant|leftovers-04|internal/config/leftovers.go|config|err = checkFile(path, f, owner)|_ = checkFile(path, f, owner)
+mutant|leftovers-05|internal/config/leftovers.go|config|if err == nil && remove {|if err == nil {
+mutant|leftovers-06|internal/config/leftovers.go|config|if err == nil && remove {|if remove {
+mutant|leftovers-07|internal/config/leftovers.go|config|return s.leftovers(false)|return s.leftovers(true)
+mutant|leftovers-08|internal/config/leftovers.go|config|leftovers(s.lastGoodDir(), s.state, s.owner, remove)|leftovers(s.lastGoodDir(), s.state, s.owner, false)
+mutant|confstore-01|internal/config/store.go|config|s.leftovers(true)|s.leftovers(false)
+mutant|importheld-01|internal/daemon/importheld.go|daemon|if len(a.Rules) > 0 \p\p a.Format != "" {|if len(a.Rules) > 0 {
+mutant|importheld-02|internal/daemon/importheld.go|daemon|if len(a.Rules) > 0 \p\p a.Format != "" {|if a.Format != "" {
+mutant|importheld-03|internal/daemon/importheld.go|daemon|case errors.Is(err, config.ErrManagedLocked):|case false:
+mutant|importheld-04|internal/daemon/importheld.go|daemon|strict, oe := s.checkHeldMode(ctx, snap, hp, c.Identity)\n	if oe != nil {|strict, oe := s.checkHeldMode(ctx, snap, hp, c.Identity)\n	if false {
+mutant|importheld-05|internal/daemon/importheld.go|daemon|programs, oe := s.checkHeldRules(hp.Added)\n	if oe != nil {|programs, oe := s.checkHeldRules(hp.Added)\n	if false {
+mutant|importheld-06|internal/daemon/importheld.go|daemon|text, oe := heldText(hp, strict)\n	if oe != nil {|text, oe := heldText(hp, strict)\n	if false {
+mutant|importheld-07|internal/daemon/importheld.go|daemon|plan.answer, plan.programs = data, programs|plan.answer, plan.programs = data, programs[:0]
+mutant|importheld-08|internal/daemon/importheld.go|daemon|if hp.OldMode == hp.NewMode {|if hp.OldMode != hp.NewMode {
+mutant|importheld-09|internal/daemon/importheld.go|daemon|if config.ModeRelease(hp.NewMode) != "" {|if false {
+mutant|importheld-10|internal/daemon/importheld.go|daemon|s.strictCheck(ctx, after, |s.strictCheck(ctx, func() *config.Snapshot { _ = after; return snap }(), 
+mutant|importheld-11|internal/daemon/importheld.go|daemon|return strict, oe\n|return strict, nil\n
+mutant|importheld-12|internal/daemon/importheld.go|daemon|if oe != nil && oe.Suggestion != "" {|if false {
+mutant|importheld-13|internal/daemon/importheld.go|daemon|if oe := comingSoon(fields); oe != nil {|if oe := comingSoon(fields); false {
+mutant|importheld-14|internal/daemon/importheld.go|daemon|pf, oe := s.programChecks(prefix, fields, ref.Rule)\n		if oe != nil {|pf, oe := s.programChecks(prefix, fields, ref.Rule)\n		if false {
+mutant|importheld-16|internal/daemon/importheld.go|daemon|if strict != nil {|if false {
+mutant|importheld-17|internal/daemon/importheld.go|daemon|if hp.NewMode == rules.ModeBlockAll {|if hp.NewMode != rules.ModeBlockAll {
+mutant|importheld-20|internal/daemon/importheld.go|daemon|case !config.KeyInForce(ch.Key):|case false:
+mutant|importheld-21|internal/daemon/importheld.go|daemon|case ch.Loosens:|case false:
+mutant|importheld-22|internal/daemon/importheld.go|daemon|room := presence.MaxText\n|room := 2 * presence.MaxText\n
+mutant|importheld-23|internal/daemon/importheld.go|daemon|if len(text) > room {|if false {
+mutant|importheld-24|internal/daemon/importheld.go|daemon|if len(text)+len(sep)+len(p) > room {|if false {
+mutant|importheld-27|internal/daemon/importheld.go|daemon|if why := s.notCreated(ref.Rule); why != "" {|if why := s.notCreated(ref.Rule); false {
+mutant|importheld-28|internal/daemon/importheld.go|daemon|protected = protected \p\p ref.Rule.Protected|protected = false
+mutant|importheld-29|internal/daemon/importheld.go|daemon|case config.ModeRelease(hp.OldMode) != "":|case false:
+mutant|importheld-30|internal/daemon/importheld.go|daemon|if !config.KeyInForce(ch.Key) {|if false {
+mutant|importheld-31|internal/daemon/importheld.go|daemon|case r.Off:|case false:
+mutant|importheld-32|internal/daemon/importheld.go|daemon|case ended(r, s.now()):|case false:
+mutant|importheld-33|internal/daemon/importheld.go|daemon|case comingSoon(fields) != nil:|case false:
+mutant|importheld-34|internal/daemon/importheld.go|daemon|s.programChecks("", fields, r); oe != nil {|s.programChecks("", fields, r); oe != nil && false {
+mutant|import-01|internal/daemon/import.go|daemon|if a.Held != "" {|if false {
+mutant|import-02|internal/daemon/import.go|daemon|protected = protected \p\p r.Protected|protected = false
+mutant|import-03|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if len(ids) > 3 {
+mutant|import-04|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if protected {
+mutant|import-05|internal/daemon/import.go|daemon|if protected \p\p len(ids) > 3 {|if protected \p\p len(ids) > 2 {
+mutant|rules-01|internal/daemon/rules.go|daemon|removeCommand([]string{r.ID}, r.Protected)|removeCommand([]string{r.ID}, false)
+mutant|rules-02|internal/daemon/rules.go|daemon|removeCommand([]string{r.ID}, r.Protected)|removeCommand([]string{r.ID}, true)
+mutant|rules-03|internal/daemon/rules.go|daemon|if r.Protected {\n		undo +=|if false {\n		undo +=
+mutant|rules-04|internal/daemon/rules.go|daemon|ok && len(d.Held) > 0 {|ok && false && len(d.Held) > 0 {
+mutant|confirmtext-01|internal/daemon/confirmtext.go|daemon|if f.Name == "note" {|if false {
+mutant|confirmtext-02|internal/daemon/confirmtext.go|daemon|return place(a) - place(b)|return place(b) - place(a)
+mutant|confirmtext-03|internal/daemon/confirmtext.go|daemon|if pattern && c.host != all {|if false {
+mutant|confirmtext-04|internal/daemon/confirmtext.go|daemon|if pattern && c.host != all {|if c.host != all {
+mutant|confirmtext-05|internal/daemon/confirmtext.go|daemon|if text = build(c); len(text) <= presence.MaxText {|if text = build(c); true {
+mutant|confirmtext-06|internal/daemon/confirmtext.go|daemon|return text, false\n|return text, true\n
+mutant|confirmtext-07|internal/daemon/confirmtext.go|daemon|(r.Match == rules.MatchGlob \p\p r.Match == rules.MatchRegex)|r.Match == rules.MatchRegex
+mutant|confirmtext-08|internal/daemon/confirmtext.go|daemon|(r.Match == rules.MatchGlob \p\p r.Match == rules.MatchRegex)|r.Match == rules.MatchGlob
+mutant|confirmtext-09|internal/daemon/confirmtext.go|daemon|if fits \p\p t <= tier.TierChange {|if fits {
+mutant|confirmtext-10|internal/daemon/confirmtext.go|daemon|if fits \p\p t <= tier.TierChange {|if t <= tier.TierChange {
+mutant|confirmtext-11|internal/daemon/confirmtext.go|daemon|if fits \p\p t <= tier.TierChange {|if true {
+mutant|confirmtext-12|internal/daemon/confirmtext.go|daemon|if len(double) < len(single) && single != v {|if len(double) > len(single) && single != v {
+mutant|confirmtext-13|internal/daemon/confirmtext.go|daemon|if f.Name == "host" {|if false {
+mutant|confirmtext-14|internal/daemon/confirmtext.go|daemon|if keep == all \p\p len(quoted) <= 2*keep+shortEnough \p\p (keep > 0 && len(v) <= 2*keep) {|if keep == all \p\p len(quoted) <= 2*keep \p\p (keep > 0 && len(v) <= 2*keep) {
+mutant|confirmtext-15|internal/daemon/confirmtext.go|daemon|if keep == all \p\p len(quoted) <= 2*keep+shortEnough \p\p (keep > 0 && len(v) <= 2*keep) {|if keep == all \p\p len(quoted) <= 2*keep+shortEnough {
+mutant|confirmtext-16|internal/daemon/confirmtext.go|daemon|head--\n|head++\n
+mutant|confirmtext-17|internal/daemon/confirmtext.go|daemon|tail++\n|tail--\n
+mutant|confirmtext-18|internal/daemon/confirmtext.go|daemon|strconv.Itoa(tail-head)|strconv.Itoa(len(v))
+mutant|confirmtext-19|internal/daemon/confirmtext.go|daemon|return shorten(hostPattern(ref.Rule), func|return shorten(false, func
+mutant|confirmtext-20|internal/daemon/confirmtext.go|daemon|shorten(hostPattern(next) \p\p (!replaced && hostPattern(ref.Rule)), func|shorten(!replaced && hostPattern(ref.Rule), func
+mutant|confirmtext-21|internal/daemon/confirmtext.go|daemon|if replaced {|if false {
+mutant|confirmtext-22|internal/daemon/confirmtext.go|daemon|case noted && len(shown) == 0:|case false:
+mutant|confirmtext-23|internal/daemon/confirmtext.go|daemon|offText(ref.Rule) + "): "|"): "
+mutant|confirmtext-24|internal/daemon/confirmtext.go|daemon|if ref.Rule.Action == rules.ActionDeny \p\p ref.Rule.Action == rules.ActionAsk {|if ref.Rule.Action == rules.ActionDeny {
+mutant|confirmtext-25|internal/daemon/confirmtext.go|daemon|if ref.Rule.Action == rules.ActionDeny \p\p ref.Rule.Action == rules.ActionAsk {|if ref.Rule.Action == rules.ActionAsk {
+mutant|confirmtext-26|internal/daemon/confirmtext.go|daemon|if ref.Rule.Protected {|if !ref.Rule.Protected {
+mutant|confirmtext-27|internal/daemon/confirmtext.go|daemon|if len(refs) == 1 {|if false {
+mutant|confirmtext-28|internal/daemon/confirmtext.go|daemon|if known && c != whole {|if known {
+mutant|confirmtext-29|internal/daemon/confirmtext.go|daemon|if known && c != whole {|if c != whole {
+mutant|confirmtext-30|internal/daemon/confirmtext.go|daemon|if known && c != whole {|if false {
+mutant|confirmtext-31|internal/daemon/confirmtext.go|daemon|shownFlags(fields, c) + offText(ref.Rule)|shownFlags(fields, c)
+mutant|confirmtext-32|internal/daemon/confirmtext.go|daemon|	if noted {\n		text += ", its note not shown"\n	}\n	return text + ")"|	if noted && false {\n		text += ", its note not shown"\n	}\n	return text + ")"
+mutant|confirmtext-33|internal/daemon/confirmtext.go|daemon|if t <= tier.TierChange \p\p len(refs) == 1 \p\p len(text) <= presence.MaxText {|if len(refs) == 1 \p\p len(text) <= presence.MaxText {
+mutant|confirmtext-34|internal/daemon/confirmtext.go|daemon|if t <= tier.TierChange \p\p len(refs) == 1 \p\p len(text) <= presence.MaxText {|if t <= tier.TierChange \p\p len(refs) == 1 {
+mutant|confirmtext-35|internal/daemon/confirmtext.go|daemon|if t <= tier.TierChange \p\p len(refs) == 1 \p\p len(text) <= presence.MaxText {|if true {
+mutant|importheld-35|internal/daemon/importheld.go|daemon|var mode, set, rest []string\n	if hp.OldMode != hp.NewMode {|var mode, set, rest []string\n	if hp.OldMode == hp.NewMode {
+mutant|importheld-36|internal/daemon/importheld.go|daemon|must = append(must, "add "+shownRule(ref, c, false))|_ = shownRule(ref, c, false)
+mutant|importheld-37|internal/daemon/importheld.go|daemon|must = append(must, "remove "+shownRule(ref, gone, true))|_ = shownRule(ref, gone, true)
+mutant|importheld-38|internal/daemon/importheld.go|daemon|if pattern { //|if pattern && false { //
+mutant|importheld-39|internal/daemon/importheld.go|daemon|if len(hp.Added) <= 1 && len(hp.Removed) <= 1 {|if len(hp.Added) <= 1 {
+mutant|importheld-40|internal/daemon/importheld.go|daemon|if len(hp.Added) <= 1 && len(hp.Removed) <= 1 {|if len(hp.Removed) <= 1 {
+mutant|importheld-41|internal/daemon/importheld.go|daemon|if len(hp.Added) <= 1 && len(hp.Removed) <= 1 {|if false {
+mutant|importheld-42|internal/daemon/importheld.go|daemon|shorten(pattern, build)|shorten(false, build)
+mutant|importheld-43|internal/daemon/importheld.go|daemon|if len(mode)+len(hp.Removed) == 0 && pattern {|if false {
+mutant|import-06|internal/daemon/import.go|daemon|if len(ids) == 1 {|if false {
+mutant|import-07|internal/daemon/import.go|daemon|shorten(hostPattern(shown[0].Rule), build)|shorten(false, build)
+mutant|import-08|internal/daemon/import.go|daemon|if oe := patternFits(tier.TierPerson, fits); oe != nil {|if oe := patternFits(tier.TierPerson, fits); false {
+mutant|rules-05|internal/daemon/rules.go|daemon|text, fits := createText(ref)\n	if oe := patternFits(t, fits); oe != nil {|text, fits := createText(ref)\n	if oe := patternFits(t, fits); false {
+mutant|rules-06|internal/daemon/rules.go|daemon|text, fits := editText(ref, r, changed)\n	if oe := patternFits(t, fits); oe != nil {|text, fits := editText(ref, r, changed)\n	if oe := patternFits(t, fits); false {
+mutant|rules-07|internal/daemon/rules.go|daemon|if oe := batchFits(t, refs, text); oe != nil {|if oe := batchFits(t, refs, text); false {
+mutant|check-01|internal/presence/check.go|presence|if len(s) <= MaxText {|if len(s) < MaxText {
+mutant|check-02|internal/presence/check.go|presence|if len(s) <= MaxText {|if true {
+mutant|check-03|internal/presence/check.go|presence|cut := MaxText - len(cutMark)|cut := MaxText
+mutant|check-04|internal/presence/check.go|presence|for cut > 0 && !utf8RuneStart(s[cut]) {|for cut > 0 && false {
+mutant|check-05|internal/presence/check.go|presence|return s[:cut] + cutMark|return s[:cut]
+mutant|queue-01|internal/sensor/linux/queue_linux.go|sensor/linux|return errors.As(err, &op) && errors.Is(op.Err, unix.ENOENT)|return errors.As(err, &op) && errors.Is(op.Err, unix.ENODEV)
+mutant|queue-02|internal/sensor/linux/queue_linux.go|sensor/linux|return errors.As(err, &op) && errors.Is(op.Err, unix.ENOENT)|return errors.As(err, &op)
+mutant|queue-03|internal/sensor/linux/queue_linux.go|sensor/linux|case packetGone(err):|case packetGone(err) && q.switchOut():
+mutant|queue-04|internal/sensor/linux/queue_linux.go|sensor/linux|q.stats.count(&q.stats.gone)\n		return 0|q.stats.count(&q.stats.gone)\n		fatal(err)\n		return 1
+mutant|queue-05|internal/sensor/linux/queue_linux.go|sensor/linux|q.stats.count(&q.stats.gone)|q.stats.count(&q.stats.lost)
+mutant|fail-01|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.Closed {
+mutant|fail-02|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.DropUndecided {
+mutant|fail-03|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.Closed && f.DropUndecided {
+mutant|lanes-01|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:
+mutant|lanes-02|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:\n		f.DropUndecided = true
+mutant|lanes-03|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:\n		f.Closed = false
+mutant|lanes-04|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case fullLanes:\n		f.DropUndecided = false
+mutant|observe-01|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeBlockAll
+mutant|observe-02|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeSilentDeny
+mutant|observe-03|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeSilentDeny && p.Mode == rules.ModeBlockAll

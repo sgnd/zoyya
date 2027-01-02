@@ -2,6 +2,60 @@
 
 All notable changes to Zoyya are listed here.
 
+## v0.5.0-rc.2
+
+The second release candidate of v0.5.0: a check before a strict mode cuts your own way in, a held hand edit applied with one command, one command that installs the agent skill, long help for every command, and a person's yes at the person check for every change that needs `--yes`. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
+
+### ✨ New
+
+- **A check before a strict mode:** before `silent-deny` or `block-all` takes effect, `zoyyad` looks at how your own session reaches the machine, and the person check names what the mode cuts and what stays. A strict mode does not cut an SSH session over the network. It can cut the next reconnect of a tunnel this machine dials out: WireGuard, a tun device such as Tailscale's, or a relay such as cloudflared or a reverse SSH.
+  - `silent-deny` from a session over such a tunnel is refused until an allow rule lets the tunnel reconnect, and the hint names the rules to add. Where `zoyyad` cannot read enough of the tunnel to check it, or an allow rule by host may cover it, the change goes ahead with a warning; so does a move from `block-all` to `silent-deny`.
+  - Setting `block-all` from such a session goes ahead with a warning, since it goes back by itself after 60 seconds. Its confirmation from that session, or from one whose way in `zoyyad` could not read, is refused: confirm it at the console.
+  - The refusals answer the new error code `LOCKOUT_DENIED` (exit 5). A refusal comes before anything changes. In a real run the lines `your session` and `warning` print after the change; `--dry-run` shows them before. A hand edit of `rules.toml` that applies by itself is not checked.
+- **A held hand edit applies with `zoyya import`:** `sudo zoyya import /etc/zoyya/rules.toml`, and the same for `config.toml`, puts a hand edit whose parts are held for a person in force whole. `zoyya status` already named this command, and it was refused.
+  - The person check names the mode, every rule added or taken out and every setting that loosens. An edit too large to show whole is refused, with the hint to apply it in parts.
+  - A strict mode in the edit gets the check above, judged with the rules of the file.
+  - The answer prints the commands that undo the edit and names what no command brings back. JSON has `held`, `no_undo`, `strict` and `waits`.
+- **One command for the agent skill:** `zoyya agent skill install` writes the skill that teaches an AI agent to use Zoyya: for Claude Code in `~/.claude/skills`, for Codex, Cursor and Gemini CLI in `~/.agents/skills`. Name one agent, or leave the name out for both folders. `zoyya agent skill uninstall` removes it. `--dry-run` names each file first.
+  - Run it without `sudo`, and again after an update of Zoyya. An AI agent may run it too.
+  - A file that Zoyya did not write, or that was changed since, is never overwritten or removed: install answers the new error code `SKILL_EXISTS` (exit 8) and writes nothing. The new code `SKILL_FAILED` (exit 5) says that a folder cannot be used, for example because it is a link or belongs to another account.
+- **Install with `go install`:** the README has the three lines that build Zoyya from source and install it, and says what such a build lacks. `@latest` gives the newest full release, not this candidate.
+- **Long help for every command:** `--help` says what a command does and returns and what its usage words mean, and says Coming soon for a command that is not built. `zoyya schema -o json` has the same text in the new field `long` of each command.
+- **Address checks are marked:** on Linux, `zoyya connection list` ends a row with `[address check]` when each of its connects was a UDP connect that sent nothing, as glibc does to sort the addresses of a name. `zoyya connection show` says the same on a line `sent`, and JSON has `address_check: true`. A row without the mark says nothing about its cause.
+- **The last verdict of each group:** `zoyya connection list --group` shows, in a new column `LAST VERDICT`, the verdict of each group's newest row and what gave it. JSON has `last_verdict` and `last_decided_by`.
+- **The request limit in the schema:** `zoyya schema -o json` states in `request_limit` how many calls `zoyyad` takes from one account: 20 a second, bursts of 40, 8 open connections. The limits themselves are unchanged.
+
+### 🔒 Security
+
+- **Approval flags:** how approval flags are handled was tightened.
+- **A security fix in the sensor:** how `zoyyad` decides new connections was tightened. Details follow once people have had time to update.
+
+### 🔧 Changed
+
+- **Changes that need `--yes` also need the person check:** a change of a protected rule, and a removal of more than three rules at once, now ask a person at a terminal to confirm with an admin's password or a typed code, after `--yes`. A caller with no terminal, such as a script, and an AI agent get `NEEDS_PERSON` (exit 6), and the hint names the command a person runs. A script that makes such a change edits `rules.toml` as root instead: `zoyyad` applies the parts that tighten at once and holds the rest for a person. `--dry-run` lists the person's yes among what the change needs.
+- **The text you confirm shows the whole change:** the person check leads with the action of a rule, and `zoyya rule edit` also names the rule it changes. `zoyya rule remove` says first how many rules go, how many of them deny or ask, and how many are protected. The text of a note is left out, and the text says so. In one long rule the long values are shortened, each with the number of bytes left out.
+  - A host pattern (`--match glob` or `regex`) is not shortened, since its middle can decide what it matches. When a person has to confirm a rule and its pattern does not fit whole in the 512 bytes of the person check, `zoyya rule create`, `zoyya rule edit` and `zoyya import` answer `USAGE` before anyone is asked: shorten the pattern, or split it over two rules. A removal of one rule is never refused for this.
+  - A removal of several rules that does not fit is refused the same way: remove them in smaller batches. An import of many rules still runs; its text leads with the counts and ends with `[cut: there is more]` when it is cut.
+- **Help says what a flag does:** the help of `--yes` says that the person check confirms the change, never the flag alone. The help of `--allow-dangerous` and `--reveal` says that nothing asks for them yet. The safety lines of `--help`, the text of exit code 6 in `zoyya schema`, the hints of `PROTECTED_TARGET` and `CONFIRM_REQUIRED`, and the agent skill say the same. The skill tells an agent to hand such a command to the person, not to add `--yes`.
+- **`--group` has the type `word`:** help and `zoyya schema` called it a `list`, and it always took one value. A program that reads flag types from the schema sees the new type.
+- **Lists in one flag:** `--kind` of `zoyya rule list` and `zoyya export` takes values with commas, as its help says. A list flag given twice is still refused, and the message now shows the comma form.
+- **Person-only commands that are not built:** to an AI agent, and to a caller Zoyya cannot tell from one, they answer `NEEDS_PERSON` (exit 6) in place of `NOT_BUILT` (exit 1). A person, a script and a `--dry-run` still get `NOT_BUILT`.
+- **More lines from `config set mode`:** the answer to a change into `silent-deny` or `block-all`, and to its `--dry-run`, has the lines `cuts`, `stays`, `your session` and `warning`, and JSON has them under `data.strict`.
+- **The log moves to version 4:** each connection row gets a count for the address check mark; every row is kept. `zoyyad` copies the log to `zoyya.db-v3` (from v0.5.0-rc.1) or `zoyya.db-v2` (from v0.4.x) before it moves it, and removes that copy at the same start once the moved log checks. An older `zoyyad`, v0.5.0-rc.1 included, refuses a log of version 4. To keep a way back, before you upgrade stop `zoyyad`, copy `zoyya.db`, and start `zoyyad` again: a copy made while it runs can miss the newest rows. To go back, stop `zoyyad`, put that copy in place and install the release you had, which loses what was logged since the copy.
+- **`block-all` before it is confirmed:** in the 60 seconds it waits, a running `zoyyad` drops a connection it could not decide in time, as it does once the mode is confirmed. The line `queue full` of `zoyya doctor` says what the kernel does in that time.
+- **Two new doctor lines:** `zoyya doctor` shows `dropped sockets`, how many watched UDP sockets could not be judged for the address check mark, as information. Its line `temporary files` fails while a file of an interrupted write is there, and says what to do.
+
+### 🐛 Fixed
+
+- **The undo of a protected rule runs as printed:** the undo commands of `zoyya import`, `zoyya rule create` and `zoyya rule edit` carry `--yes` when the rule they change is protected.
+- **Temporary files are cleaned up:** `zoyyad` removes at its start the temporary files that an interrupted write left beside its config files and their last good copies. A link, a folder or a file of another account under such a name stays.
+- **Ready after the network is set:** when the sensor fails to load, `zoyyad` first sets its network table to the mode in force, then reports ready.
+
+### 📝 Docs
+
+- The long paragraphs of the README are split under headings.
+- Each change of Zoyya now also installs, runs and removes the arm64 packages and archive on an arm64 machine.
+
 ## v0.5.0-rc.1
 
 The first release candidate of v0.5.0: managed devices, bytes per program, connections by country, and the command line built on macOS and Windows. A release candidate is a prerelease for testing; v0.5.0 follows when it has run without a medium or high finding.
