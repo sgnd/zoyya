@@ -16,12 +16,13 @@
 # Add mutants for the changed lines of a target file before a tag. Keep each
 # line a plain code edit; the id says which file it belongs to.
 
-run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestUndoOfAProtectedRuleCarriesYes|TestTheHeldText[A-Za-z]*|TestAHeld[A-Za-z]*|TestRemoveCommandCarriesTheYesItNeeds|TestTheConfirmText[A-Za-z]*|TestABatch[A-Za-z]*|TestOneLongRuleCanAlwaysBeConfirmed|TestShownFlags[A-Za-z]*|TestQuoteShownTakesTheShorterQuotes|TestAPattern[A-Za-z]*|TestTheHostIsShortenedLast|TestAnEditShowsThePatternThatHolds|TestTheLongestRuleFits|TestHostPatternIsAGlobOrARegularExpression|TestNotCreatedNamesWhatRuleCreateRefuses|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn)$
+run|daemon|^(TestAnAgentCallerNeedsAPersonForEveryConfirmTier|TestANoTerminalCallerNeedsThePersonCheckForEveryConfirmTier|TestAPersonAtTheTerminalKeepsTheFlag|TestTheSafetyTierStaysMissingWithEveryFlag|TestAnAgentDryRunOfAConfirmTierNamesThePerson|TestAnAgentIsToldTheFlagThePersonNeeds|TestADryRunOfAConfirmTierNamesThePersonAndTheFlag|TestRuleCreate[A-Za-z]*|TestRuleEditTiers|TestRuleRemove[A-Za-z]*|TestUndoStaysRightAfterARuleAboveIsRemoved|TestConfigSet[A-Za-z]*|TestImport[A-Za-z]*|TestManagementAddNeedsAPerson|TestServiceStop[A-Za-z]*|TestServiceUninstall[A-Za-z]*|TestAnAgentCannotCutTheNetwork|TestTierAboveReadIsRefused|TestNeedsPersonNamesTheCommandWithItsArguments|TestConnectionsOverThe[A-Za-z]*|TestRequestsOverTheRateAreRefused|TestNewRefuses[A-Za-z]*|TestRootKeepsAPlaceAtSmallLimits|TestUIDsOfOneSubordinateRangeShareTheAccountLimit|TestTheSecondJudgementAsksForYesAgain|TestAChangeJudgedOutsideItsTierRowDoesNotRun|TestAUserWithTheFlagIsToldOnlyToUseSudo|TestDefaultLimitsAreTheStatedOnes|TestSilentDenyIsRefusedWhileItWouldCutTheSessionsTunnel|TestTheRefusalNamesAtMostThreeRules|TestBlockAllIsNotConfirmed[A-Za-z]*|TestOutOfBlockAllSilentDenyOnlyWarns|TestAHostRuleFor[A-Za-z]*|TestStrictModesSayWhatTheyCutAndWarn|TestOtherChangesSayNothingOfStrictModes|TestATunnelWith[A-Za-z]*|TestALoopbackPeerPassesByAllowLocalhost|TestACallerWithoutAdminRightsIsNotLookedAt|TestARuleThatDoesNotLetTheTunnelOutDoesNotCount|TestAManagedHostRuleOnlyWarns|TestUndoOfAProtectedRuleCarriesYes|TestTheHeldText[A-Za-z]*|TestAHeld[A-Za-z]*|TestRemoveCommandCarriesTheYesItNeeds|TestTheConfirmText[A-Za-z]*|TestABatch[A-Za-z]*|TestOneLongRuleCanAlwaysBeConfirmed|TestShownFlags[A-Za-z]*|TestQuoteShownTakesTheShorterQuotes|TestAPattern[A-Za-z]*|TestTheHostIsShortenedLast|TestAnEditShowsThePatternThatHolds|TestTheLongestRuleFits|TestHostPatternIsAGlobOrARegularExpression|TestNotCreatedNamesWhatRuleCreateRefuses|TestARuleOfAnotherProfileOrTimeDoesNotCount|TestWireGuardEndpointsReadInPartOnlyWarn|TestTheObserverTellsTheFailState)$
 run|store|^(TestAMigrationDoesNotOverwriteACopyThere|TestMigrationHookRunsForwardWithABackup|TestALeftoverCopyGoesAtTheNextGoodOpen|TestACopyThatDoesNotGoLeavesTheLogOpen|TestAFailedMigrationKeepsTheCopy|TestMigrationToVersion[0-9]KeepsTheRows|TestMigrationToVersion3GivesTrafficAnAccount|TestSilent[A-Za-z]*)$
 run|cli|^(TestSchemaStatesTheRequestLimit|TestSchemaMatchesTheCode)$
 run|config|^(TestPlanHeld[A-Za-z]*|TestIsTempName|TestAStartRemovesTheLeftoversOfAnInterruptedWrite|TestAStartLeavesWhatItDidNotMake|TestLeftovers[A-Za-z]*|TestCrashLeftoverTemporaryFileIsNotRead)$
 run|presence|^(TestPlainText[A-Za-z]*)$
 run|wayin|^(TestFind[A-Za-z]*|TestParseSession|TestParseTableReadsTheKernelsLines|TestFlowsOfKeepOnlyOutgoingConnections|TestTheSmallTextsOfProcAndSys|TestATextReadInPartIsNotWhole|TestLinuxReadsTheSocketsOfAProcess|TestTunHolderOnlyInThisNetworkNamespace|TestFlowsPastABoundAreUnread|TestSocketOwner[A-Za-z]*|TestAScanPastItsBoundSaysSo|TestWireGuardPeersOfAnAnswerReadInPart)$
+run|sensor/linux|^(TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn|TestAPacketNoLongerHeldKeepsTheQueue|TestARefusalErrnoWithNoSwitchOutEndsTheQueue|TestAnUndecidedFlowGetsTheFailAction|TestAModeThatWaitsDropsOnlyWhileZoyyadRuns|TestAPacketTheLanesCannotHoldGetsTheFailAction)$
 
 target|internal/daemon/identity.go
 target|internal/daemon/server.go
@@ -31,11 +32,15 @@ target|internal/daemon/confirmtext.go
 target|internal/daemon/importheld.go
 target|internal/daemon/import.go
 target|internal/daemon/rules.go
+target|internal/daemon/observe.go
 target|internal/daemon/api/data.go
 target|internal/config/held.go
 target|internal/config/leftovers.go
 target|internal/config/store.go
 target|internal/presence/check.go
+target|internal/sensor/linux/fail.go
+target|internal/sensor/linux/lanes.go
+target|internal/sensor/linux/queue_linux.go
 target|internal/store/schema.go
 target|internal/store/store.go
 target|internal/wayin/wayin.go
@@ -331,3 +336,18 @@ mutant|check-02|internal/presence/check.go|presence|if len(s) <= MaxText {|if tr
 mutant|check-03|internal/presence/check.go|presence|cut := MaxText - len(cutMark)|cut := MaxText
 mutant|check-04|internal/presence/check.go|presence|for cut > 0 && !utf8RuneStart(s[cut]) {|for cut > 0 && false {
 mutant|check-05|internal/presence/check.go|presence|return s[:cut] + cutMark|return s[:cut]
+mutant|queue-01|internal/sensor/linux/queue_linux.go|sensor/linux|return errors.As(err, &op) && errors.Is(op.Err, unix.ENOENT)|return errors.As(err, &op) && errors.Is(op.Err, unix.ENODEV)
+mutant|queue-02|internal/sensor/linux/queue_linux.go|sensor/linux|return errors.As(err, &op) && errors.Is(op.Err, unix.ENOENT)|return errors.As(err, &op)
+mutant|queue-03|internal/sensor/linux/queue_linux.go|sensor/linux|case packetGone(err):|case packetGone(err) && q.switchOut():
+mutant|queue-04|internal/sensor/linux/queue_linux.go|sensor/linux|q.stats.count(&q.stats.gone)\n		return 0|q.stats.count(&q.stats.gone)\n		fatal(err)\n		return 1
+mutant|queue-05|internal/sensor/linux/queue_linux.go|sensor/linux|q.stats.count(&q.stats.gone)|q.stats.count(&q.stats.lost)
+mutant|fail-01|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.Closed {
+mutant|fail-02|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.DropUndecided {
+mutant|fail-03|internal/sensor/linux/fail.go|sensor/linux|if f.Closed \p\p f.DropUndecided {|if f.Closed && f.DropUndecided {
+mutant|lanes-01|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:
+mutant|lanes-02|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:\n		f.DropUndecided = true
+mutant|lanes-03|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case closedLanes:\n		f.Closed = false
+mutant|lanes-04|internal/sensor/linux/lanes.go|sensor/linux|case closedLanes:\n		f.DropUndecided = false|case fullLanes:\n		f.DropUndecided = false
+mutant|observe-01|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeBlockAll
+mutant|observe-02|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeSilentDeny
+mutant|observe-03|internal/daemon/observe.go|daemon|DropUndecided: p.Mode == rules.ModeSilentDeny \p\p p.Mode == rules.ModeBlockAll|DropUndecided: p.Mode == rules.ModeSilentDeny && p.Mode == rules.ModeBlockAll

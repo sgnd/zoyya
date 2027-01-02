@@ -127,11 +127,14 @@ done < "$OUT/targets.txt"
 [ -n "$TARGETS" ] || { echo "DONE: no target file has mutants to run here"; [ "$NEEDS_LINUX" -eq 0 ] || exit 10; exit 0; }
 PKGS=$(cut -d'|' -f3 "$OUT/mutants.txt" | tr ',' '\n' | sort -u)
 
+# flat: a package path as part of a file name (sensor/linux: sensor-linux).
+flat() { echo "$1" | tr / -; }
+
 # Baselines: the named tests must pass.
 for p in $PKGS; do
   [ -n "$(pkgrun "$p")" ] || { echo "STOPPED: no run line for package $p"; exit 2; }
-  go test -count=1 -timeout 600s -v -run "$(pkgrun "$p")" "./internal/$p/" > "$OUT/baseline-$p.txt" 2>&1 || { echo "STOPPED: baseline $p fails"; exit 6; }
-  say "baseline $p: $(grep -c '^--- PASS' "$OUT/baseline-$p.txt") tests"
+  go test -count=1 -timeout 600s -v -run "$(pkgrun "$p")" "./internal/$p/" > "$OUT/baseline-$(flat "$p").txt" 2>&1 || { echo "STOPPED: baseline $p fails"; exit 6; }
+  say "baseline $p: $(grep -c '^--- PASS' "$OUT/baseline-$(flat "$p").txt") tests"
 done
 
 filepkgs() { grep "^[^|]*|$1|" "$OUT/mutants.txt" | cut -d'|' -f3 | tr ',' '\n' | sort -u; }
@@ -181,7 +184,7 @@ open(p, "w").write(s.replace(a, b))
 PY
   status=lived
   for p in $(echo "$pkgs" | tr ',' ' '); do
-    log="$OUT/mutant-$id-$p.txt"; rc=0
+    log="$OUT/mutant-$id-$(flat "$p").txt"; rc=0
     go test -vet=off -count=1 -timeout 300s -run "$(pkgrun "$p")" "./internal/$p/" > "$log" 2>&1 || rc=$?
     [ "$rc" -eq 0 ] && continue
     if [ "$rc" -eq 1 ] && compile_error "$log"; then status=not-viable
