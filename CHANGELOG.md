@@ -28,6 +28,7 @@ The second release candidate of v0.5.0: a check before a strict mode cuts your o
 ### 🔒 Security
 
 - **Approval flags:** how approval flags are handled was tightened.
+- **A security fix in the sensor:** how `zoyyad` decides new connections was tightened. Details follow once people have had time to update.
 
 ### 🔧 Changed
 
@@ -41,6 +42,7 @@ The second release candidate of v0.5.0: a check before a strict mode cuts your o
 - **Person-only commands that are not built:** to an AI agent, and to a caller Zoyya cannot tell from one, they answer `NEEDS_PERSON` (exit 6) in place of `NOT_BUILT` (exit 1). A person, a script and a `--dry-run` still get `NOT_BUILT`.
 - **More lines from `config set mode`:** the answer to a change into `silent-deny` or `block-all`, and to its `--dry-run`, has the lines `cuts`, `stays`, `your session` and `warning`, and JSON has them under `data.strict`.
 - **The log moves to version 4:** each connection row gets a count for the address check mark; every row is kept. `zoyyad` copies the log to `zoyya.db-v3` (from v0.5.0-rc.1) or `zoyya.db-v2` (from v0.4.x) before it moves it, and removes that copy at the same start once the moved log checks. An older `zoyyad`, v0.5.0-rc.1 included, refuses a log of version 4. To keep a way back, before you upgrade stop `zoyyad`, copy `zoyya.db`, and start `zoyyad` again: a copy made while it runs can miss the newest rows. To go back, stop `zoyyad`, put that copy in place and install the release you had, which loses what was logged since the copy.
+- **`block-all` before it is confirmed:** in the 60 seconds it waits, a running `zoyyad` drops a connection it could not decide in time, as it does once the mode is confirmed. The line `queue full` of `zoyya doctor` says what the kernel does in that time.
 - **Two new doctor lines:** `zoyya doctor` shows `dropped sockets`, how many watched UDP sockets could not be judged for the address check mark, as information. Its line `temporary files` fails while a file of an interrupted write is there, and says what to do.
 
 ### 🐛 Fixed
