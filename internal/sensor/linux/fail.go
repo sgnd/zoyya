@@ -87,11 +87,12 @@ func beatFor(now uint64, f sensor.FailState, queueDown bool) (failState, error) 
 	return st, errQueueDown
 }
 
-// undecided is the verdict on a queued flow nothing decided (no decider,
-// past the deadline, an unreadable packet, a panic, a full backlog): the
-// fail action of f.
+// undecided is the verdict of a running zoyyad on a queued flow nothing
+// decided (no decider, past the deadline, an unreadable packet, a panic, a
+// full backlog): the fail action of f, and a drop also while block-all waits
+// for its confirmation (DropUndecided).
 func undecided(f sensor.FailState) sensor.Verdict {
-	if f.Closed {
+	if f.Closed || f.DropUndecided {
 		return sensor.Drop
 	}
 	return sensor.Accept
@@ -189,7 +190,8 @@ func failGapChecks(watchdog time.Duration) []sensor.Check {
 		gap("way out", "to open a closed network without zoyyad, at the console: sudo rm -r "+service.PinFolder+
 			" (detaches every program), and sudo nft delete table inet zoyya when zoyyad stopped in a strict mode left its table, or reboot; then fix or remove zoyyad"),
 		gap("queue full", "a connection the kernel cannot queue, or zoyyad cannot hold, is dropped in silent-deny and block-all, "+
-			"also loopback and DNS; it passes in silent-allow; a change into a strict mode sets the queue before the mode is in force, "+
+			"also loopback and DNS; it passes in silent-allow; "+
+			"while block-all waits for its confirmation, the kernel's full queue follows the mode that comes back, and zoyyad drops what it cannot hold; a change into a strict mode sets the queue before the mode is in force, "+
 			"and a change out of one reaches it within half a second; "+
 			"a queue that ends in a strict mode holds the fail state at once and keeps its table, which drops new flows but the allow list, is started again up to 3 times, and otherwise stops the heartbeat so systemd restarts zoyyad"),
 		gap("boot", "the network is open until zoyyad runs; zoyyad starts before the network is set up "+

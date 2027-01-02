@@ -29,13 +29,15 @@ func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 		resend  bool
 		refused uint64
 		lost    uint64
+		gone    uint64
 	}{
-		{"refused, not bound", &netlink.OpError{Op: "receive", Err: unix.EPERM}, true, true, 1, 0},
-		{"refused, no queue", &netlink.OpError{Op: "receive", Err: unix.ENODEV}, true, true, 1, 0},
-		{"refused, bad flags", &netlink.OpError{Op: "receive", Err: unix.EINVAL}, true, true, 1, 0},
-		{"refused, no such flag", &netlink.OpError{Op: "receive", Err: unix.EOPNOTSUPP}, true, true, 1, 0},
-		{"socket buffer full", &netlink.OpError{Op: "receive", Err: unix.ENOBUFS}, true, false, 0, 1},
-		{"socket gone", fmt.Errorf("receive: %w", unix.EBADF), false, false, 0, 0},
+		{"refused, not bound", &netlink.OpError{Op: "receive", Err: unix.EPERM}, true, true, 1, 0, 0},
+		{"refused, no queue", &netlink.OpError{Op: "receive", Err: unix.ENODEV}, true, true, 1, 0, 0},
+		{"refused, bad flags", &netlink.OpError{Op: "receive", Err: unix.EINVAL}, true, true, 1, 0, 0},
+		{"refused, no such flag", &netlink.OpError{Op: "receive", Err: unix.EOPNOTSUPP}, true, true, 1, 0, 0},
+		{"socket buffer full", &netlink.OpError{Op: "receive", Err: unix.ENOBUFS}, true, false, 0, 1, 0},
+		{"packet no longer held", &netlink.OpError{Op: "receive", Err: unix.ENOENT}, true, false, 0, 0, 1},
+		{"socket gone", fmt.Errorf("receive: %w", unix.EBADF), false, false, 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &queue{stats: &queueStats{}}
@@ -54,10 +56,20 @@ func TestAQueueReadErrorEndsTheQueueOnlyWhenItCannotGoOn(t *testing.T) {
 			if got := q.resend.Load(); got != tc.resend {
 				t.Errorf("resend %v, want %v", got, tc.resend)
 			}
-			if q.stats.switchRefused != tc.refused || q.stats.lost != tc.lost {
-				t.Errorf("refused %d, lost %d; want %d, %d", q.stats.switchRefused, q.stats.lost, tc.refused, tc.lost)
+			if q.stats.switchRefused != tc.refused || q.stats.lost != tc.lost || q.stats.gone != tc.gone {
+				t.Errorf("refused %d, lost %d, gone %d; want %d, %d, %d", q.stats.switchRefused, q.stats.lost, q.stats.gone, tc.refused, tc.lost, tc.gone)
 			}
 		})
+	}
+}
+
+// A packet the kernel let go of keeps the queue with no switch out too, and
+// doctor counts it.
+func TestAPacketNoLongerHeldKeepsTheQueue(t *testing.T) {
+	q := &queue{stats: &queueStats{}}
+	ret := q.readError(&netlink.OpError{Op: "receive", Err: unix.ENOENT}, func(err error) { t.Errorf("ended the queue: %v", err) })
+	if ret != 0 || !strings.Contains(q.stats.check().Message, "let go by the kernel before their verdict: 1") {
+		t.Fatalf("goes on %v; %s", ret == 0, q.stats.check().Message)
 	}
 }
 
